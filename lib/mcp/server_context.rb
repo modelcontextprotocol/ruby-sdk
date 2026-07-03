@@ -21,7 +21,11 @@ module MCP
     # This reader is the canonical accessor; when the underlying context is a Hash the same value is also reachable as `server_context[:auth_info]`.
     attr_reader :auth_info
 
-    def initialize(context, progress:, notification_target:, related_request_id: nil, cancellation: nil, envelope: nil, input_responses: nil, request_state: nil, auth_info: nil)
+    # The `MCP::Server::Task` backing the current invocation when the request was task-augmented (SEP-2663 tasks extension); `nil` otherwise.
+    # Handlers use it to publish progress descriptions (`task.update_status_message`) and to honor cooperative cancellation ({#cancelled?} consults it automatically).
+    attr_reader :task
+
+    def initialize(context, progress:, notification_target:, related_request_id: nil, cancellation: nil, envelope: nil, input_responses: nil, request_state: nil, auth_info: nil, task: nil)
       @context = context
       @progress = progress
       @notification_target = notification_target
@@ -31,6 +35,7 @@ module MCP
       @input_responses = input_responses
       @request_state = request_state
       @auth_info = auth_info
+      @task = task
     end
 
     # Reads one entry of {#input_responses} by its `inputRequests` key, tolerating symbol or string keys.
@@ -42,11 +47,15 @@ module MCP
     end
 
     def cancelled?
-      !!@cancellation&.cancelled?
+      !!(@cancellation&.cancelled? || @task&.cancelled?)
     end
 
     def raise_if_cancelled!
       @cancellation&.raise_if_cancelled!
+
+      if @task&.cancelled?
+        raise CancelledError.new(reason: "The task was cancelled by request.")
+      end
     end
 
     # Whether the current request follows the stateless modern lifecycle (SEP-2575).
