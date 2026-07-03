@@ -112,6 +112,7 @@ With a task store, any process answers `tasks/get`. The work itself does not mov
 
 - `tasks/cancel` stops a task only in the process that runs it. Any other process acknowledges the request and changes nothing, which the specification allows: a cancellation is a request.
 - `tasks/update` has to reach the process that runs the task. Any other process refuses it with an error while the task has not ended, so a tool that asks for input should not become a task on such a server.
+- `notifications/tasks` are sent by the process that runs the task, to the streams that process holds.
 - The record of a task whose process has stopped keeps its last status until the retention of the task ends, so a task store needs a `task_ttl_ms:`.
 
 {: .important }
@@ -132,6 +133,7 @@ A custom token verifier makes tasks available by setting `subject:` or `client_i
 {: .important }
 > A server that verifies no token has no principal to bind a task to.
 > There the task id, a random UUID, is all a caller needs, so it must be kept as secret as the result it leads to.
+> The id travels in the `Mcp-Name` header of the task methods, where intermediaries can read it.
 
 The tool runs with the authorization of the request that created the task, each time it runs. A run that would start after that token has expired fails the task instead.
 Access is decided by the principal alone: the scopes a tool requires are checked when the tool runs, not on the task methods.
@@ -188,6 +190,21 @@ task["inputRequests"] # => { "who" => { "method" => "elicitation/create", "param
 client.update_task(task_id: task_id, input_responses: { "who" => { action: "accept", content: { name: "Ruby" } } })
 ```
 
+## Status notifications
+
+Besides polling, a client can be told of status changes with `notifications/tasks`, which carries the same state as `tasks/get`.
+The server sends one at every status change, and like any notification it may not arrive, so `tasks/get` stays the authority.
+It asks for them per task with the `taskIds` member of a `subscriptions/listen` filter; the acknowledgement lists the ids that were honored.
+Only tasks of the principal that listens are honored, and `taskIds` without the extension declared is refused with error `-32021`.
+The notification is never sent on other streams, and a transport without `subscriptions/listen`, such as stdio, sends none,
+so polling always works.
+
+## Routing header
+
+Over Streamable HTTP, `tasks/get`, `tasks/update` and `tasks/cancel` carry the task id in the `Mcp-Name` header,
+so an intermediary can route them to the instance that holds the task.
+`MCP::Client::HTTP` sets it, and the server refuses a request whose header is missing or differs from `params.taskId`.
+
 ## Using tasks from the client
 
 Declare the extension when connecting, then either let `call_tool` wait for the task or drive it yourself:
@@ -212,7 +229,3 @@ or `MCP::Client::TaskTimeoutError` once `timeout:` seconds have passed, which it
 It answers `input_required` tasks with the handlers registered through `on_elicitation`, `on_sampling` and `on_roots`,
 polling again at once after an answer,
 and raises `MCP::Client::TaskInputRequiredError` when no handler matches, leaving `update_task` to the caller.
-
-## Not implemented yet
-
-`notifications/tasks` is not sent yet, so a client learns of a status change by polling `tasks/get`.

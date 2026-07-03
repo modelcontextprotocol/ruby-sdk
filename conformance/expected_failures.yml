@@ -1,8 +1,4 @@
-server:
-  # SEP-2663 (io.modelcontextprotocol/tasks): the server does not check the `Mcp-Name` header of the task methods yet.
-  # `tasks-status-notifications` is intentionally absent: the referee runs no check in it, and a baseline entry
-  # for a scenario with no failing check is flagged stale.
-  - tasks-request-headers
+server: []
 client:
   # Unimplemented authorization extensions.
   - auth/dpop

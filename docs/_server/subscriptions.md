@@ -142,6 +142,9 @@ The bus carries typed events (`MCP::Subscriptions::ToolsListChanged`, `PromptsLi
 never JSON-RPC: acknowledgements, per-stream filtering, and `subscriptionId` stamping stay in the transport, so a bus implementation
 can only move events between processes.
 
+A server that serves [tasks](/extensions/tasks/) puts one more event on the bus: `MCP::Subscriptions::TaskStatusChanged` with its `task`
+(what `tasks/get` answers, the result of the tool included). A bus has to carry it like the others, and the broker then sees the results of tools.
+
 The contract a custom bus honors is small. The unregistering callable is idempotent, since the transport calls it on `close`
 and a second call must be harmless. Listeners run outside the bus's own locks, on whichever thread receives the event
 (the broker reader's, typically), and a listener already selected for delivery may still run after the callable returns;

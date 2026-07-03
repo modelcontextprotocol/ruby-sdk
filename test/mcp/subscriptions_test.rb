@@ -55,5 +55,24 @@ module MCP
       assert_nil Subscriptions.event_from_wire("notifications/resources/updated", nil)
       assert_nil Subscriptions.event_from_wire("notifications/resources/updated", { uri: 42 })
     end
+
+    test "event_from_wire decodes notifications/tasks into the status of the task" do
+      task = { taskId: "task-1", status: "completed", result: { content: [] } }
+
+      event = Subscriptions.event_from_wire(Methods::NOTIFICATIONS_TASKS, task)
+
+      assert_instance_of Subscriptions::TaskStatusChanged, event
+      assert_equal "task-1", event.task_id
+      assert_equal task, event.task
+      assert_equal "task-1", Subscriptions::TaskStatusChanged.new(task: { "taskId" => "task-1" }).task_id
+      assert_nil Subscriptions.event_from_wire(Methods::NOTIFICATIONS_TASKS, { status: "working" })
+      assert_nil Subscriptions.event_from_wire(Methods::NOTIFICATIONS_TASKS, nil)
+    end
+
+    test "a task status needs a Hash with a String taskId" do
+      [nil, "task-1", {}, { taskId: 1 }].each do |task|
+        assert_raises(ArgumentError) { Subscriptions::TaskStatusChanged.new(task: task) }
+      end
+    end
   end
 end
