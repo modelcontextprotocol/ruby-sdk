@@ -226,6 +226,28 @@ module MCP
         client.send_request(request: request)
       end
 
+      def test_mcp_name_header_carries_the_task_id_for_tasks_methods
+        ["tasks/get", "tasks/update", "tasks/cancel"].each do |method|
+          request = {
+            jsonrpc: "2.0",
+            id: "test_id",
+            method: method,
+            # The other members do not name the task, as they do not on the server.
+            params: { taskId: "786512e2-9e0d-44bd-8f29-789f320fe840", name: "not-the-task", uri: "file:///not-the-task" },
+          }
+
+          stub_request(:post, url).with(
+            headers: { "Mcp-Method" => method, "Mcp-Name" => "786512e2-9e0d-44bd-8f29-789f320fe840" },
+          ).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: { jsonrpc: "2.0", result: {} }.to_json,
+          )
+
+          client.send_request(request: request)
+        end
+      end
+
       def test_mcp_method_header_without_name_when_params_lack_name_and_uri
         request = {
           jsonrpc: "2.0",
