@@ -1,0 +1,380 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+module MCP
+  class Server
+    class TaskManagerTest < ActiveSupport::TestCase
+      setup do
+        @manager = TaskManager.new(executor: TaskExecutor::Synchronous.new)
+      end
+
+      test "create_task stores the task, runs work, and transitions to completed" do
+        result = { content: [{ type: "text", text: "ok" }] }
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| result }
+
+        assert_kind_of Task, task
+        assert_equal Task::STATUS_COMPLETED, task.status
+        assert_equal result, task.result
+        assert_equal TaskManager::DEFAULT_TTL_MS, task.ttl_ms
+        assert_equal TaskManager::DEFAULT_POLL_INTERVAL_MS, task.poll_interval_ms
+        assert_same task, @manager.get_task(task_id: task.task_id)
+      end
+
+      test "task ids are UUIDs" do
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| {} }
+        assert_match(/\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/, task.task_id)
+      end
+
+      test "create_task records a JSON-RPC internal error on exception" do
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise "boom" }
+
+        assert_equal Task::STATUS_FAILED, task.status
+        # The message of an arbitrary exception is not for the client.
+        assert_equal "Internal error", task.status_message
+        assert_nil task.result
+        assert_equal({ code: -32603, message: "Internal error" }, task.error)
+      end
+
+      test "create_task records the error of a typed error raised for the client as JSON-RPC answers it" do
+        error = Server::RequestHandlerError.new(
+          "Quota exceeded",
+          nil,
+          error_type: :invalid_params,
+          error_data: { limit: 1 },
+        )
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise error }
+
+        assert_equal "Quota exceeded", task.status_message
+        assert_equal({ code: -32602, message: "Invalid params", data: { limit: 1 } }, task.error)
+      end
+
+      test "create_task records the message of an error without data as its data" do
+        error = Server::RequestHandlerError.new("Quota exceeded", nil, error_type: :invalid_params)
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise error }
+
+        assert_equal({ code: -32602, message: "Invalid params", data: "Quota exceeded" }, task.error)
+      end
+
+      test "create_task reports the exception an error raised for the client wraps" do
+        reported = []
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(exception, _context) { reported << exception },
+        )
+        original = RuntimeError.new("db-internal-7.corp refused the connection")
+        wrapped = Server::RequestHandlerError.new("Internal error calling tool boom", nil, original_error: original)
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise wrapped }
+
+        assert_equal [original], reported
+        assert_equal({ code: -32603, message: "Internal error", data: "Internal error calling tool boom" }, task.error)
+        assert_equal "Internal error calling tool boom", task.status_message
+      end
+
+      test "a task still gets its outcome when the exception reporter raises" do
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(_exception, _context) { raise "reporter is down" },
+        )
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise "boom" }
+
+        assert_equal Task::STATUS_FAILED, task.status
+      end
+
+      test "work that raises CancelledError cancels the task without a report" do
+        reported = []
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(exception, _context) { reported << exception },
+        )
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise MCP::CancelledError.new(reason: "stop") }
+
+        assert_equal Task::STATUS_CANCELLED, task.status
+        assert_empty reported
+      end
+
+      test "an expired task that is looked up is asked to stop like one a creation purges" do
+        store = TaskRegistry::InMemory.new
+        executor = Class.new(TaskExecutor) { def execute(&block); end }.new
+        manager = TaskManager.new(store: store, executor: executor, ttl_ms: 5)
+        stale = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        sleep 0.05
+
+        assert_raises(TaskManager::TaskNotFound) { manager.get_task(task_id: stale.task_id) }
+
+        assert_equal 0, store.size
+        assert_predicate stale, :cancelled?
+      end
+
+      test "create_task counts work that is scheduled but has not ended toward max_tasks" do
+        blocks = []
+        executor = Class.new(TaskExecutor) do
+          define_method(:execute) { |&block| blocks << block }
+        end.new
+        manager = TaskManager.new(executor: executor, ttl_ms: 5, max_tasks: 2)
+        2.times { manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } } }
+        sleep 0.05
+
+        # Both tasks have expired and left the store, but their work is still waiting for the executor.
+        assert_raises(TaskManager::CapacityExceeded) do
+          manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        end
+
+        blocks.each(&:call)
+        assert manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+      end
+
+      test "work that raises outside StandardError fails the task" do
+        [NotImplementedError.new("todo"), SystemStackError.new("stack level too deep")].each do |exception|
+          task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise exception }
+
+          assert_equal Task::STATUS_FAILED, task.status
+          assert_equal({ code: -32603, message: "Internal error" }, task.error)
+        end
+      end
+
+      test "a task fails when the executor cannot take its work" do
+        executor = Class.new(TaskExecutor) do
+          def execute(&block)
+            raise ThreadError, "can't create Thread"
+          end
+        end.new
+        manager = TaskManager.new(executor: executor, max_tasks: 1)
+
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        assert_equal Task::STATUS_FAILED, task.status
+        # Nothing stays scheduled, so once the failed task has gone its place is free again.
+        assert_equal 0, manager.instance_variable_get(:@scheduled)
+      end
+
+      test "create_task treats error data that is false as JSON-RPC answers it, by the message" do
+        error = Server::RequestHandlerError.new("Refused", nil, error_type: :invalid_params, error_data: false)
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise error }
+
+        assert_equal({ code: -32602, message: "Invalid params", data: "Refused" }, task.error)
+      end
+
+      test "a store that fails to save gives the place of the work back" do
+        store = Class.new(TaskRegistry::InMemory) do
+          def save(task)
+            raise IOError, "the store is down"
+          end
+        end.new
+        manager = TaskManager.new(store: store, executor: TaskExecutor::Synchronous.new, max_tasks: 1)
+
+        2.times do
+          assert_raises(IOError) { manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } } }
+        end
+
+        assert_equal 0, manager.instance_variable_get(:@scheduled)
+      end
+
+      test "the place of work the executor ran and then refused is given back once" do
+        executor = Class.new(TaskExecutor) do
+          def execute(&block)
+            block.call
+            raise "the executor failed after running the work"
+          end
+        end.new
+        manager = TaskManager.new(executor: executor)
+
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        assert_equal Task::STATUS_COMPLETED, task.status
+        assert_equal 0, manager.instance_variable_get(:@scheduled)
+      end
+
+      test "a reporter that raises outside StandardError does not unbalance the scheduled work" do
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(_exception, _context) { raise NotImplementedError, "no reporter" },
+        )
+
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise "boom" }
+
+        assert_equal Task::STATUS_FAILED, task.status
+        assert_equal 0, manager.instance_variable_get(:@scheduled)
+      end
+
+      test "concurrent creations do not take more places than max_tasks" do
+        executor = Class.new(TaskExecutor) { def execute(&block); end }.new
+        manager = TaskManager.new(executor: executor, max_tasks: 5)
+
+        outcomes = Array.new(20) do
+          Thread.new do
+            manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+            :created
+          rescue TaskManager::CapacityExceeded
+            :refused
+          end
+        end.map(&:value)
+
+        assert_equal 5, outcomes.count(:created)
+        assert_equal 5, manager.instance_variable_get(:@scheduled)
+      end
+
+      test "every expired task is discarded even when the creation that finds them is refused" do
+        store = TaskRegistry::InMemory.new
+        executor = Class.new(TaskExecutor) { def execute(&block); end }.new
+        manager = TaskManager.new(store: store, executor: executor, ttl_ms: 5, max_tasks: 2)
+        stale = Array.new(2) { manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } } }
+        sleep 0.05
+
+        # Their work is still scheduled, so the creation is refused, but they are discarded all the same.
+        assert_raises(TaskManager::CapacityExceeded) do
+          manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        end
+
+        assert_equal 0, store.size
+        assert(stale.all?(&:cancelled?))
+      end
+
+      test "a task is found by its owner only" do
+        alice = ["https://as.example", "alice", "app"]
+        bob = ["https://as.example", "bob", "app"]
+        task = @manager.create_task(method: Methods::TOOLS_CALL, owner: alice) { |_task| { content: [] } }
+
+        assert_same task, @manager.get_task(task_id: task.task_id, owner: alice)
+        [bob, nil].each do |other|
+          error = assert_raises(TaskManager::TaskNotFound) { @manager.get_task(task_id: task.task_id, owner: other) }
+          assert_equal "Task not found: #{task.task_id}", error.message
+          assert_raises(TaskManager::TaskNotFound) { @manager.cancel_task(task_id: task.task_id, owner: other) }
+        end
+      end
+
+      test "a task created without an owner is not found by an authenticated principal" do
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        assert_same task, @manager.get_task(task_id: task.task_id)
+        assert_raises(TaskManager::TaskNotFound) do
+          @manager.get_task(task_id: task.task_id, owner: ["https://as.example", "alice", "app"])
+        end
+      end
+
+      test "create_task refuses a task beyond max_tasks" do
+        manager = TaskManager.new(executor: TaskExecutor::Synchronous.new, max_tasks: 2)
+        2.times { manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } } }
+        ran = false
+
+        assert_raises(TaskManager::CapacityExceeded) do
+          manager.create_task(method: Methods::TOOLS_CALL) { |_task| ran = true }
+        end
+        refute ran
+      end
+
+      test "create_task drops expired tasks nobody polled and asks a running one to stop" do
+        store = TaskRegistry::InMemory.new
+        executor = Class.new(TaskExecutor) { def execute(&block); end }.new
+        # The executor never runs the work, so the first task's work stays scheduled next to the second's.
+        manager = TaskManager.new(store: store, executor: executor, ttl_ms: 5, max_tasks: 2)
+        stale = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        sleep 0.05
+
+        fresh = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        assert_equal 1, store.size
+        assert_same fresh, store.find(fresh.task_id)
+        assert_predicate stale, :cancelled?
+      end
+
+      test "create_task keeps the error code of code-bearing exceptions" do
+        error = Server::RequestHandlerError.new(
+          "bad params",
+          nil,
+          error_type: :invalid_params,
+          error_code: JsonRpcHandler::ErrorCode::INVALID_PARAMS,
+        )
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise error }
+
+        assert_equal Task::STATUS_FAILED, task.status
+        assert_equal(-32602, task.error[:code])
+      end
+
+      test "create_task reports the work exception" do
+        reported = []
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(exception, context) { reported << [exception, context] },
+        )
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise "boom" }
+
+        assert_equal 1, reported.size
+        assert_equal Task::STATUS_FAILED, task.status
+        assert_equal "boom", reported.first.first.message
+        assert_equal task.task_id, reported.first.last[:task_id]
+      end
+
+      test "a tool result with isError true still completes the task" do
+        result = { content: [{ type: "text", text: "bad" }], isError: true }
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| result }
+
+        assert_equal Task::STATUS_COMPLETED, task.status
+        assert_equal result, task.result
+      end
+
+      test "get_task raises TaskNotFound for unknown ids" do
+        assert_raises(TaskManager::TaskNotFound) do
+          @manager.get_task(task_id: "missing")
+        end
+      end
+
+      test "get_task rejects non-string task ids" do
+        assert_raises(TaskManager::InvalidTaskRequest) do
+          @manager.get_task(task_id: 123)
+        end
+      end
+
+      test "get_task raises TaskNotFound once the ttl elapsed" do
+        manager = TaskManager.new(executor: TaskExecutor::Synchronous.new, ttl_ms: 5)
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| {} }
+
+        sleep 0.05
+
+        assert_raises(TaskManager::TaskNotFound) do
+          manager.get_task(task_id: task.task_id)
+        end
+      end
+
+      test "cancel_task on an already-terminal task is a no-op" do
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_t| { content: [] } }
+
+        cancelled = @manager.cancel_task(task_id: task.task_id)
+        assert_same task, cancelled
+        assert_equal Task::STATUS_COMPLETED, task.status
+      end
+
+      test "cancel_task raises TaskNotFound for unknown ids" do
+        assert_raises(TaskManager::TaskNotFound) do
+          @manager.cancel_task(task_id: "missing")
+        end
+      end
+
+      test "cancel_task flips cooperative flag and transitions cancelled with async executor" do
+        manager = TaskManager.new(executor: TaskExecutor::Thread.new)
+
+        gate = Queue.new
+        started = Queue.new
+
+        task = manager.create_task(method: Methods::TOOLS_CALL) do |_t|
+          started << :ok
+          gate.pop
+          { content: [] }
+        end
+
+        started.pop
+
+        cancelled = manager.cancel_task(task_id: task.task_id)
+        assert_equal Task::STATUS_CANCELLED, cancelled.status
+        assert task.cancelled?
+
+        gate << :go
+        # allow the executor thread to finish
+        sleep 0.05
+
+        # Terminal state must stick even if worker completes afterwards.
+        assert_equal Task::STATUS_CANCELLED, task.status
+      end
+    end
+  end
+end

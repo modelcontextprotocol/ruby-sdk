@@ -708,6 +708,57 @@ module Conformance
       end
     end
 
+    # SEP-2663 Tasks fixtures: the tools the referee's `tasks-*` scenarios call. Which of them become tasks
+    # is decided by `Server::TASK_AUGMENTATION`, not by the tools.
+    class Greet < MCP::Tool
+      tool_name "greet"
+      description "A tool that greets by name and never becomes a task (SEP-2663)"
+      input_schema(properties: { name: { type: "string" } }, required: ["name"])
+
+      class << self
+        def call(name:, **_args)
+          MCP::Tool::Response.new([MCP::Content::Text.new("Hello, #{name}!").to_h])
+        end
+      end
+    end
+
+    class SlowCompute < MCP::Tool
+      tool_name "slow_compute"
+      description "A tool that runs as a task and sleeps for the given number of seconds (SEP-2663)"
+      input_schema(properties: { seconds: { type: "number" }, label: { type: "string" } })
+
+      class << self
+        def call(server_context:, seconds: 0, label: nil, **_args)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds.to_f
+          sleep(0.05) until server_context.cancelled? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          MCP::Tool::Response.new([MCP::Content::Text.new("slow_compute #{label} finished after #{seconds}s").to_h])
+        end
+      end
+    end
+
+    class FailingJob < MCP::Tool
+      tool_name "failing_job"
+      description "A tool that requires a task and completes with a tool execution error (SEP-2663)"
+
+      class << self
+        def call(**_args)
+          MCP::Tool::Response.new([MCP::Content::Text.new("failing_job failed as designed").to_h], error: true)
+        end
+      end
+    end
+
+    class ProtocolErrorJob < MCP::Tool
+      tool_name "protocol_error_job"
+      description "A tool that runs as a task and fails it with a protocol error (SEP-2663)"
+
+      class << self
+        def call(**_args)
+          raise "protocol_error_job raised as designed"
+        end
+      end
+    end
+
     class TestTriggerPromptChange < MCP::Tool
       tool_name "test_trigger_prompt_change"
       description "A diagnostic tool that broadcasts notifications/prompts/list_changed to listen streams (SEP-2575)"
@@ -862,6 +913,17 @@ module Conformance
   class Server
     DEFAULT_PORT = 9292
 
+    # Which `tools/call` requests of the SEP-2663 fixtures become tasks. `failing_job` requires one, so a client
+    # that did not declare the extension is refused.
+    TASK_AUGMENTATION = lambda do |request|
+      case request[:name]
+      when "slow_compute", "protocol_error_job"
+        true
+      when "failing_job"
+        :required
+      end
+    end
+
     class DnsRebindingProtection
       LOCALHOST_PATTERNS = /\A(localhost|127\.0\.0\.1|\[::1\]|::1)(:\d+)?\z/i.freeze
 
@@ -968,6 +1030,10 @@ module Conformance
           Tools::TestLoggingTool,
           Tools::TestTriggerToolChange,
           Tools::TestTriggerPromptChange,
+          Tools::Greet,
+          Tools::SlowCompute,
+          Tools::FailingJob,
+          Tools::ProtocolErrorJob,
         ],
         prompts: [
           Prompts::TestSimplePrompt,
@@ -983,6 +1049,7 @@ module Conformance
         # within one server process, and sealing keeps the fixture's `requestState` values
         # tamper-evident without any tool-level verification code.
         request_state_security: MCP::Server::RequestStateSecurity.new(key: SecureRandom.bytes(32)),
+        task_augmentation: TASK_AUGMENTATION,
         capabilities: {
           tools: { listChanged: true },
           prompts: { listChanged: true },
