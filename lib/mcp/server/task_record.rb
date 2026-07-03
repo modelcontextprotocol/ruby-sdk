@@ -12,7 +12,11 @@ module MCP
     # @api private
     module TaskRecord
       # The members a task carries in one status only, and that status.
-      STATUS_MEMBERS = { "result" => Task::STATUS_COMPLETED, "error" => Task::STATUS_FAILED }.freeze
+      STATUS_MEMBERS = {
+        "result" => Task::STATUS_COMPLETED,
+        "error" => Task::STATUS_FAILED,
+        "inputRequests" => Task::STATUS_INPUT_REQUIRED,
+      }.freeze
 
       # The members of a record that are served. Nothing else it might carry is passed on to a client.
       MEMBERS = (["taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttlMs", "pollIntervalMs"] + STATUS_MEMBERS.keys).freeze

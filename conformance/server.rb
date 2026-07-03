@@ -759,6 +759,99 @@ module Conformance
       end
     end
 
+    class ConfirmDelete < MCP::Tool
+      tool_name "confirm_delete"
+      description "A tool that runs as a task and waits for one elicitation before completing (SEP-2663)"
+      input_schema(properties: { filename: { type: "string" } })
+
+      class << self
+        def call(server_context:, filename: "file", **_args)
+          content = Mrtr.accepted_content(server_context.input_response("confirm"))
+          unless content
+            return MCP::Server::InputRequiredResult.new(
+              input_requests: {
+                confirm: {
+                  method: "elicitation/create",
+                  params: {
+                    message: "Delete #{filename}?",
+                    requestedSchema: {
+                      type: "object",
+                      properties: { confirm: { type: "boolean" } },
+                      required: ["confirm"],
+                    },
+                  },
+                },
+              },
+            )
+          end
+
+          MCP::Tool::Response.new([MCP::Content::Text.new("Deleted #{filename}").to_h])
+        end
+      end
+    end
+
+    class MultiInput < MCP::Tool
+      tool_name "multi_input"
+      description "A tool that runs as a task and waits for two elicitations at once (SEP-2663)"
+
+      class << self
+        def call(server_context:, **_args)
+          first = Mrtr.accepted_content(server_context.input_response("first"))
+          second = Mrtr.accepted_content(server_context.input_response("second"))
+          return MCP::Tool::Response.new([MCP::Content::Text.new("Both inputs received").to_h]) if first && second
+
+          input_requests = {}
+          input_requests[:first] = elicitation("First value?") unless first
+          input_requests[:second] = elicitation("Second value?") unless second
+
+          MCP::Server::InputRequiredResult.new(input_requests: input_requests)
+        end
+
+        private
+
+        def elicitation(message)
+          {
+            method: "elicitation/create",
+            params: {
+              message: message,
+              requestedSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+            },
+          }
+        end
+      end
+    end
+
+    class TestToolWithTask < MCP::Tool
+      tool_name "test_tool_with_task"
+      description "A tool that gathers a name through an input_required result, then runs as a task (SEP-2322 + SEP-2663)"
+
+      class << self
+        def call(server_context:, **_args)
+          content = Mrtr.accepted_content(server_context.input_response("user_name"))
+          name = content && Mrtr.read(content, :name)
+          unless name.is_a?(String)
+            return MCP::Server::InputRequiredResult.new(
+              input_requests: {
+                user_name: {
+                  method: "elicitation/create",
+                  params: {
+                    message: "What is your name?",
+                    requestedSchema: {
+                      type: "object",
+                      properties: { name: { type: "string" } },
+                      required: ["name"],
+                    },
+                  },
+                },
+              },
+            )
+          end
+
+          MCP::Tool::Response.new([MCP::Content::Text.new("Task finished for #{name}").to_h])
+        end
+      end
+    end
+
     class TestTriggerPromptChange < MCP::Tool
       tool_name "test_trigger_prompt_change"
       description "A diagnostic tool that broadcasts notifications/prompts/list_changed to listen streams (SEP-2575)"
@@ -914,13 +1007,16 @@ module Conformance
     DEFAULT_PORT = 9292
 
     # Which `tools/call` requests of the SEP-2663 fixtures become tasks. `failing_job` requires one, so a client
-    # that did not declare the extension is refused.
+    # that did not declare the extension is refused; `test_tool_with_task` gathers its input synchronously first
+    # and requires a task only for the round that carries the answers.
     TASK_AUGMENTATION = lambda do |request|
       case request[:name]
-      when "slow_compute", "protocol_error_job"
+      when "slow_compute", "protocol_error_job", "confirm_delete", "multi_input"
         true
       when "failing_job"
         :required
+      when "test_tool_with_task"
+        :required if request[:inputResponses]
       end
     end
 
@@ -1034,6 +1130,9 @@ module Conformance
           Tools::SlowCompute,
           Tools::FailingJob,
           Tools::ProtocolErrorJob,
+          Tools::ConfirmDelete,
+          Tools::MultiInput,
+          Tools::TestToolWithTask,
         ],
         prompts: [
           Prompts::TestSimplePrompt,

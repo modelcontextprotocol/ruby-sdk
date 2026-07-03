@@ -157,6 +157,120 @@ module MCP
       assert_equal(input_requests, error.input_requests)
     end
 
+    def test_update_task_sends_tasks_update_and_returns_the_ack
+      input_responses = { "req-1" => { "action" => "accept" } }
+      transport = mock
+      transport.expects(:send_request).with do |args|
+        request = args[:request]
+        request[:method] == "tasks/update" &&
+          request[:params] == { taskId: TASK_ID, inputResponses: input_responses }
+      end.returns(response_with({ "resultType" => "complete" })).once
+
+      ack = Client.new(transport: transport).update_task(task_id: TASK_ID, input_responses: input_responses)
+
+      assert_equal({ "resultType" => "complete" }, ack)
+    end
+
+    def test_update_task_raises_validation_error_for_a_result_that_is_not_an_object
+      transport = mock
+      transport.expects(:send_request).returns({ "jsonrpc" => "2.0", "id" => 1, "result" => [] }).once
+
+      assert_raises(Client::ValidationError) do
+        Client.new(transport: transport).update_task(task_id: TASK_ID, input_responses: {})
+      end
+    end
+
+    def test_wait_task_asks_no_further_handler_once_cancelled
+      input_requests = {
+        "first" => { "method" => "elicitation/create", "params" => {} },
+        "second" => { "method" => "sampling/createMessage", "params" => {} },
+      }
+      transport = mock
+      transport.expects(:send_notification).never
+      transport.expects(:send_request).once.returns(response_with(task_result("input_required", "inputRequests" => input_requests)))
+      cancellation = MCP::Cancellation.new
+      client = Client.new(transport: transport)
+      client.on_elicitation do
+        cancellation.cancel(reason: "enough")
+        { "action" => "decline" }
+      end
+      client.on_sampling { flunk("No handler should run after the cancellation") }
+
+      error = assert_raises(MCP::CancelledError) { client.wait_task(task_id: TASK_ID, cancellation: cancellation) }
+
+      assert_equal("enough", error.reason)
+    end
+
+    def test_wait_task_drives_input_required_through_the_configured_handler
+      input_requests = { "who" => { "method" => "elicitation/create", "params" => { "message" => "?" } } }
+      answer = { "action" => "accept", "content" => { "name" => "Koichi" } }
+      final_result = { "content" => [{ "type" => "text", "text" => "Hello, Koichi!" }] }
+
+      transport = mock
+      requests = []
+      transport.stubs(:send_request).with do |args|
+        requests << args[:request]
+        true
+      end.returns(
+        response_with(task_result("input_required", "inputRequests" => input_requests)),
+        response_with({ "resultType" => "complete" }),
+        response_with(task_result("completed", "result" => final_result)),
+      )
+
+      elicited = []
+      client = Client.new(transport: transport)
+      client.on_elicitation do |params|
+        elicited << params
+        answer
+      end
+      task = client.wait_task(task_id: TASK_ID)
+
+      assert_equal(final_result, task["result"])
+      assert_equal([{ "message" => "?" }], elicited)
+      update = requests.find { |request| request[:method] == "tasks/update" }
+      assert_equal({ taskId: TASK_ID, inputResponses: { "who" => answer } }, update[:params])
+    end
+
+    def test_wait_task_does_not_answer_the_same_key_twice
+      input_requests = { "who" => { "method" => "elicitation/create", "params" => {} } }
+
+      transport = mock
+      update_count = 0
+      transport.stubs(:send_request).with do |args|
+        update_count += 1 if args[:request][:method] == "tasks/update"
+        true
+      end.returns(
+        response_with(task_result("input_required", "inputRequests" => input_requests, "pollIntervalMs" => 1)),
+        response_with({ "resultType" => "complete" }),
+        # The eventually-consistent server still reports input_required with
+        # the same key; the client must keep polling instead of re-answering.
+        response_with(task_result("input_required", "inputRequests" => input_requests, "pollIntervalMs" => 1)),
+        response_with(task_result("completed", "result" => {})),
+      )
+
+      client = Client.new(transport: transport)
+      client.on_elicitation { |_params| { "action" => "accept" } }
+      task = client.wait_task(task_id: TASK_ID)
+
+      assert_equal("completed", task["status"])
+      assert_equal(1, update_count)
+    end
+
+    def test_wait_task_raises_for_kinds_without_a_handler
+      input_requests = { "s1" => { "method" => "sampling/createMessage", "params" => {} } }
+      transport = mock
+      transport.expects(:send_request).returns(
+        response_with(task_result("input_required", "inputRequests" => input_requests)),
+      ).once
+
+      client = Client.new(transport: transport)
+      client.on_elicitation { |_params| {} }
+      error = assert_raises(Client::TaskInputRequiredError) do
+        client.wait_task(task_id: TASK_ID)
+      end
+      assert_match(%r{sampling/createMessage}, error.message)
+    end
+
     def test_call_tool_returns_the_create_task_result_by_default
       transport = mock
       transport.expects(:send_request).returns(response_with(create_task_result)).once

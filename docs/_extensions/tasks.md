@@ -21,8 +21,7 @@ The server then decides per request whether to answer with a `CreateTaskResult` 
 there is no `task` request parameter and no negotiation per tool.
 
 With the SDK's client, `call_tool` returns the task, `get_task` reads its status and its result once it has ended,
-and `cancel_task` stops it.
-`wait_task` does the polling.
+`update_task` answers a task that waits for input, and `cancel_task` stops it. `wait_task` does the polling and the answering.
 
 ## Serving tasks
 
@@ -38,7 +37,7 @@ server = MCP::Server.new(
 )
 ```
 
-This registers `tasks/get` and `tasks/cancel`, and declares the extension in the server's capabilities.
+This registers `tasks/get`, `tasks/update` and `tasks/cancel`, and declares the extension in the server's capabilities.
 A request from a client that did not declare the extension runs synchronously, unless the callable answered `:required`.
 
 These options tune the feature:
@@ -112,17 +111,18 @@ No store is bundled.
 With a task store, any process answers `tasks/get`. The work itself does not move:
 
 - `tasks/cancel` stops a task only in the process that runs it. Any other process acknowledges the request and changes nothing, which the specification allows: a cancellation is a request.
+- `tasks/update` has to reach the process that runs the task. Any other process refuses it with an error while the task has not ended, so a tool that asks for input should not become a task on such a server.
 - The record of a task whose process has stopped keeps its last status until the retention of the task ends, so a task store needs a `task_ttl_ms:`.
 
 {: .important }
-> A task store holds the results of the tools of every client, and needs the same protection as the server itself:
+> A task store holds the results of the tools and the input requests of every client, and needs the same protection as the server itself:
 > whoever can write to it can change what any client reads.
 
 ## Who may access a task
 
 A task belongs to the principal that created it:
 the issuer, subject and client of the token that authenticated the `tools/call`, as `server_context.auth_info` reports them.
-`tasks/get` and `tasks/cancel` answer "Task not found" to anyone else, the same answer as for an id that does not exist.
+`tasks/get`, `tasks/update` and `tasks/cancel` answer "Task not found" to anyone else, the same answer as for an id that does not exist.
 
 A token that names neither a subject nor a client, or names them as empty strings, gets no task,
 since its tasks could not be told apart from those of any other such token:
@@ -133,8 +133,60 @@ A custom token verifier makes tasks available by setting `subject:` or `client_i
 > A server that verifies no token has no principal to bind a task to.
 > There the task id, a random UUID, is all a caller needs, so it must be kept as secret as the result it leads to.
 
-The tool runs with the authorization of the request that created the task. If that token has expired by the time the tool starts, the task fails instead.
+The tool runs with the authorization of the request that created the task, each time it runs. A run that would start after that token has expired fails the task instead.
 Access is decided by the principal alone: the scopes a tool requires are checked when the tool runs, not on the task methods.
+
+## Task input
+
+A tool that runs as a task can ask the client for input by returning an `MCP::Server::InputRequiredResult`,
+as it would for a [multi round-trip request](/server/mrtr/).
+The task then waits in the `input_required` status: `tasks/get` shows the outstanding `inputRequests`,
+and the client answers them with `tasks/update`.
+Answers may arrive a few at a time, and answers for keys that are not outstanding are ignored.
+Once every request is answered, the tool runs again with the answers in `server_context.input_responses`,
+together with those of the original request and the `requestState` it returned.
+
+```ruby
+class GreetingTool < MCP::Tool
+  def self.call(server_context:)
+    answer = server_context.input_response("who")
+    unless answer
+      return MCP::Server::InputRequiredResult.new(
+        input_requests: {
+          "who" => { method: "elicitation/create", params: { message: "Who should I greet?" } },
+        },
+      )
+    end
+
+    MCP::Tool::Response.new([{ type: "text", text: "Hello, #{answer.dig(:content, :name)}!" }])
+  end
+end
+```
+
+Each key of `inputRequests` may be used once over the lifetime of a task.
+
+The requests are the ones a multi round-trip request embeds, `elicitation/create`, `sampling/createMessage` and `roots/list`,
+so the client answers them with the handlers it registers for [multi round-trip requests](/client/mrtr/).
+`wait_task`, and with it `call_tool(wait_for_task: true)`, calls the handler of each request once and sends the answers with `tasks/update`:
+
+```ruby
+client.connect(mode: :modern, capabilities: MCP::Tasks.capability.merge(elicitation: { form: {} }))
+client.on_elicitation do |params|
+  { action: "accept", content: { name: "Ruby" } }
+end
+
+response = client.call_tool(name: "greeting_tool", wait_for_task: true)
+```
+
+Without a handler, read the requests from the task and send the answers with `update_task`:
+
+```ruby
+task = client.get_task(task_id: task_id)
+task["status"] # => "input_required"
+task["inputRequests"] # => { "who" => { "method" => "elicitation/create", "params" => { "message" => "Who should I greet?" } } }
+
+client.update_task(task_id: task_id, input_responses: { "who" => { action: "accept", content: { name: "Ruby" } } })
+```
 
 ## Using tasks from the client
 
@@ -153,13 +205,14 @@ task = client.wait_task(task_id: task_id, timeout: 60)
 task.dig("result", "content")
 ```
 
-`get_task` and `cancel_task` send the two task methods.
+`get_task`, `update_task` and `cancel_task` send the three task methods.
 `wait_task` waits between polls for the interval the server suggests, and for at least 0.1 seconds unless `timeout:` ends sooner.
 It raises `MCP::Client::TaskFailedError`, `MCP::Client::TaskCancelledError`,
 or `MCP::Client::TaskTimeoutError` once `timeout:` seconds have passed, which it checks between polls.
-
+It answers `input_required` tasks with the handlers registered through `on_elicitation`, `on_sampling` and `on_roots`,
+polling again at once after an answer,
+and raises `MCP::Client::TaskInputRequiredError` when no handler matches, leaving `update_task` to the caller.
 
 ## Not implemented yet
 
-- `tasks/update` and the `input_required` status. A tool that returns an `input_required` result while it runs as a task fails the task.
-- `notifications/tasks`. A client learns of a status change by polling `tasks/get`.
+`notifications/tasks` is not sent yet, so a client learns of a status change by polling `tasks/get`.

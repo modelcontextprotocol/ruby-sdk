@@ -1,13 +1,8 @@
 server:
-  # SEP-2663 (io.modelcontextprotocol/tasks): the server serves the core of the tasks extension only. These scenarios
-  # also need `tasks/update` with the `input_required` status, or the `Mcp-Name` header of the task methods.
+  # SEP-2663 (io.modelcontextprotocol/tasks): the server does not check the `Mcp-Name` header of the task methods yet.
   # `tasks-status-notifications` is intentionally absent: the referee runs no check in it, and a baseline entry
   # for a scenario with no failing check is flagged stale.
-  - tasks-capability-negotiation
-  - tasks-mrtr-input
   - tasks-request-headers
-  - tasks-dispatch-and-envelope
-  - tasks-mrtr-composition
 client:
   # Unimplemented authorization extensions.
   - auth/dpop

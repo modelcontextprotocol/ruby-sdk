@@ -6,6 +6,9 @@ module MCP
   # Integration tests for the SEP-2663 Tasks extension over `Server#handle`.
   class ServerTasksExtensionTest < ActiveSupport::TestCase
     TASKS_CAPABILITY = { extensions: { Tasks::EXTENSION_ID => {} } }.freeze
+    # Tasks plus form elicitation, required when a task embeds `elicitation/create`
+    # requests (SEP-2575 forbids embedding requests for undeclared capabilities).
+    ELICITING_CAPABILITIES = TASKS_CAPABILITY.merge(elicitation: { form: {} }).freeze
 
     setup do
       @echo_tool = Tool.define(
@@ -412,6 +415,265 @@ module MCP
       end
     end
 
+    test "a tool returning input_required parks the task and tasks/get inlines the requests" do
+      server = build_server(tools: [greeting_tool])
+      task_id = server.handle(greeting_call).dig(:result, :taskId)
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+
+      assert_equal "input_required", result[:status]
+      assert_equal "elicitation/create", result.dig(:inputRequests, "who", :method)
+      refute result.key?(:result)
+    end
+
+    test "tasks/update resumes the work with the accumulated responses" do
+      server = build_server(tools: [greeting_tool])
+      task_id = server.handle(greeting_call).dig(:result, :taskId)
+
+      response = server.handle(tasks_update(task_id, { "who" => { action: "accept", content: { name: "Koichi" } } }))
+      assert_equal({ resultType: "complete" }, response[:result])
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "completed", result[:status]
+      assert_equal "Hello, Koichi!", result.dig(:result, :content, 0, :text)
+    end
+
+    test "tasks/update ignores unknown keys and keeps partial sets parked" do
+      two_answers = Tool.define(name: "two_answers") do |server_context:|
+        responses = [server_context.input_response("first"), server_context.input_response("second")]
+        if responses.all?
+          Tool::Response.new([{ type: "text", text: responses.map { |r| r[:action] }.join("/") }])
+        else
+          Server::InputRequiredResult.new(
+            input_requests: {
+              "first" => { method: Methods::ELICITATION_CREATE, params: { message: "1?" } },
+              "second" => { method: Methods::ELICITATION_CREATE, params: { message: "2?" } },
+            },
+          )
+        end
+      end
+      server = build_server(tools: [two_answers])
+      task_id = server.handle(tool_call(name: "two_answers", arguments: {}, capabilities: ELICITING_CAPABILITIES))
+        .dig(:result, :taskId)
+
+      server.handle(tasks_update(task_id, { "first" => { action: "accept" }, "bogus" => {} }))
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "input_required", result[:status]
+      assert_equal ["second"], result[:inputRequests].keys
+
+      server.handle(tasks_update(task_id, { "second" => { action: "decline" } }))
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "completed", result[:status]
+      assert_equal "accept/decline", result.dig(:result, :content, 0, :text)
+    end
+
+    test "tasks/update on a task that is not input_required still acknowledges" do
+      server = build_server(tools: [@echo_tool])
+      task_id = server.handle(tool_call(text: "done", server: server)).dig(:result, :taskId)
+
+      response = server.handle(tasks_update(task_id, { "any" => {} }))
+      assert_equal({ resultType: "complete" }, response[:result])
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "completed", result[:status]
+    end
+
+    test "tasks/update with a non-object inputResponses answers -32602" do
+      server = build_server(tools: [greeting_tool])
+      task_id = server.handle(greeting_call).dig(:result, :taskId)
+
+      request = modern_request(
+        Methods::TASKS_UPDATE,
+        { taskId: task_id, inputResponses: "nope" },
+        capabilities: ELICITING_CAPABILITIES,
+      )
+      assert_equal(-32602, server.handle(request).dig(:error, :code))
+    end
+
+    test "tasks/update gating matches the other tasks methods" do
+      server = build_server(tools: [greeting_tool])
+
+      legacy = { jsonrpc: "2.0", id: 1, method: Methods::TASKS_UPDATE, params: { taskId: "x", inputResponses: {} } }
+      assert_equal(-32601, server.handle(legacy).dig(:error, :code))
+
+      undeclared = modern_request(Methods::TASKS_UPDATE, { taskId: "x", inputResponses: {} }, capabilities: {})
+      assert_equal(-32021, server.handle(undeclared).dig(:error, :code))
+
+      unknown = tasks_update("missing", {})
+      assert_equal(-32602, server.handle(unknown).dig(:error, :code))
+    end
+
+    test "reusing an inputRequests key over the task lifetime fails the task" do
+      greedy = Tool.define(name: "greedy") do |server_context:|
+        server_context.input_response("who") # consume without progressing
+        Server::InputRequiredResult.new(
+          input_requests: { "who" => { method: Methods::ELICITATION_CREATE, params: {} } },
+        )
+      end
+      server = build_server(tools: [greedy])
+      task_id = server.handle(tool_call(name: "greedy", arguments: {}, capabilities: ELICITING_CAPABILITIES))
+        .dig(:result, :taskId)
+
+      server.handle(tasks_update(task_id, { "who" => { action: "accept" } }))
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "failed", result[:status]
+      # A mistake of the tool, so the client is told no more than for any other exception.
+      assert_equal "Internal error calling tool greedy", result.dig(:error, :data)
+    end
+
+    test "tasks/update is answered for the principal that created the task only" do
+      alice = access_token(subject: "alice")
+      bob = access_token(subject: "bob")
+      server = build_server(tools: [greeting_tool])
+      task_id = server.handle(greeting_call, auth_info: alice)
+        .dig(:result, :taskId)
+
+      [bob, nil].each do |other|
+        error = server.handle(tasks_update(task_id, { "who" => { action: "accept", content: { name: "mallory" } } }), auth_info: other)[:error]
+
+        assert_equal(-32602, error[:code])
+        assert_equal "Task not found: #{task_id}", error[:message]
+      end
+      parked = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id), auth_info: alice)[:result]
+      assert_equal "input_required", parked[:status]
+
+      server.handle(tasks_update(task_id, { "who" => { action: "accept", content: { name: "alice" } } }), auth_info: alice)
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id), auth_info: alice)[:result]
+      assert_equal "Hello, alice!", result.dig(:result, :content, 0, :text)
+    end
+
+    test "a re-run reads the answers of the original request together with those of tasks/update" do
+      seen = []
+      tool = Tool.define(name: "two_step") do |server_context:|
+        seen << [server_context.input_response("first"), server_context.input_response("second")]
+        next Tool::Response.new([{ type: "text", text: "done" }]) if server_context.input_response("second")
+
+        Server::InputRequiredResult.new(
+          input_requests: { "second" => { method: Methods::ELICITATION_CREATE, params: {} } },
+        )
+      end
+      server = build_server(tools: [tool])
+      request = tool_call(name: "two_step", arguments: {}, capabilities: ELICITING_CAPABILITIES)
+      request[:params][:inputResponses] = { first: { action: "accept" } }
+      task_id = server.handle(request).dig(:result, :taskId)
+
+      server.handle(tasks_update(task_id, { "second" => { action: "decline" } }))
+
+      assert_equal [{ action: "accept" }, nil], seen.first
+      assert_equal [{ action: "accept" }, { action: "decline" }], seen.last
+    end
+
+    test "a re-run gets back the requestState the tool returned with its input_required result" do
+      states = []
+      tool = Tool.define(name: "stateful") do |server_context:|
+        states << server_context.request_state
+        next Tool::Response.new([{ type: "text", text: "done" }]) if server_context.input_response("who")
+
+        Server::InputRequiredResult.new(
+          input_requests: { "who" => { method: Methods::ELICITATION_CREATE, params: {} } },
+          request_state: "step-2",
+        )
+      end
+      server = build_server(tools: [tool])
+      task_id = server.handle(tool_call(name: "stateful", arguments: {}, capabilities: ELICITING_CAPABILITIES))
+        .dig(:result, :taskId)
+
+      parked = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      server.handle(tasks_update(task_id, { "who" => { action: "accept" } }))
+
+      assert_equal [nil, "step-2"], states
+      # Inside a task the state stays on the server.
+      refute parked.key?(:requestState)
+    end
+
+    test "a re-run gets no requestState when the latest input_required result carried none" do
+      states = []
+      tool = Tool.define(name: "two_rounds") do |server_context:|
+        states << server_context.request_state
+        if server_context.input_response("second")
+          Tool::Response.new([{ type: "text", text: "done" }])
+        elsif server_context.input_response("first")
+          Server::InputRequiredResult.new(input_requests: { "second" => { method: Methods::ELICITATION_CREATE, params: {} } })
+        else
+          Server::InputRequiredResult.new(
+            input_requests: { "first" => { method: Methods::ELICITATION_CREATE, params: {} } },
+            request_state: "after-first",
+          )
+        end
+      end
+      server = build_server(tools: [tool])
+      task_id = server.handle(tool_call(name: "two_rounds", arguments: {}, capabilities: ELICITING_CAPABILITIES))
+        .dig(:result, :taskId)
+
+      server.handle(tasks_update(task_id, { "first" => { action: "accept" } }))
+      server.handle(tasks_update(task_id, { "second" => { action: "accept" } }))
+
+      assert_equal [nil, "after-first", nil], states
+    end
+
+    test "a re-run does not start once the token the task was created with has expired" do
+      runs = 0
+      tool = Tool.define(name: "asking_once") do |server_context:|
+        runs += 1
+        next Tool::Response.new([{ type: "text", text: "done" }]) if server_context.input_response("who")
+
+        Server::InputRequiredResult.new(
+          input_requests: { "who" => { method: Methods::ELICITATION_CREATE, params: {} } },
+        )
+      end
+      token = Server::OAuth::AccessToken.new(
+        token: "short-lived", client_id: "app", subject: "alice", issuer: "https://as.example", expires_at: Time.now.to_i + 3600,
+      )
+      server = build_server(tools: [tool])
+      task_id = server.handle(tool_call(name: "asking_once", arguments: {}, capabilities: ELICITING_CAPABILITIES), auth_info: token)
+        .dig(:result, :taskId)
+
+      token.stubs(:expired?).returns(true)
+      server.handle(tasks_update(task_id, { "who" => { action: "accept" } }), auth_info: token)
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id), auth_info: token)[:result]
+
+      assert_equal "failed", result[:status]
+      assert_equal "The authorization the task was created with has expired", result.dig(:error, :data)
+      assert_equal 1, runs
+    end
+
+    test "a requestState-only input_required result fails the task" do
+      shedding = Tool.define(name: "shedding") do |**|
+        Server::InputRequiredResult.new(request_state: "opaque")
+      end
+      server = build_server(tools: [shedding])
+      task_id = server.handle(tool_call(name: "shedding", arguments: {})).dig(:result, :taskId)
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "failed", result[:status]
+      assert_match(/requestState-only/, result.dig(:error, :data))
+    end
+
+    test "embedding a request for an undeclared client capability fails the task with -32021" do
+      server = build_server(tools: [greeting_tool])
+      # Tasks capability declared, elicitation NOT declared.
+      task_id = server.handle(tool_call(name: "greeter", arguments: {})).dig(:result, :taskId)
+
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "failed", result[:status]
+      assert_equal(-32021, result.dig(:error, :code))
+    end
+
+    test "tasks/cancel while input_required cancels the task" do
+      server = build_server(tools: [greeting_tool])
+      task_id = server.handle(greeting_call).dig(:result, :taskId)
+
+      server.handle(tasks_request(Methods::TASKS_CANCEL, task_id: task_id))
+      result = server.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "cancelled", result[:status]
+
+      # Late responses for the cancelled task are ignored but acknowledged.
+      response = server.handle(tasks_update(task_id, { "who" => { action: "accept" } }))
+      assert_equal({ resultType: "complete" }, response[:result])
+    end
+
     test "server_context.cancelled? reflects cooperative task cancellation" do
       statuses = Queue.new
       observing_tool = Tool.define(name: "observer") do |server_context:|
@@ -456,9 +718,9 @@ module MCP
       )
     end
 
-    def tool_call(text: nil, name: "echo", arguments: nil, server: nil)
+    def tool_call(text: nil, name: "echo", arguments: nil, server: nil, capabilities: TASKS_CAPABILITY)
       arguments ||= { text: text }
-      modern_request(Methods::TOOLS_CALL, { name: name, arguments: arguments }, capabilities: TASKS_CAPABILITY)
+      modern_request(Methods::TOOLS_CALL, { name: name, arguments: arguments }, capabilities: capabilities)
     end
 
     def access_token(subject:, client_id: "app", issuer: "https://as.example")
@@ -467,6 +729,30 @@ module MCP
 
     def tasks_request(method, task_id:)
       modern_request(method, { taskId: task_id }, capabilities: TASKS_CAPABILITY)
+    end
+
+    def tasks_update(task_id, input_responses)
+      modern_request(Methods::TASKS_UPDATE, { taskId: task_id, inputResponses: input_responses }, capabilities: ELICITING_CAPABILITIES)
+    end
+
+    # A tool that needs one elicitation answer before it can finish, exercising the SEP-2663 `input_required`/`tasks/update` replay loop.
+    def greeting_tool
+      @greeting_tool ||= Tool.define(name: "greeter") do |server_context:|
+        answer = server_context.input_response("who")
+        if answer
+          Tool::Response.new([{ type: "text", text: "Hello, #{answer.dig(:content, :name)}!" }])
+        else
+          Server::InputRequiredResult.new(
+            input_requests: {
+              "who" => { method: Methods::ELICITATION_CREATE, params: { message: "Who should I greet?" } },
+            },
+          )
+        end
+      end
+    end
+
+    def greeting_call
+      tool_call(name: "greeter", arguments: {}, capabilities: ELICITING_CAPABILITIES)
     end
 
     # Builds a request carrying the SEP-2575 modern `_meta` envelope.

@@ -230,6 +230,65 @@ module MCP
         assert(stale.all?(&:cancelled?))
       end
 
+      test "update_task is applied for the owner only" do
+        alice = ["https://as.example", "alice", "app"]
+        runs = 0
+        task = @manager.create_task(method: Methods::TOOLS_CALL, owner: alice) do |created|
+          runs += 1
+          next { content: [] } if created.input_responses_snapshot
+
+          created.await_input!({ "who" => { method: "elicitation/create" } })
+          TaskManager::AWAITING_INPUT
+        end
+
+        assert_raises(TaskManager::TaskNotFound) do
+          @manager.update_task(task_id: task.task_id, input_responses: { "who" => { action: "accept" } })
+        end
+        assert_equal Task::STATUS_INPUT_REQUIRED, task.status
+
+        @manager.update_task(task_id: task.task_id, input_responses: { "who" => { action: "accept" } }, owner: alice)
+
+        assert_equal Task::STATUS_COMPLETED, task.status
+        assert_equal 2, runs
+      end
+
+      test "a cancelled task that was waiting for input does not run again" do
+        runs = 0
+        task = @manager.create_task(method: Methods::TOOLS_CALL) do |created|
+          runs += 1
+          created.await_input!({ "who" => { method: "elicitation/create" } })
+          TaskManager::AWAITING_INPUT
+        end
+        @manager.cancel_task(task_id: task.task_id)
+
+        @manager.update_task(task_id: task.task_id, input_responses: { "who" => { action: "accept" } })
+
+        assert_equal Task::STATUS_CANCELLED, task.status
+        assert_equal 1, runs
+        assert_empty @manager.instance_variable_get(:@works)
+      end
+
+      test "a parked task that expires gives up its work block when it is looked up" do
+        manager = TaskManager.new(executor: TaskExecutor::Synchronous.new, ttl_ms: 5)
+        task = manager.create_task(method: Methods::TOOLS_CALL) do |created|
+          created.await_input!({ "who" => { method: "elicitation/create" } })
+          TaskManager::AWAITING_INPUT
+        end
+        sleep 0.05
+
+        assert_raises(TaskManager::TaskNotFound) { manager.get_task(task_id: task.task_id) }
+
+        assert_empty manager.instance_variable_get(:@works)
+        assert_predicate task, :cancelled?
+      end
+
+      test "the work block is dropped once the task has its outcome" do
+        @manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise "boom" }
+
+        assert_empty @manager.instance_variable_get(:@works)
+      end
+
       test "a task is found by its owner only" do
         alice = ["https://as.example", "alice", "app"]
         bob = ["https://as.example", "bob", "app"]
@@ -347,6 +406,62 @@ module MCP
       test "cancel_task raises TaskNotFound for unknown ids" do
         assert_raises(TaskManager::TaskNotFound) do
           @manager.cancel_task(task_id: "missing")
+        end
+      end
+
+      test "update_task re-runs the work with the accumulated responses" do
+        runs = []
+        task = @manager.create_task(method: Methods::TOOLS_CALL) do |t|
+          responses = t.input_responses_snapshot
+          runs << responses
+          unless responses
+            t.await_input!("who" => { method: "elicitation/create" })
+            next TaskManager::AWAITING_INPUT
+          end
+
+          { content: [{ type: "text", text: responses.dig("who", :name) }] }
+        end
+
+        assert_equal Task::STATUS_INPUT_REQUIRED, task.status
+
+        @manager.update_task(task_id: task.task_id, input_responses: { "who" => { name: "Koichi" } })
+
+        assert_equal Task::STATUS_COMPLETED, task.status
+        assert_equal "Koichi", task.result.dig(:content, 0, :text)
+        assert_equal [nil, { "who" => { name: "Koichi" } }], runs
+      end
+
+      test "update_task keeps the task parked on a partial response set" do
+        task = @manager.create_task(method: Methods::TOOLS_CALL) do |t|
+          if t.input_responses_snapshot
+            { content: [] }
+          else
+            t.await_input!(
+              "first" => { method: "elicitation/create" },
+              "second" => { method: "elicitation/create" },
+            )
+            TaskManager::AWAITING_INPUT
+          end
+        end
+
+        @manager.update_task(task_id: task.task_id, input_responses: { "first" => { action: "accept" } })
+        assert_equal Task::STATUS_INPUT_REQUIRED, task.status
+
+        @manager.update_task(task_id: task.task_id, input_responses: { "second" => { action: "accept" } })
+        assert_equal Task::STATUS_COMPLETED, task.status
+      end
+
+      test "update_task is a no-op acknowledgement outside input_required" do
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_t| { content: [] } }
+
+        updated = @manager.update_task(task_id: task.task_id, input_responses: { "any" => {} })
+        assert_same task, updated
+        assert_equal Task::STATUS_COMPLETED, task.status
+      end
+
+      test "update_task raises TaskNotFound for unknown ids" do
+        assert_raises(TaskManager::TaskNotFound) do
+          @manager.update_task(task_id: "missing", input_responses: {})
         end
       end
 

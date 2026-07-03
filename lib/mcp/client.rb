@@ -765,6 +765,24 @@ module MCP
       result
     end
 
+    # Sends `tasks/update` (SEP-2663): responses to the outstanding `inputRequests` of an `input_required` task,
+    # keyed identically. The acknowledgement is empty and eventually consistent; the server ignores keys that
+    # are not currently outstanding and accepts partial sets.
+    #
+    # @param task_id [String] The `taskId` from a `CreateTaskResult`.
+    # @param input_responses [Hash] Answers keyed like the task's `inputRequests`.
+    # @return [Hash] The empty acknowledgement result.
+    def update_task(task_id:, input_responses:, meta: nil, cancellation: nil)
+      response = request(
+        method: Methods::TASKS_UPDATE,
+        params: { taskId: task_id, inputResponses: input_responses },
+        meta: meta,
+        cancellation: cancellation,
+      )
+
+      result_hash(response)
+    end
+
     # Signals cooperative cancellation of a task (SEP-2663). The acknowledgement is empty and
     # eventually consistent: the task may still finish with a terminal status other than `cancelled`,
     # and no further polling is needed after sending this.
@@ -785,6 +803,12 @@ module MCP
     # Polls `tasks/get` until the task reaches a terminal status, honoring
     # the server-provided `pollIntervalMs` between polls (SEP-2663).
     #
+    # An `input_required` task is driven with the same elicitation/sampling/ roots handlers
+    # `Client.new` accepts for synchronous SEP-2322 results: each outstanding entry of
+    # `inputRequests` is fulfilled by the matching handler and answered through `tasks/update`,
+    # deduplicating keys across polls so the user is never asked twice. Without a matching handler
+    # the `input_required` state raises for manual driving via `update_task`.
+    #
     # @param task_id [String] The `taskId` from a `CreateTaskResult`.
     # @param timeout [Numeric, nil] Seconds to keep polling for; `nil` (the default) polls until the task ends.
     # @return [Hash] The `completed` task's `GetTaskResult`, with the final
@@ -792,10 +816,12 @@ module MCP
     # @raise [TaskFailedError] When the task reaches `failed`.
     # @raise [TaskCancelledError] When the task reaches `cancelled`.
     # @raise [TaskTimeoutError] When `timeout` seconds pass first.
-    # @raise [TaskInputRequiredError] When the task reaches `input_required`;
-    #   this server needs `tasks/update` responses the SDK does not drive yet.
+    # @raise [TaskInputRequiredError] When the task reaches `input_required`
+    #   and an outstanding request has no configured handler.
     def wait_task(task_id:, meta: nil, cancellation: nil, timeout: nil)
       deadline = timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      answered_keys = Set.new
+
       loop do
         task = get_task(task_id: task_id, meta: meta, cancellation: cancellation)
 
@@ -807,10 +833,7 @@ module MCP
         when "cancelled"
           raise TaskCancelledError.new("Task #{task_id} was cancelled", task: task)
         when "input_required"
-          raise TaskInputRequiredError.new(
-            "Task #{task_id} requires input via `tasks/update`, which this client does not drive yet",
-            task: task,
-          )
+          answered = answer_task_input_requests(task_id, task, answered_keys, meta: meta, cancellation: cancellation)
         end
 
         interval_ms = task["pollIntervalMs"]
@@ -824,8 +847,8 @@ module MCP
           interval = [interval, remaining].min
         end
 
-        # A cancellation ends the wait, and the next poll then raises before anything is sent.
-        sleep_with_cancellation(interval, cancellation)
+        # A successful update resumed (or advanced) the task, so poll again immediately instead of waiting out the interval.
+        sleep_with_cancellation(interval, cancellation) unless answered
       end
     end
 
@@ -1090,6 +1113,38 @@ module MCP
       end
     ensure
       cancellation.off_cancel(hook) if hook
+    end
+
+    # Fulfills the not-yet-answered `inputRequests` of an `input_required` task through the configured SEP-2322 handlers
+    # and delivers the answers via `tasks/update`. Returns `true` when an update was sent, `false` when every outstanding key
+    # was already answered (the update is eventually consistent, so the resumed status may lag behind the poll).
+    # A kind without a handler raises `TaskInputRequiredError` for manual driving.
+    def answer_task_input_requests(task_id, task, answered_keys, meta:, cancellation:)
+      input_requests = task["inputRequests"] || {}
+      outstanding = input_requests.reject { |key, _entry| answered_keys.include?(key) }
+      return false if outstanding.empty?
+
+      responses = outstanding.each_with_object({}) do |(key, entry), acc|
+        entry_method = entry.is_a?(Hash) ? entry["method"] || entry[:method] : nil
+        handler = @input_required_handlers[entry_method]
+        unless handler
+          raise TaskInputRequiredError.new(
+            "Task #{task_id} requested #{entry_method.inspect} input (key #{key.inspect}) but no matching handler is configured; " \
+              "respond manually via `update_task` (SEP-2663).",
+            task: task,
+          )
+        end
+
+        # A handler may ask a person, so none is asked once the caller has cancelled.
+        cancellation&.raise_if_cancelled!
+
+        acc[key] = handler.call(entry.is_a?(Hash) ? entry["params"] || entry[:params] : nil)
+      end
+
+      update_task(task_id: task_id, input_responses: responses, meta: meta, cancellation: cancellation)
+      answered_keys.merge(responses.keys)
+
+      true
     end
 
     def input_required?(response)
