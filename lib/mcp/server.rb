@@ -17,6 +17,7 @@ require_relative "server/oauth"
 require_relative "server/pagination"
 require_relative "server/pending_response"
 require_relative "server/request_state_security"
+require_relative "server/subscription_bus"
 require_relative "server/transports"
 
 module MCP

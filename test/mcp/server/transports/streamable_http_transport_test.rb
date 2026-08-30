@@ -8692,6 +8692,358 @@ module MCP
           end
         end
 
+        # A bus that records publishes and never delivers, proving the transport's listen delivery
+        # goes through the bus rather than straight to its streams.
+        class BlackHoleBus
+          attr_reader :published
+
+          def initialize
+            @published = []
+          end
+
+          def publish(event)
+            @published << event
+          end
+
+          def subscribe(&_listener)
+            proc {}
+          end
+        end
+
+        # A bus that records whether the transport called the unsubscribe callable.
+        class UnsubscribeTrackingBus
+          attr_reader :unsubscribed
+
+          def initialize
+            @unsubscribed = false
+          end
+
+          def publish(_event); end
+
+          def subscribe(&_listener)
+            proc { @unsubscribed = true }
+          end
+        end
+
+        # A bus whose unsubscribe callable raises, proving close still tears the streams down.
+        class RaisingUnsubscribeBus
+          def publish(_event); end
+
+          def subscribe(&_listener)
+            proc { raise "unsubscribe boom" }
+          end
+        end
+
+        # A bus whose publish raises, standing in for a broker outage.
+        class RaisingPublishBus
+          def publish(_event)
+            raise "publish boom"
+          end
+
+          def subscribe(&_listener)
+            proc {}
+          end
+        end
+
+        test "subscriptions/listen delivery goes through the subscription bus" do
+          bus = BlackHoleBus.new
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: bus)
+
+          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+          server.notify_tools_list_changed
+
+          # The bus swallowed the event, so nothing reached the stream beyond the acknowledgement.
+          assert_equal 1, sse_events(io).size
+          assert_equal [Subscriptions::ToolsListChanged.new], bus.published
+        ensure
+          transport.close
+        end
+
+        test "events published on the subscription bus reach matching listen streams" do
+          bus = SubscriptionBus.new
+          server = Server.new(
+            name: "listen_test",
+            capabilities: { tools: { listChanged: true }, resources: { listChanged: true, subscribe: true } },
+          )
+          transport = StreamableHTTPTransport.new(server, subscription_bus: bus)
+
+          tools_io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+          resource_io = open_listen_stream(
+            id: "listen-2",
+            notifications: { resourceSubscriptions: ["file:///subscribed.txt"] },
+            transport: transport,
+          )
+
+          # Publishing directly on the bus stands in for a change announced by another worker.
+          bus.publish(Subscriptions::ToolsListChanged.new)
+          bus.publish(Subscriptions::ResourceUpdated.new(uri: "file:///subscribed.txt"))
+          bus.publish(Subscriptions::ResourceUpdated.new(uri: "file:///other.txt"))
+
+          tools_events = sse_events(tools_io)
+          assert_equal 2, tools_events.size
+          assert_equal "notifications/tools/list_changed", tools_events[1]["method"]
+          assert_equal "listen-1", tools_events[1].dig("params", "_meta", "io.modelcontextprotocol/subscriptionId")
+
+          resource_events = sse_events(resource_io)
+          assert_equal 2, resource_events.size
+          assert_equal "notifications/resources/updated", resource_events[1]["method"]
+          assert_equal "file:///subscribed.txt", resource_events[1].dig("params", "uri")
+          assert_equal "listen-2", resource_events[1].dig("params", "_meta", "io.modelcontextprotocol/subscriptionId")
+        ensure
+          transport.close
+        end
+
+        test "an unknown event kind published on the subscription bus is ignored" do
+          bus = SubscriptionBus.new
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: bus)
+
+          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+
+          # A newer publisher sharing the bus may emit event kinds this worker does not know.
+          bus.publish(:unrecognized_event)
+          bus.publish(Subscriptions::ToolsListChanged.new)
+
+          events = sse_events(io)
+          assert_equal 2, events.size
+          assert_equal "notifications/tools/list_changed", events[1]["method"]
+        ensure
+          transport.close
+        end
+
+        test "a change published in one worker reaches listen streams another worker holds" do
+          bus = SubscriptionBus.new
+          notifying_server = Server.new(name: "worker_a", capabilities: { tools: { listChanged: true } })
+          notifying_transport = StreamableHTTPTransport.new(notifying_server, subscription_bus: bus)
+          listening_server = Server.new(name: "worker_b", capabilities: { tools: { listChanged: true } })
+          listening_transport = StreamableHTTPTransport.new(listening_server, subscription_bus: bus)
+
+          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: listening_transport)
+          notifying_server.notify_tools_list_changed
+
+          events = sse_events(io)
+          assert_equal 2, events.size
+          assert_equal "notifications/tools/list_changed", events[1]["method"]
+          assert_equal "listen-1", events[1].dig("params", "_meta", "io.modelcontextprotocol/subscriptionId")
+        ensure
+          notifying_transport.close
+          listening_transport.close
+        end
+
+        test "transport close unregisters its subscription bus listener" do
+          bus = UnsubscribeTrackingBus.new
+          transport = StreamableHTTPTransport.new(Server.new(name: "listen_test"), subscription_bus: bus)
+
+          transport.close
+
+          assert bus.unsubscribed
+        end
+
+        test "a raising bus unsubscribe is reported and does not stop the graceful teardown" do
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: RaisingUnsubscribeBus.new)
+          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+
+          reported = []
+          original_reporter = MCP.configuration.exception_reporter
+          MCP.configuration.exception_reporter = ->(error, context) { reported << [error, context] }
+
+          begin
+            transport.close
+          ensure
+            MCP.configuration.exception_reporter = original_reporter
+          end
+
+          assert_equal ["unsubscribe boom"], reported.map { |error, _context| error.message }
+          assert_equal "complete", sse_events(io).last.dig("result", "resultType")
+        end
+
+        test "a raising bus publish is reported and does not stop the local delivery" do
+          # The change senders rescue on their own, so what a raising custom bus used to cost was the delivery after the publish:
+          # the legacy GET streams and modern sinks of this worker never heard of the change.
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: RaisingPublishBus.new)
+          io = StringIO.new
+          open_sse_session(transport, io: io)
+
+          reported = []
+          original_reporter = MCP.configuration.exception_reporter
+          MCP.configuration.exception_reporter = ->(error, context) { reported << [error, context] }
+
+          begin
+            server.notify_tools_list_changed
+          ensure
+            MCP.configuration.exception_reporter = original_reporter
+          end
+
+          assert_equal [["publish boom", { error: "Subscription bus publish failed" }]], reported.map { |error, context| [error.message, context] }
+          methods = io.string.lines.grep(/\Adata: /).map { |line| JSON.parse(line.sub("data: ", ""))["method"] }
+          assert_includes methods, "notifications/tools/list_changed"
+        ensure
+          transport.close
+        end
+
+        # A bus that hands the transport's listener to the test, like the reader thread of a broker that rescues nothing.
+        class ListenerCapturingBus
+          attr_reader :listener, :unsubscribed
+
+          def publish(_event); end
+
+          def subscribe(&listener)
+            @listener = listener
+            proc { @unsubscribed = true }
+          end
+        end
+
+        test "a delivery that raises is reported instead of raised into the subscription bus" do
+          bus = ListenerCapturingBus.new
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: bus)
+          transport.stubs(:deliver_to_listen_subscriptions).raises(Errno::ETIMEDOUT)
+
+          reported = []
+          original_reporter = MCP.configuration.exception_reporter
+          MCP.configuration.exception_reporter = ->(error, context) { reported << [error.class, context] }
+
+          begin
+            bus.listener.call(Subscriptions::ToolsListChanged.new)
+          ensure
+            MCP.configuration.exception_reporter = original_reporter
+          end
+
+          assert_equal [[Errno::ETIMEDOUT, { error: "Subscription bus delivery failed" }]], reported
+        ensure
+          transport.close
+        end
+
+        test "a transport that cannot be built leaves no listener on the subscription bus" do
+          bus = ListenerCapturingBus.new
+          StreamableHTTPTransport.any_instance.stubs(:start_reaper_thread).raises(ThreadError, "can't create Thread")
+
+          assert_raises(ThreadError) do
+            StreamableHTTPTransport.new(Server.new(name: "listen_test"), subscription_bus: bus, session_idle_timeout: 60)
+          end
+
+          assert bus.unsubscribed
+        end
+
+        # A bus that keeps the transport's listener whatever happens: its unsubscribe callable raises,
+        # and with `fail_subscribe` its `subscribe` raises after registering.
+        class ListenerKeepingBus
+          attr_reader :listener
+
+          def initialize(fail_subscribe: false)
+            @fail_subscribe = fail_subscribe
+          end
+
+          def publish(_event); end
+
+          def subscribe(&listener)
+            @listener = listener
+            raise "subscribe boom" if @fail_subscribe
+
+            proc { raise "unsubscribe boom" }
+          end
+        end
+
+        def with_exception_reporter(reporter)
+          original_reporter = MCP.configuration.exception_reporter
+          MCP.configuration.exception_reporter = reporter
+          yield
+        ensure
+          MCP.configuration.exception_reporter = original_reporter
+        end
+
+        test "a listener the bus kept after close delivers nothing to the closed transport" do
+          bus = ListenerKeepingBus.new
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: bus)
+
+          with_exception_reporter(->(_error, _context) {}) { transport.close }
+
+          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+          bus.listener.call(Subscriptions::ToolsListChanged.new)
+
+          assert_equal 1, sse_events(io).size
+        ensure
+          with_exception_reporter(->(_error, _context) {}) { transport.close }
+        end
+
+        test "a listener registered by a subscribe that then raised delivers nothing" do
+          bus = ListenerKeepingBus.new(fail_subscribe: true)
+          StreamableHTTPTransport.any_instance.expects(:deliver_event_to_listen_subscriptions).never
+
+          error = assert_raises(RuntimeError) do
+            StreamableHTTPTransport.new(Server.new(name: "listen_test"), subscription_bus: bus)
+          end
+          assert_equal "subscribe boom", error.message
+
+          bus.listener.call(Subscriptions::ToolsListChanged.new)
+        end
+
+        test "a transport that cannot be built raises the cause when the bus unsubscribe raises as well" do
+          bus = ListenerKeepingBus.new
+          StreamableHTTPTransport.any_instance.stubs(:start_reaper_thread).raises(ThreadError, "can't create Thread")
+          StreamableHTTPTransport.any_instance.expects(:deliver_event_to_listen_subscriptions).never
+
+          reported = []
+          with_exception_reporter(->(error, context) { reported << [error.message, context] }) do
+            assert_raises(ThreadError) do
+              StreamableHTTPTransport.new(Server.new(name: "listen_test"), subscription_bus: bus, session_idle_timeout: 60)
+            end
+          end
+
+          assert_equal [["unsubscribe boom", { error: "Subscription bus unsubscribe failed" }]], reported
+          bus.listener.call(Subscriptions::ToolsListChanged.new)
+        end
+
+        test "an exception reporter that raises is not raised into the subscription bus" do
+          bus = ListenerCapturingBus.new
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: bus)
+          transport.stubs(:deliver_to_listen_subscriptions).raises(Errno::ETIMEDOUT)
+
+          with_exception_reporter(->(_error, _context) { raise "reporter boom" }) do
+            assert_nothing_raised { bus.listener.call(Subscriptions::ToolsListChanged.new) }
+          end
+        ensure
+          transport.close
+        end
+
+        test "an exception reporter that raises on a bus unsubscribe failure does not stop the graceful teardown" do
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: RaisingUnsubscribeBus.new)
+          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+
+          with_exception_reporter(->(_error, _context) { raise "reporter boom" }) { transport.close }
+
+          assert_equal "complete", sse_events(io).last.dig("result", "resultType")
+        end
+
+        test "an exception reporter that raises on a bus publish failure does not stop the local delivery" do
+          server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
+          transport = StreamableHTTPTransport.new(server, subscription_bus: RaisingPublishBus.new)
+          io = StringIO.new
+          open_sse_session(transport, io: io)
+
+          with_exception_reporter(->(_error, _context) { raise "reporter boom" }) do
+            transport.send_notification("notifications/tools/list_changed")
+          end
+
+          methods = io.string.lines.grep(/\Adata: /).map { |line| JSON.parse(line.sub("data: ", ""))["method"] }
+          assert_includes methods, "notifications/tools/list_changed"
+        ensure
+          transport.close
+        end
+
+        test "subscription_bus must respond to publish and subscribe" do
+          error = assert_raises(ArgumentError) do
+            StreamableHTTPTransport.new(Server.new(name: "listen_test"), subscription_bus: Object.new)
+          end
+          assert_equal "subscription_bus must respond to publish and subscribe", error.message
+        end
+
         test "subscriptions/listen streams for different subscriptions receive their own subscriptionId" do
           first = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true })
           second = open_listen_stream(id: "listen-2", notifications: { toolsListChanged: true })

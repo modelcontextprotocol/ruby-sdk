@@ -1,0 +1,58 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+module MCP
+  class Server
+    class SubscriptionBusTest < ActiveSupport::TestCase
+      test "publish delivers the event to every registered listener" do
+        bus = SubscriptionBus.new
+        received = []
+        bus.subscribe { |event| received << [:first, event] }
+        bus.subscribe { |event| received << [:second, event] }
+
+        event = Subscriptions::ToolsListChanged.new
+        bus.publish(event)
+
+        assert_equal [[:first, event], [:second, event]], received
+      end
+
+      test "the callable returned by subscribe unregisters the listener and is idempotent" do
+        bus = SubscriptionBus.new
+        received = []
+        unsubscribe = bus.subscribe { |event| received << event }
+
+        unsubscribe.call
+        unsubscribe.call
+        bus.publish(Subscriptions::ToolsListChanged.new)
+
+        assert_empty received
+      end
+
+      test "subscribe requires a block" do
+        assert_raises(ArgumentError) { SubscriptionBus.new.subscribe }
+      end
+
+      test "a raising listener is reported and does not stop delivery to the remaining listeners" do
+        bus = SubscriptionBus.new
+        received = []
+        bus.subscribe { raise "listener boom" }
+        bus.subscribe { |event| received << event }
+
+        reported = []
+        original_reporter = MCP.configuration.exception_reporter
+        MCP.configuration.exception_reporter = ->(error, context) { reported << [error, context] }
+        begin
+          event = Subscriptions::PromptsListChanged.new
+          bus.publish(event)
+        ensure
+          MCP.configuration.exception_reporter = original_reporter
+        end
+
+        assert_equal [event], received
+        assert_equal 1, reported.size
+        assert_equal "listener boom", reported[0][0].message
+      end
+    end
+  end
+end

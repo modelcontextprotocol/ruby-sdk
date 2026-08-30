@@ -6,6 +6,7 @@ require "timeout"
 require_relative "../../duration"
 require_relative "../../result_type"
 require_relative "../../transport"
+require_relative "../subscription_bus"
 
 # This file is autoloaded only when `StreamableHTTPTransport` is referenced,
 # so the `rack` dependency does not affect `StdioTransport` users.
@@ -198,6 +199,10 @@ module MCP
         #   its tool is known ahead of the handler, which leaves out a server with a `tools_list_handler`.
         #   Keepalive comment frames are written every `listen_keepalive_interval` seconds. Defaults to `false`;
         #   cannot be combined with `serve_subscriptions_listen: false`.
+        # @param subscription_bus [#publish, #subscribe] the change-event bus feeding `subscriptions/listen` streams;
+        #   defaults to an in-process `SubscriptionBus`. A multi-process deployment passes a bus backed by
+        #   its own pub/sub system so changes published in one worker reach the streams the other workers hold.
+        #   A `publish` that raises is reported through the exception reporter and does not fail the notifier.
         # @param server_to_client_request_timeout [Numeric] seconds a server-to-client request waits for its
         #   response before the transport stops waiting and raises `MCP::Server::RequestTimeoutError`.
         #   Defaults to `DEFAULT_SERVER_TO_CLIENT_REQUEST_TIMEOUT` (600); individual calls override it with `timeout:`.
@@ -254,6 +259,7 @@ module MCP
           listen_keepalive_interval: DEFAULT_LISTEN_KEEPALIVE_INTERVAL,
           serve_subscriptions_listen: true,
           stream_request_notifications: false,
+          subscription_bus: nil,
           server_to_client_request_timeout: DEFAULT_SERVER_TO_CLIENT_REQUEST_TIMEOUT,
           stream_write_timeout: DEFAULT_STREAM_WRITE_TIMEOUT,
           token_verifier: nil,
@@ -295,8 +301,8 @@ module MCP
           # unique only among that client's own in-flight requests, so it stamps `subscriptionId` but cannot serve as the key:
           # two clients may pick the same one. Whoever removes an entry signals `keepalive_wakeup` under `@mutex`,
           # so the stream's keepalive thread ends with its slot instead of sleeping out its interval.
-          # In-process only; a multi-worker deployment needs an external event bus to fan notifications out across processes,
-          # which is a follow-up.
+          # The registry is per-process (a stream is an open connection); cross-process fan-out goes through
+          # `@subscription_bus`.
           @listen_subscriptions = {}
 
           # Maps a modern request's ephemeral session id to the Array collecting the notifications its handler emits;
@@ -371,6 +377,11 @@ module MCP
 
           @stream_request_notifications = stream_request_notifications
 
+          @subscription_bus = subscription_bus || SubscriptionBus.new
+          unless @subscription_bus.respond_to?(:publish) && @subscription_bus.respond_to?(:subscribe)
+            raise ArgumentError, "subscription_bus must respond to publish and subscribe"
+          end
+
           unless Duration.positive_finite?(server_to_client_request_timeout)
             raise ArgumentError, "server_to_client_request_timeout must be a positive finite number"
           end
@@ -433,7 +444,36 @@ module MCP
           # being killed in the middle of a reap.
           @closing = false
           @reaper_wakeup = ConditionVariable.new
-          start_reaper_thread if @session_idle_timeout
+
+          # Local listen streams are fed exclusively through the bus: the in-process default publishes back synchronously,
+          # and an external bus hands this listener the events other workers publish too, on the same arrival path.
+          # A bus asks its listeners not to raise, and this one may run on the reader thread of a broker, which an exception
+          # would end for good: a stream write can fail with an error the delivery does not expect, so it is reported here.
+          # The listener checks `@subscription_bus_detached` first, because the transport cannot always take it off the bus:
+          # a `subscribe` that raises after registering returns no callable, and the callable of a custom bus can raise.
+          # The listener the bus keeps then writes to no stream of a transport that was closed or never built.
+          @subscription_bus_detached = false
+          begin
+            @subscription_bus_unsubscribe = @subscription_bus.subscribe do |event|
+              next if @subscription_bus_detached
+
+              deliver_event_to_listen_subscriptions(event)
+            rescue => e
+              report_subscription_bus_failure(e, "Subscription bus delivery failed")
+            end
+          rescue StandardError
+            @subscription_bus_detached = true
+            raise
+          end
+
+          # The last step that can fail. A transport that was never built takes its listener off a shared bus,
+          # or leaves it inert there when the bus keeps it.
+          begin
+            start_reaper_thread if @session_idle_timeout
+          rescue StandardError
+            detach_from_subscription_bus
+            raise
+          end
         end
 
         REQUIRED_POST_ACCEPT_TYPES_SSE = ["application/json", "text/event-stream"].freeze
@@ -614,6 +654,12 @@ module MCP
           end
           @reaper_thread = nil
 
+          # Detach from the bus before tearing the streams down, so no new event is handed to this transport;
+          # a delivery already in flight is ordered against the teardown by each stream's write mutex and closed flag,
+          # not by the unsubscribe. The unsubscribe callable comes from a possibly custom bus;
+          # one that raises is reported and must not stop the teardown below.
+          detach_from_subscription_bus
+
           teardown_listen_subscriptions
 
           removed_sessions = @mutex.synchronize do
@@ -642,7 +688,18 @@ module MCP
           # a resource updated by one session's tool call changed globally, so modern subscribers hear about it too.
           # Runs before the per-request sink and the stateless guard because the listen registry does not depend on sessions,
           # and a sink capturing the notification for its own response stream must not hide it from other subscriptions.
-          deliver_to_listen_subscriptions(method, params)
+          # The change goes through the subscription bus rather than straight to the streams: the in-process default delivers
+          # back synchronously, while an external bus also carries it to the streams other workers hold.
+          # A custom bus that raises (a broker outage, say) is reported like a raising listener or unsubscribe,
+          # so the session and request deliveries below still run: whatever the failure cost the listen streams,
+          # the other streams of this worker should not lose the change as well.
+          if (event = subscription_event_for(method, params))
+            begin
+              @subscription_bus.publish(event)
+            rescue => e
+              report_subscription_bus_failure(e, "Subscription bus publish failed")
+            end
+          end
 
           notification = {
             jsonrpc: "2.0",
@@ -1848,6 +1905,46 @@ module MCP
           return false unless value.is_a?(Hash)
 
           !!(value[flag] || value[flag.to_s])
+        end
+
+        # Maps a change notification onto its typed `MCP::Subscriptions` event, or `nil` for methods that do not
+        # feed `subscriptions/listen` streams (progress, log, and the other request- or session-scoped notifications).
+        def subscription_event_for(method, params)
+          Subscriptions.event_from_wire(method, params)
+        end
+
+        def detach_from_subscription_bus
+          @subscription_bus_detached = true
+          unsubscribe = @subscription_bus_unsubscribe
+          @subscription_bus_unsubscribe = nil
+          unsubscribe&.call
+        rescue => e
+          report_subscription_bus_failure(e, "Subscription bus unsubscribe failed")
+        end
+
+        # A reporter that raises is ignored here, unlike elsewhere in the transport: these reports are made on the reader
+        # thread of a broker, which the exception would end, inside `close`, whose teardown it would stop,
+        # and ahead of the other deliveries of a change, which it would cost the streams of this worker.
+        def report_subscription_bus_failure(exception, error)
+          MCP.configuration.exception_reporter.call(exception, { error: error })
+        rescue StandardError
+          nil
+        end
+
+        # Delivers a bus event (published locally or by another worker) to the matching listen streams.
+        # An event kind this transport does not know is ignored, so a newer publisher sharing the bus
+        # does not break an older worker.
+        def deliver_event_to_listen_subscriptions(event)
+          case event
+          when Subscriptions::ToolsListChanged
+            deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_TOOLS_LIST_CHANGED, nil)
+          when Subscriptions::PromptsListChanged
+            deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_PROMPTS_LIST_CHANGED, nil)
+          when Subscriptions::ResourcesListChanged
+            deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_RESOURCES_LIST_CHANGED, nil)
+          when Subscriptions::ResourceUpdated
+            deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_RESOURCES_UPDATED, { uri: event.uri })
+          end
         end
 
         # Fans a notification out to every `subscriptions/listen` stream whose honored filter opted in to it,
