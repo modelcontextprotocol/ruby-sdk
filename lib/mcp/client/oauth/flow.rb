@@ -4,6 +4,7 @@ require "json"
 require "openssl"
 require "securerandom"
 require "uri"
+require_relative "../redacted_request"
 
 module MCP
   class Client
@@ -1776,6 +1777,11 @@ module MCP
           bounded.response_for(response)
         rescue BoundedBody::TooLargeError => e
           raise AuthorizationError, "#{e.message}."
+        rescue Faraday::Error => e
+          redacted = RedactedRequest.request_redacted(e)
+          raise if redacted.equal?(e)
+
+          raise redacted, cause: nil
         end
 
         def http_client

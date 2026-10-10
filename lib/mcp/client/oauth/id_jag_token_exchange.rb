@@ -2,6 +2,7 @@
 
 require "json"
 require "uri"
+require_relative "../redacted_request"
 
 module MCP
   class Client
@@ -66,8 +67,10 @@ module MCP
             rescue BoundedBody::TooLargeError => e
               raise ExchangeError, "#{e.message}."
             rescue Faraday::Error => e
+              redacted = RedactedRequest.request_redacted(e)
+
               # The endpoint is configured by the application and may carry userinfo or a query, which stay out of the message.
-              raise ExchangeError, "Token exchange request to #{Discovery.redact_url(token_endpoint)} failed: #{Discovery.failure_summary(e)}."
+              raise ExchangeError, "Token exchange request to #{Discovery.redact_url(token_endpoint)} failed: #{Discovery.failure_summary(redacted)}.", cause: redacted
             end
 
             if response.status < 200 || response.status >= 300

@@ -9,6 +9,7 @@ require_relative "../protocol_deprecations"
 require_relative "../version"
 require_relative "../mcp_param_headers"
 require_relative "modern_envelope"
+require_relative "redacted_request"
 
 module MCP
   class Client
@@ -1262,48 +1263,15 @@ module MCP
       end
 
       # Runs a request on the transport's connection and, when Faraday raises, replaces the value of the `Authorization` header
-      # in the request headers the exception retains before it leaves the transport.
-      # Faraday's `raise_error` middleware keeps a reference to `env.request_headers` in `Faraday::Error#response`
-      # under `:request`, so the exception that becomes `RequestHandlerError#original_error` (and its `cause`) would otherwise print
-      # the bearer token through `inspect`, which is what error reporters and log lines do with it. The request is complete by
-      # the time the exception surfaces, and every request builds its own headers from the connection's defaults,
-      # so the rewrite reaches neither those defaults nor a later request.
+      # in the request the exception retains before it leaves the transport, so the exception that becomes
+      # `RequestHandlerError#original_error` (and its `cause`) does not print the bearer token through `inspect`.
       def redacting_authorization_header
         yield
       rescue Faraday::Error => e
-        redact_authorization_header!(e)
-        raise
-      end
+        redacted = RedactedRequest.authorization_header_redacted(e)
+        raise if redacted.equal?(e)
 
-      # `raise_error` retains the request as a Hash under `:request`; a JSON middleware the customizer added raises
-      # `Faraday::ParsingError` with the `Faraday::Response` itself, whose `env` holds the request headers.
-      def redact_authorization_header!(error)
-        response = error.response
-
-        if response.is_a?(Hash)
-          request = response[:request]
-          redact_authorization_header_in!(request, :headers) if request.is_a?(Hash)
-        elsif response.respond_to?(:env) && response.env.respond_to?(:request_headers)
-          redact_authorization_header_in!(response.env, :request_headers)
-        end
-      end
-
-      # The headers are a `Faraday::Utils::Headers`, which spells the name `Authorization` whatever the caller wrote,
-      # unless a customizer middleware replaced them with a plain Hash or froze them: the name is matched regardless
-      # of case so such a Hash is covered too, and a frozen object is swapped for a copy, so the redaction never
-      # raises in place of the error it is redacting.
-      def redact_authorization_header_in!(holder, key)
-        headers = holder[key]
-        return unless headers.is_a?(Hash)
-
-        names = headers.each_key.select { |name| name.to_s.casecmp?("authorization") }
-        return if names.empty?
-
-        headers = holder[key] = headers.dup if headers.frozen?
-
-        names.each do |name|
-          headers[name] = "[redacted]"
-        end
+        raise redacted, cause: nil
       end
 
       def require_faraday!
