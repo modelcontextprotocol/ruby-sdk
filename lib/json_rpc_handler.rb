@@ -210,10 +210,102 @@ module JsonRpcHandler
 
     error_response(id: id, id_validation_pattern: id_validation_pattern, error: {
       code: code,
-      message: message,
-      data: data,
+      message: printable_text(message),
+      data: printable_data(data),
     })
   end
+
+  # The text of a request handler error often quotes what the client sent, such as the name of a tool that does not exist,
+  # and the parser passes bytes that are not valid UTF-8 through. Generating the response from such a text raises,
+  # which would replace the error and its code with Internal error. Those bytes are replaced with U+FFFD; a valid UTF-8 text,
+  # and `data` that is not a String, come through unchanged. A text in another encoding is transcoded.
+  # A binary one has no characters to transcode, and Ruby has no converter for some encodings, such as UTF-7;
+  # those are read as UTF-8, so that this never raises in place of the error it is writing.
+  def printable_text(value)
+    return value unless value.is_a?(String)
+    return value if value.encoding == Encoding::UTF_8 && value.valid_encoding?
+
+    unless value.encoding == Encoding::UTF_8 || value.encoding == Encoding::BINARY
+      begin
+        return value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+      rescue EncodingError
+        # Falls through to the bytes read as UTF-8.
+      end
+    end
+
+    value.dup.force_encoding(Encoding::UTF_8).scrub
+  end
+
+  # `data` can quote the request as well, inside a structure: `ResourceNotFoundError` carries `{ uri: <uri> }`.
+  # The texts in it, String keys included, get the treatment of `printable_text`; anything else comes through unchanged.
+  # A key that is not a String is written as its text, so it is left as it is.
+  #
+  # A `data` in which a Hash or Array holds itself, or that nests deeper than `MAX_PRINTABLE_DATA_DEPTH`, cannot be written
+  # and comes through unchanged as a whole: the generator refuses it at once, as it would have without this,
+  # and following it here could take far longer than that. In one that can be written, a Hash or Array is converted once,
+  # however many times it is held; `converted` maps each to its copy.
+  def printable_data(value, converted = nil)
+    case value
+    when String
+      printable_text(value)
+    when Hash, Array
+      if converted.nil?
+        return value unless nests_within?(value, MAX_PRINTABLE_DATA_DEPTH)
+
+        converted = {}.compare_by_identity
+      end
+
+      converted[value] ||= if value.is_a?(Hash)
+        value.to_h { |key, member| [key.is_a?(String) ? printable_text(key) : key, printable_data(member, converted)] }
+      else
+        value.map { |member| printable_data(member, converted) }
+      end
+    else
+      value
+    end
+  end
+
+  # Whether the Hashes and Arrays that `container` holds through its values and members, itself included, nest
+  # at most `limit` deep and never hold themselves. One pass, without recursion: a Hash or Array is entered once
+  # however many times it is held, and `depths` keeps how deep the nesting goes below each, or `:open` while it is
+  # being looked into. Meeting one that is `:open` closes a cycle.
+  def nests_within?(container, limit)
+    depths = {}.compare_by_identity
+    depths[container] = :open
+    # Each entry: a Hash or Array, those it holds that are still to be looked at, and how deep it nests as far as is known.
+    path = [[container, containers_in(container), 1]]
+
+    until path.empty?
+      entry = path.last
+      inner = entry[1].pop
+
+      if inner.nil?
+        return false if entry[2] > limit
+
+        depths[entry[0]] = entry[2]
+        path.pop
+        path.last[2] = [path.last[2], entry[2] + 1].max unless path.empty?
+      elsif depths[inner] == :open
+        return false
+      elsif depths.key?(inner)
+        entry[2] = [entry[2], depths[inner] + 1].max
+      else
+        depths[inner] = :open
+        path << [inner, containers_in(inner), 1]
+      end
+    end
+
+    true
+  end
+
+  def containers_in(container)
+    (container.is_a?(Hash) ? container.values : container).select { |member| member.is_a?(Hash) || member.is_a?(Array) }
+  end
+
+  # `JSON.generate` writes 100 levels by default, and `data` already sits two levels down in a response,
+  # so nothing that can be written nests deeper than this.
+  MAX_PRINTABLE_DATA_DEPTH = 100
+  private_constant :MAX_PRINTABLE_DATA_DEPTH
 
   def valid_version?(version)
     version == Version::V2_0
