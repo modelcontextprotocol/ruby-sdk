@@ -23,6 +23,15 @@ module MCP
         assert_equal("MCP::Client#connect must be called before sending requests.", error.message)
       end
 
+      def test_inspect_shows_no_argument_or_environment_value
+        transport = Stdio.new(command: "ruby", args: ["server.rb", "--token=arg-secret"], env: { "API_KEY" => "env-secret" })
+
+        [transport.inspect, MCP::Client.new(transport: transport).inspect].each do |text|
+          ["arg-secret", "env-secret"].each { |secret| refute_includes(text, secret) }
+        end
+        assert_equal('#<MCP::Client::Stdio command="ruby" args=2 env=["API_KEY"] started=false>', transport.inspect)
+      end
+
       def test_send_request_starts_process_and_returns_response
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe

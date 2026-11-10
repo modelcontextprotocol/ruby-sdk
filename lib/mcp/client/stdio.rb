@@ -77,6 +77,14 @@ module MCP
         @write_mutex = Mutex.new
       end
 
+      # The default `inspect` would print the `env:` given to the server process, which is where its API keys usually go,
+      # and the arguments, which can hold one as well. It shows the command, the number of arguments and the names
+      # of the variables only.
+      def inspect
+        "#<#{self.class.name} command=#{@command.inspect} args=#{Array(@args).size} env=#{(@env || {}).keys.inspect} " \
+          "started=#{@started}>"
+      end
+
       # Performs the MCP `initialize` handshake: sends an `initialize` request
       # followed by the required `notifications/initialized` notification. The
       # server's `InitializeResult` (protocol version, capabilities, server

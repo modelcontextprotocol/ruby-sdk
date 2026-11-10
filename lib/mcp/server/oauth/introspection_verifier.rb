@@ -87,6 +87,12 @@ module MCP
           access_token
         end
 
+        # The default `inspect` would print the `client_secret` this verifier authenticates to the introspection endpoint with.
+        def inspect
+          "#<#{self.class.name} introspection_endpoint=#{@introspection_endpoint.inspect} client_id=#{@client_id.inspect} " \
+            "client_secret=#{@client_secret.nil? ? "nil" : "[present]"} client_auth_method=#{@client_auth_method.inspect}>"
+        end
+
         private
 
         def introspect(token)

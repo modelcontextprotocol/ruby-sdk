@@ -154,6 +154,13 @@ module MCP
           )
         end
 
+        # `inspect` is what error reporters and consoles print an object with, and the default one would print
+        # the `private_key` given as a PEM String in full, so it shows only whether a key is held, and the class of
+        # the storage: what a custom storage prints is its own to decide.
+        def inspect
+          "#<#{self.class.name} client_id=#{@client_id.inspect} private_key=#{@private_key.nil? ? "nil" : "[present]"} storage=#{@storage.class.name}>"
+        end
+
         private
 
         def validate_private_key_jwt_arguments!(client_secret:, private_key:, signing_algorithm:)

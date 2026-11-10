@@ -602,6 +602,21 @@ module MCP
         end
       end
 
+      # `inspect` is what error reporters and consoles print an object with, and the default one walks every instance variable:
+      # the static `headers:` (often an API key), the Faraday connection that holds them as well, and the session id.
+      # It shows the header names only, the URL without its userinfo and query, whether a session is open, and
+      # the class of the `oauth:` provider: what a provider or its storage prints is theirs to decide, and may hold a credential.
+      def inspect
+        safe_url = begin
+          MCP::Client::OAuth::Discovery.canonicalize_origin_and_path(@url)
+        rescue StandardError
+          "[unparseable]"
+        end
+
+        "#<#{self.class.name} url=#{safe_url.inspect} headers=#{(@headers || {}).keys.inspect} " \
+          "session_id=#{@session_id.nil? ? "nil" : "[present]"} oauth=#{@oauth.nil? ? "nil" : @oauth.class.name}>"
+      end
+
       private
 
       attr_reader :headers
