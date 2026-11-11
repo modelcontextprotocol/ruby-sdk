@@ -655,11 +655,29 @@ module MCP
           assert(Discovery.private_network_host?("256.1.1.1"))
         end
 
-        def test_private_network_host_recognizes_localhost_by_name_only
+        def test_private_network_host_recognizes_localhost_and_the_names_under_it
           assert(Discovery.private_network_host?("localhost"))
           assert(Discovery.private_network_host?("LOCALHOST"))
-          refute(Discovery.private_network_host?("foo.localhost"))
+          # Reserved for loopback as a whole (RFC 6761 Section 6.3), so a name under it is judged as `localhost` is.
+          assert(Discovery.private_network_host?("foo.localhost"))
+          assert(Discovery.private_network_host?("a.b.LOCALHOST"))
+          assert(Discovery.private_network_host?("localhost.localdomain"))
+          assert(Discovery.private_network_host?("foo.localhost.localdomain."))
+          # A name that merely contains the label is an ordinary public name.
           refute(Discovery.private_network_host?("localhost.attacker.com"))
+          refute(Discovery.private_network_host?("foo.localhost.attacker.com"))
+          refute(Discovery.private_network_host?("notlocalhost"))
+          refute(Discovery.private_network_host?("srv.localdomain"))
+        end
+
+        def test_private_network_host_ignores_the_trailing_dot_of_a_fully_qualified_name
+          assert(Discovery.private_network_host?("localhost."))
+          assert(Discovery.private_network_host?("LOCALHOST."))
+          assert(Discovery.private_network_host?("foo.localhost."))
+          assert(Discovery.private_network_host?("127.0.0.1."))
+          assert(Discovery.private_network_host?("169.254.169.254."))
+          refute(Discovery.private_network_host?("srv.example.com."))
+          refute(Discovery.private_network_host?("93.184.216.34."))
         end
 
         def test_private_network_host_rejects_public_addresses_and_names
@@ -679,29 +697,46 @@ module MCP
           refute(Discovery.private_network_host?("vault.corp.internal"))
         end
 
-        def test_ipv4_translation_host_recognizes_ipv6_ranges_that_carry_an_ipv4_address
+        def test_special_purpose_host_recognizes_ipv6_ranges_that_carry_an_ipv4_address
           # 169.254.169.254 as an IPv4-translated address, NAT64 (well-known and local-use prefix), 6to4 and Teredo write it.
-          assert(Discovery.ipv4_translation_host?("::ffff:0:169.254.169.254"))
-          assert(Discovery.ipv4_translation_host?("64:ff9b::a9fe:a9fe"))
-          assert(Discovery.ipv4_translation_host?("[64:FF9B::169.254.169.254]"))
-          assert(Discovery.ipv4_translation_host?("64:ff9b:1:fffe::a9fe:a9fe"))
-          assert(Discovery.ipv4_translation_host?("2002:a9fe:a9fe::1"))
-          assert(Discovery.ipv4_translation_host?("2001:0:5db8:d822:0:ffff:5601:5601"))
+          assert(Discovery.special_purpose_host?("::ffff:0:169.254.169.254"))
+          assert(Discovery.special_purpose_host?("64:ff9b::a9fe:a9fe"))
+          assert(Discovery.special_purpose_host?("[64:FF9B::169.254.169.254]"))
+          assert(Discovery.special_purpose_host?("64:ff9b:1:fffe::a9fe:a9fe"))
+          assert(Discovery.special_purpose_host?("2002:a9fe:a9fe::1"))
+          assert(Discovery.special_purpose_host?("2001:0:5db8:d822:0:ffff:5601:5601"))
 
           # A public IPv4 address in one of them makes no difference.
-          assert(Discovery.ipv4_translation_host?("64:ff9b::5db8:d822"))
+          assert(Discovery.special_purpose_host?("64:ff9b::5db8:d822"))
         end
 
-        def test_ipv4_translation_host_rejects_other_addresses_and_names
-          refute(Discovery.ipv4_translation_host?("64:ff9b::1:0:0"))
-          refute(Discovery.ipv4_translation_host?("64:ff9b:2::1"))
-          refute(Discovery.ipv4_translation_host?("2001:4860:4860::8888"))
-          refute(Discovery.ipv4_translation_host?("2003::1"))
-          refute(Discovery.ipv4_translation_host?("::ffff:93.184.216.34"))
-          refute(Discovery.ipv4_translation_host?("93.184.216.34"))
-          refute(Discovery.ipv4_translation_host?("srv.example.com"))
-          refute(Discovery.ipv4_translation_host?(nil))
-          refute(Discovery.ipv4_translation_host?(""))
+        def test_special_purpose_host_recognizes_reserved_and_multicast_ranges
+          assert(Discovery.special_purpose_host?("192.0.0.192"))
+          assert(Discovery.special_purpose_host?("198.19.255.255"))
+          assert(Discovery.special_purpose_host?("224.0.0.1"))
+          assert(Discovery.special_purpose_host?("224.0.0.1."))
+          assert(Discovery.special_purpose_host?("255.255.255.255"))
+          assert(Discovery.special_purpose_host?("::ffff:224.0.0.1"))
+          assert(Discovery.special_purpose_host?("2001:2::1"))
+          assert(Discovery.special_purpose_host?("[fec0::1]"))
+          assert(Discovery.special_purpose_host?("ff02::1"))
+        end
+
+        def test_special_purpose_host_rejects_other_addresses_and_names
+          refute(Discovery.special_purpose_host?("192.0.1.1"))
+          refute(Discovery.special_purpose_host?("198.20.0.1"))
+          refute(Discovery.special_purpose_host?("223.255.255.255"))
+          refute(Discovery.special_purpose_host?("10.0.0.5"))
+          refute(Discovery.special_purpose_host?("64:ff9b::1:0:0"))
+          refute(Discovery.special_purpose_host?("64:ff9b:2::1"))
+          refute(Discovery.special_purpose_host?("2001:200::1"))
+          refute(Discovery.special_purpose_host?("2001:4860:4860::8888"))
+          refute(Discovery.special_purpose_host?("2003::1"))
+          refute(Discovery.special_purpose_host?("::ffff:93.184.216.34"))
+          refute(Discovery.special_purpose_host?("93.184.216.34"))
+          refute(Discovery.special_purpose_host?("srv.example.com"))
+          refute(Discovery.special_purpose_host?(nil))
+          refute(Discovery.special_purpose_host?(""))
         end
 
         def test_client_id_metadata_document_url_accepts_https_with_path

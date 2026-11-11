@@ -23,7 +23,7 @@ module MCP
       # - **Communication Security check** (`secure_url?`): enforces "HTTPS only"
       #   for every OAuth-facing URL, with the loopback carve-out described in
       #   `secure_url?`'s comment.
-      # - **Destination checks** (`same_origin?`, `private_network_host?`, `ipv4_translation_host?`):
+      # - **Destination checks** (`same_origin?`, `private_network_host?`, `special_purpose_host?`):
       #   answer *where* a URL points, which the scheme alone does not. `Flow` uses
       #   them to refuse server-supplied discovery URLs aimed at hosts the MCP server
       #   has no business steering the client toward.
@@ -50,16 +50,28 @@ module MCP
         # The `Bearer` challenge: at the start of the header or after a comma.
         WWW_AUTH_BEARER_PATTERN = /(?:\A|,)\s*Bearer(?:\s+|\z)/i.freeze
 
-        # Backing ranges for `ipv4_translation_host?`: IPv4-translated addresses, NAT64 with the well-known and
-        # the local-use prefix, Teredo, and 6to4.
-        IPV4_TRANSLATION_RANGES = [
+        # `localhost.localdomain` is not reserved, but some resolvers answer it with the loopback address too.
+        LOOPBACK_NAMES = ["localhost", "localhost.localdomain"].freeze
+        private_constant :LOOPBACK_NAMES
+
+        # Backing ranges for `special_purpose_host?`: protocol assignments, benchmarking, multicast and reserved addresses
+        # of IPv4, then the IPv6 ranges that carry an IPv4 address (IPv4-translated, NAT64 with the well-known and
+        # the local-use prefix, and 6to4), protocol assignments with Teredo among them, deprecated site-local and
+        # multicast addresses.
+        SPECIAL_PURPOSE_RANGES = [
+          IPAddr.new("192.0.0.0/24"),
+          IPAddr.new("198.18.0.0/15"),
+          IPAddr.new("224.0.0.0/4"),
+          IPAddr.new("240.0.0.0/4"),
           IPAddr.new("::ffff:0:0:0/96"),
           IPAddr.new("64:ff9b::/96"),
           IPAddr.new("64:ff9b:1::/48"),
-          IPAddr.new("2001::/32"),
+          IPAddr.new("2001::/23"),
           IPAddr.new("2002::/16"),
+          IPAddr.new("fec0::/10"),
+          IPAddr.new("ff00::/8"),
         ].freeze
-        private_constant :IPV4_TRANSLATION_RANGES
+        private_constant :SPECIAL_PURPOSE_RANGES
 
         class << self
           # Parses a `WWW-Authenticate` header and returns the parameters of
@@ -247,8 +259,12 @@ module MCP
           end
 
           # Returns true when `host` is an IP literal that is not reachable from the public internet,
-          # or the `localhost` name. The ranges are the ones RFC 9728 Section 7.7 and the MCP security best practices name
+          # or a name for loopback. The ranges are the ones RFC 9728 Section 7.7 and the MCP security best practices name
           # as SSRF targets, so `169.254.0.0/16` covers the `169.254.169.254` cloud metadata address that motivates the check.
+          #
+          # Every name under `localhost` is reserved for loopback (RFC 6761 Section 6.3), so it is judged as `localhost` is.
+          # The trailing dot of a fully qualified name (`localhost.`, `127.0.0.1.`) is dropped first, since a resolver
+          # commonly reads the name the same with or without it.
           #
           # Hostnames are deliberately NOT resolved. A lookup here would be a second network request driven by
           # the same untrusted input, and the address it returned could differ from the one the HTTP client connects to
@@ -257,8 +273,8 @@ module MCP
           def private_network_host?(host)
             return false if host.nil? || host.empty?
 
-            normalized = host.downcase
-            return true if normalized == "localhost"
+            normalized = host.downcase.delete_suffix(".")
+            return true if LOOPBACK_NAMES.any? { |name| normalized == name || normalized.end_with?(".#{name}") }
 
             literal = normalized.delete_prefix("[").delete_suffix("]")
             address = parse_ip_address(literal)
@@ -272,19 +288,20 @@ module MCP
             ranges.any? { |range| range.include?(address) }
           end
 
-          # Returns true when `host` is a literal in one of the IPv6 ranges that carry an IPv4 address, which a translator or
-          # a relay on the client's network may deliver to. The answer is the same whatever address it carries:
-          # where `64:ff9b:1::/48` holds it is up to that network, and no authorization server is expected to be addressed
-          # this way.
+          # Returns true when `host` is a literal in a range where no authorization server is expected to be published.
+          # Some of them are IPv6 ranges that carry an IPv4 address, which a translator or a relay on the client's network
+          # may deliver to. The answer is the same whatever address it carries, since where `64:ff9b:1::/48` holds it
+          # is up to that network.
           #
           # Kept apart from `private_network_host?`, since such a literal does not say that its host is on a private network.
-          def ipv4_translation_host?(host)
+          def special_purpose_host?(host)
             return false if host.nil? || host.empty?
 
-            address = parse_ip_address(host.delete_prefix("[").delete_suffix("]"))
+            address = parse_ip_address(host.delete_suffix(".").delete_prefix("[").delete_suffix("]"))
             return false unless address
 
-            IPV4_TRANSLATION_RANGES.any? { |range| range.include?(address) }
+            address = address.native if address.ipv6? && address.ipv4_mapped?
+            SPECIAL_PURPOSE_RANGES.any? { |range| range.include?(address) }
           end
 
           # Returns true when `url` satisfies the structural requirements for
