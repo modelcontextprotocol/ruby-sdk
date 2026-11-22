@@ -104,6 +104,25 @@ module MCP
       assert_equal expected, resource.to_h[:annotations]
     end
 
+    test "annotations given as a Hash are serialized as an Annotations instance is" do
+      expected = { audience: ["user"], priority: 0.8, lastModified: "2025-01-12T15:00:58Z" }
+
+      [{ last_modified: "2025-01-12T15:00:58Z" }, { lastModified: "2025-01-12T15:00:58Z" }].each do |last_modified|
+        resource = Resource.new(uri: "file:///test.txt", name: "test", annotations: { audience: ["user"], priority: 0.8 }.merge(last_modified))
+
+        assert_kind_of Annotations, resource.annotations
+        assert_equal expected, resource.to_h[:annotations]
+      end
+    end
+
+    test "annotations given as a Hash are validated" do
+      error = assert_raises(ArgumentError) do
+        Resource.new(uri: "file:///test.txt", name: "test", annotations: { priority: 2 })
+      end
+
+      assert_equal "The value of priority must be between 0 and 1.", error.message
+    end
+
     class UserGuideResource < Resource
       uri "file:///docs/user_guide.md"
       title "User Guide"
