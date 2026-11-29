@@ -499,6 +499,72 @@ module MCP
           end
         end
 
+        [nil, false].each do |member|
+          test "send_request raises a client error whose error member is #{member.inspect}" do
+            reader, writer = IO.pipe
+            output = StringIO.new
+            original_stdin = $stdin
+            original_stdout = $stdout
+
+            begin
+              $stdin = reader
+              $stdout = output
+              @transport.instance_variable_set(:@open, true)
+
+              Thread.new do
+                sleep(0.05) # Wait for request to be written to `StringIO`.
+                request = JSON.parse(output.string.lines.first, symbolize_names: true)
+                writer.puts({ jsonrpc: "2.0", id: request[:id], error: member }.to_json)
+                writer.flush
+              end
+
+              error = assert_raises(StandardError) do
+                @transport.send_request("sampling/createMessage", { messages: [] })
+              end
+
+              assert_instance_of(StandardError, error)
+              assert_equal("Client returned an error for sampling/createMessage request (code: ): ", error.message)
+            ensure
+              $stdin = original_stdin
+              $stdout = original_stdout
+              writer.close
+              reader.close
+            end
+          end
+
+          test "send_request raises a client error for a reply with a result and an error member that is #{member.inspect}" do
+            reader, writer = IO.pipe
+            output = StringIO.new
+            original_stdin = $stdin
+            original_stdout = $stdout
+
+            begin
+              $stdin = reader
+              $stdout = output
+              @transport.instance_variable_set(:@open, true)
+
+              Thread.new do
+                sleep(0.05) # Wait for request to be written to `StringIO`.
+                request = JSON.parse(output.string.lines.first, symbolize_names: true)
+                writer.puts({ jsonrpc: "2.0", id: request[:id], result: { content: "test response" }, error: member }.to_json)
+                writer.flush
+              end
+
+              error = assert_raises(StandardError) do
+                @transport.send_request("sampling/createMessage", { messages: [] })
+              end
+
+              assert_instance_of(StandardError, error)
+              assert_equal("Client returned an error for sampling/createMessage request (code: ): ", error.message)
+            ensure
+              $stdin = original_stdin
+              $stdout = original_stdout
+              writer.close
+              reader.close
+            end
+          end
+        end
+
         test "send_request reports a client reply whose JSON key is not valid UTF-8 as a parse failure" do
           reader, writer = IO.pipe
 
