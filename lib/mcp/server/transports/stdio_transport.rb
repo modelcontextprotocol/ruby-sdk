@@ -157,8 +157,8 @@ module MCP
 
             # A frame that is not an object is not the response; it is answered like any other frame, as `open` does.
             if parsed.is_a?(Hash) && parsed[:id] == request_id && !parsed.key?(:method)
-              if (error = parsed[:error])
-                error = {} unless error.is_a?(Hash)
+              if parsed.key?(:error)
+                error = parsed[:error].is_a?(Hash) ? parsed[:error] : {}
                 raise StandardError, "Client returned an error for #{method} request (code: #{error[:code]}): #{error[:message]}"
               end
 
