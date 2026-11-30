@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "client_capabilities"
+
 module MCP
   class ServerContext
     attr_reader :cancellation
@@ -80,14 +82,10 @@ module MCP
     def require_client_capability!(*path)
       raise ArgumentError, "at least one capability key is required" if path.empty?
 
-      declared = client_capabilities
-      value = path.reduce(declared) do |acc, key|
-        break unless acc.is_a?(Hash)
-
-        symbol_value = acc[key.to_sym]
-        symbol_value.nil? ? acc[key.to_s] : symbol_value
+      value = path.reduce(client_capabilities) do |capabilities, key|
+        ClientCapabilities.value(capabilities, key)
       end
-      return unless value.nil?
+      return if value
 
       required = path.reverse.inject({}) { |acc, key| { key.to_sym => acc } }
       raise Server::MissingRequiredClientCapabilityError, required

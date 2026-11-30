@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "cancellation"
+require_relative "client_capabilities"
 require_relative "methods"
 
 module MCP
@@ -254,7 +255,7 @@ module MCP
     def create_form_elicitation(message:, requested_schema:, related_request_id: nil, timeout: nil)
       warn_unassociated_request(__method__, related_request_id)
 
-      unless client_capabilities&.dig(:elicitation)
+      unless ClientCapabilities.elicitation?(client_capabilities, :form)
         raise "Client does not support elicitation. " \
           "The client must declare the `elicitation` capability during initialization."
       end
@@ -276,7 +277,7 @@ module MCP
     def create_url_elicitation(message:, url:, elicitation_id:, related_request_id: nil, timeout: nil)
       warn_unassociated_request(__method__, related_request_id)
 
-      unless client_capabilities&.dig(:elicitation, :url)
+      unless ClientCapabilities.elicitation?(client_capabilities, :url)
         raise "Client does not support URL mode elicitation. " \
           "The client must declare the `elicitation.url` capability during initialization."
       end

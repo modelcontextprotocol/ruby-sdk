@@ -42,7 +42,7 @@ module MCP
       @session = ServerSession.new(server: @server, transport: @transport, session_id: "session-1")
       @session.instance_variable_set(
         :@client_capabilities,
-        { roots: {}, sampling: {}, elicitation: { url: {} } },
+        { roots: {}, sampling: {}, elicitation: { form: {}, url: {} } },
       )
     end
 

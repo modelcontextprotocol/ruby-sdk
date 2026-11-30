@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../client_capabilities"
 require_relative "../methods"
 require_relative "../result_type"
 
@@ -116,9 +117,9 @@ module MCP
       # (symbol/string tolerant on the declared side).
       def missing_subtree(required, declared)
         required.each_with_object({}) do |(name, nested), missing|
-          declared_value = read_key(declared, name)
+          declared_value = ClientCapabilities.value(declared, name)
 
-          if declared_value.nil?
+          if !declared_value
             missing[name] = nested
           elsif nested.is_a?(Hash) && !nested.empty?
             nested_missing = missing_subtree(nested, declared_value)
@@ -134,19 +135,10 @@ module MCP
         elicitation_missing = missing[:elicitation]
         return missing unless elicitation_missing.is_a?(Hash) && elicitation_missing.key?(:form)
 
-        declared_elicitation = read_key(declared, :elicitation)
-        return missing unless declared_elicitation.is_a?(Hash)
-        return missing unless read_key(declared_elicitation, :url).nil?
+        return missing unless ClientCapabilities.elicitation?(declared, :form)
 
         pruned = elicitation_missing.reject { |key, _| key == :form }
         pruned.empty? ? missing.reject { |key, _| key == :elicitation } : missing.merge(elicitation: pruned)
-      end
-
-      def read_key(hash, key)
-        return unless hash.is_a?(Hash)
-
-        value = hash[key.to_sym]
-        value.nil? ? hash[key.to_s] : value
       end
 
       def deep_merge(left, right)

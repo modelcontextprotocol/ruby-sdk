@@ -150,6 +150,65 @@ module MCP
       )
     end
 
+    test "#create_form_elicitation rejects clients without a form mode declaration" do
+      [{ url: {} }, { "form" => false }, { url: false }, true, []].each do |elicitation|
+        @session.store_client_info(client: {}, capabilities: { elicitation: elicitation })
+
+        assert_raises(RuntimeError) do
+          @session.create_form_elicitation(
+            related_request_id: "req-1",
+            message: "Please provide your name",
+            requested_schema: { type: "object", properties: { name: { type: "string" } } },
+          )
+        end
+      end
+
+      assert_empty(@mock_transport.requests)
+    end
+
+    test "#create_form_elicitation accepts clients that declare neither mode" do
+      declarations = [{}, { applyDefaults: true }, { form: nil }, { "url" => nil }]
+      declarations.each do |elicitation|
+        @session.store_client_info(client: {}, capabilities: { elicitation: elicitation })
+
+        @session.create_form_elicitation(
+          related_request_id: "req-1",
+          message: "Please provide your name",
+          requested_schema: { type: "object", properties: { name: { type: "string" } } },
+        )
+      end
+
+      assert_equal(["form"] * declarations.size, @mock_transport.requests.map { |request| request.dig(:params, :mode) })
+    end
+
+    test "#create_form_elicitation accepts explicitly advertised form with URL mode enabled" do
+      @session.store_client_info(client: {}, capabilities: { "elicitation" => { "form" => {}, "url" => {} } })
+
+      @session.create_form_elicitation(
+        related_request_id: "req-1",
+        message: "Please provide your name",
+        requested_schema: { type: "object", properties: { name: { type: "string" } } },
+      )
+
+      assert_equal("form", @mock_transport.requests.first.dig(:params, :mode))
+    end
+
+    test "#create_url_elicitation rejects a scalar elicitation declaration" do
+      @session.store_client_info(client: {}, capabilities: { elicitation: true })
+
+      error = assert_raises(RuntimeError) do
+        @session.create_url_elicitation(
+          related_request_id: "req-1",
+          message: "Please sign in",
+          url: "https://example.com/signin",
+          elicitation_id: "el-1",
+        )
+      end
+
+      assert_includes(error.message, "does not support URL mode elicitation")
+      assert_empty(@mock_transport.requests)
+    end
+
     test "#create_url_elicitation sends url mode request through transport" do
       @session.instance_variable_set(:@client_capabilities, { elicitation: { url: {} } })
 

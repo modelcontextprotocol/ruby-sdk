@@ -423,6 +423,22 @@ module MCP
       assert_equal({ requiredCapabilities: { sampling: {} } }, error.error_data)
     end
 
+    test "ServerContext#require_client_capability! rejects disabled capabilities" do
+      envelope = RequestEnvelope.new(
+        protocol_version: "2026-07-28",
+        client_info: { name: "c", version: "1" },
+        client_capabilities: { roots: false, "elicitation" => { "form" => false } },
+      )
+      progress = Progress.new(notification_target: nil, progress_token: nil)
+      context = ServerContext.new(nil, progress: progress, notification_target: nil, envelope: envelope)
+
+      roots_error = assert_raises(Server::MissingRequiredClientCapabilityError) { context.require_client_capability!(:roots) }
+      form_error = assert_raises(Server::MissingRequiredClientCapabilityError) { context.require_client_capability!(:elicitation, :form) }
+
+      assert_equal({ requiredCapabilities: { roots: {} } }, roots_error.error_data)
+      assert_equal({ requiredCapabilities: { elicitation: { form: {} } } }, form_error.error_data)
+    end
+
     test "ServerContext#notify_resources_updated delegates to notification_target" do
       notification_target = mock
       notification_target.expects(:notify_resources_updated).with(uri: "test://resource-1").once

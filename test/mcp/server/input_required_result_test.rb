@@ -104,6 +104,35 @@ module MCP
           result.missing_client_capabilities({ elicitation: { url: {} } }),
         )
       end
+
+      test "#missing_client_capabilities implies form elicitation when neither mode is declared" do
+        result = InputRequiredResult.new(input_requests: { form: { method: "elicitation/create" } })
+
+        [{}, { applyDefaults: true }, { form: nil }, { "url" => nil }].each do |elicitation|
+          assert_empty(result.missing_client_capabilities({ elicitation: elicitation }))
+        end
+      end
+
+      test "#missing_client_capabilities treats disabled capabilities as absent" do
+        result = InputRequiredResult.new(input_requests: {
+          form: { method: "elicitation/create" },
+          url: { method: "elicitation/create", params: { mode: "url" } },
+          roots: { method: "roots/list" },
+        })
+
+        assert_equal(
+          { elicitation: { form: {} }, roots: {} },
+          result.missing_client_capabilities({ roots: false, "elicitation" => { "form" => false, "url" => true } }),
+        )
+        assert_equal(
+          { elicitation: { url: {} } },
+          result.missing_client_capabilities({ roots: {}, elicitation: {} }),
+        )
+        assert_equal(
+          { elicitation: { form: {}, url: {} } },
+          result.missing_client_capabilities({ roots: {}, elicitation: { form: nil, url: false } }),
+        )
+      end
     end
   end
 end
