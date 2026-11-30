@@ -804,6 +804,10 @@ module MCP
       # Guard with `is_a?(Hash)` because custom transports may return non-Hash values.
       if response.is_a?(Hash) && response.key?("error")
         error = response["error"]
+        unless error.is_a?(Hash)
+          raise ServerError.new("Server returned a malformed JSON-RPC error object", code: nil)
+        end
+
         raise ServerError.new(error["message"], code: error["code"], data: error["data"])
       end
 
