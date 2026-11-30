@@ -692,6 +692,126 @@ module MCP
       assert_equal([0.05, 0.1], slept)
     end
 
+    def test_input_required_cancellation_stops_dispatching_handlers
+      cancellation = MCP::Cancellation.new
+      transport = mock
+      transport.expects(:send_notification).never
+      transport.expects(:send_request).once.returns({
+        "result" => {
+          "resultType" => "input_required",
+          "inputRequests" => {
+            "first" => { "method" => "elicitation/create", "params" => { "message" => "First" } },
+            "second" => { "method" => "elicitation/create", "params" => { "message" => "Second" } },
+          },
+        },
+      })
+
+      handled = []
+      client = Client.new(transport: transport)
+      client.on_elicitation do |params|
+        handled << params["message"]
+        cancellation.cancel(reason: "user stopped")
+        { action: "decline" }
+      end
+
+      error = assert_raises(MCP::CancelledError) { client.call_tool(name: "my_tool", cancellation: cancellation) }
+
+      assert_equal("user stopped", error.reason)
+      assert_equal(["First"], handled)
+    end
+
+    def test_input_required_cancellation_after_response_takes_precedence_over_round_limit
+      transport = mock
+      transport.expects(:send_notification).never
+      transport.expects(:send_request).once.returns({
+        "result" => { "resultType" => "input_required", "requestState" => "busy-state" },
+      })
+
+      cancellation = MCP::Cancellation.new
+      unregister = cancellation.method(:off_cancel)
+      cancellation.define_singleton_method(:off_cancel) do |handle|
+        unregister.call(handle)
+        cancel(reason: "after the response")
+      end
+
+      client = Client.new(transport: transport, input_required_max_rounds: 0)
+      client.on_elicitation { flunk("No handler should run") }
+
+      error = assert_raises(MCP::CancelledError) { client.call_tool(name: "my_tool", cancellation: cancellation) }
+
+      assert_equal("after the response", error.reason)
+    end
+
+    def test_input_required_cancellation_wakes_the_backoff_wait
+      transport = mock
+      transport.expects(:send_notification).never
+      state_only = { "result" => { "resultType" => "input_required", "requestState" => "busy-state" } }
+      final_response = { "result" => { "content" => [] } }
+      requests = []
+      transport.stubs(:send_request).with do |args|
+        requests << args[:request]
+        true
+      end.returns(state_only, final_response)
+
+      wait_state = Queue.new
+      backoff_condition = ConditionVariable.new
+      wait = backoff_condition.method(:wait)
+      backoff_condition.define_singleton_method(:wait) do |mutex, _timeout|
+        wait_state << :waiting
+        # The wait can only finish when the cancellation callback signals it.
+        wait.call(mutex)
+      end
+      ConditionVariable.stubs(:new).returns(ConditionVariable.new, backoff_condition)
+
+      cancellation = MCP::Cancellation.new
+      client = Client.new(transport: transport)
+      client.on_elicitation { flunk("No handler should run") }
+      worker = Thread.new do
+        client.call_tool(name: "my_tool", cancellation: cancellation)
+      rescue MCP::CancelledError => e
+        e
+      ensure
+        wait_state << :finished
+      end
+
+      canceller = Thread.new do
+        state = wait_state.pop
+        cancellation.cancel(reason: "while waiting") if state == :waiting
+        state
+      end
+
+      assert(canceller.join(5), "The backoff never started")
+      assert_equal(:waiting, canceller.value)
+      assert(worker.join(5), "Cancellation did not wake the backoff wait")
+      assert_kind_of(MCP::CancelledError, worker.value)
+      assert_equal("while waiting", worker.value.reason)
+      assert_equal(1, requests.size)
+    ensure
+      canceller&.kill&.join
+      worker&.kill&.join
+    end
+
+    def test_input_required_wait_with_cancellation_times_out_and_deregisters_its_hook
+      cancellation = MCP::Cancellation.new
+      handles = []
+      register = cancellation.method(:on_cancel)
+      cancellation.define_singleton_method(:on_cancel) do |&block|
+        register.call(&block).tap { |handle| handles << handle }
+      end
+
+      transport = mock
+      transport.expects(:send_notification).never
+      state_only = { "result" => { "resultType" => "input_required", "requestState" => "busy-state" } }
+      final_response = { "result" => { "content" => [] } }
+      transport.expects(:send_request).twice.returns(state_only, final_response)
+      client = Client.new(transport: transport)
+      client.on_elicitation { flunk("No handler should run") }
+
+      assert_equal(final_response, client.call_tool(name: "my_tool", cancellation: cancellation))
+      assert_equal(3, handles.size)
+      refute(cancellation.off_cancel(handles[1]), "The backoff hook is still registered")
+    end
+
     def test_input_required_loop_raises_after_max_rounds
       transport = mock
       input_required_response = {
