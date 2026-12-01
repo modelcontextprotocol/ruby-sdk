@@ -849,6 +849,7 @@ module MCP
       backoff = STATE_ONLY_BACKOFF_INITIAL_SECONDS
 
       loop do
+        cancellation&.raise_if_cancelled!
         result = response["result"]
         rounds += 1
         if rounds > @input_required_max_rounds
@@ -863,11 +864,11 @@ module MCP
         input_requests = result["inputRequests"] || {}
         responses = nil
         if input_requests.empty?
-          sleep(backoff)
+          sleep_with_cancellation(backoff, cancellation)
           backoff = [backoff * 2, STATE_ONLY_BACKOFF_CAP_SECONDS].min
         else
           backoff = STATE_ONLY_BACKOFF_INITIAL_SECONDS
-          responses = fulfill_input_requests(input_requests, result)
+          responses = fulfill_input_requests(input_requests, result, cancellation: cancellation)
         end
 
         retry_params = original_params.dup
@@ -887,8 +888,9 @@ module MCP
     # Dispatches every embedded request to its configured handler and collects
     # the answers under the same keys. A kind without a handler falls back to
     # the manual path by raising `InputRequiredError` with the full result.
-    def fulfill_input_requests(input_requests, result)
+    def fulfill_input_requests(input_requests, result, cancellation:)
       input_requests.each_with_object({}) do |(key, entry), responses|
+        cancellation&.raise_if_cancelled!
         entry_method = entry.is_a?(Hash) ? entry["method"] || entry[:method] : nil
         handler = @input_required_handlers[entry_method]
         unless handler
@@ -903,6 +905,29 @@ module MCP
 
         responses[key] = handler.call(entry.is_a?(Hash) ? entry["params"] || entry[:params] : nil)
       end
+    end
+
+    # Waits out `seconds`, returning early on cancellation. Re-issuing the request then raises `CancelledError`
+    # before anything is sent.
+    def sleep_with_cancellation(seconds, cancellation)
+      return sleep(seconds) unless cancellation
+
+      mutex = Mutex.new
+      wakeup = ConditionVariable.new
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      hook = cancellation.on_cancel { mutex.synchronize { wakeup.signal } }
+
+      # Check cancellation under the wait mutex so a signal between registration and waiting is handled too.
+      mutex.synchronize do
+        until cancellation.cancelled?
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          break if remaining <= 0
+
+          wakeup.wait(mutex, remaining)
+        end
+      end
+    ensure
+      cancellation.off_cancel(hook) if hook
     end
 
     def input_required?(response)
