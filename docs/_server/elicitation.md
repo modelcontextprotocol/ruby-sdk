@@ -30,6 +30,9 @@ and raises a `RuntimeError` if the client does not support it.
 
 For URL mode support, the client must also declare `elicitation.url` capability.
 
+Form mode requires `elicitation.form`, or a declaration naming neither mode such as `elicitation: {}`. A client that declares only
+`elicitation.url` is not sent form mode requests. A capability declared as `false` counts as not declared.
+
 ## Using Elicitation in Tools
 
 Tools that accept a [`server_context:`](/server/server-context/) parameter can call `create_form_elicitation` on it:
