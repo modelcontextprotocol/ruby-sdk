@@ -423,6 +423,61 @@ module MCP
       assert_equal({ requiredCapabilities: { sampling: {} } }, error.error_data)
     end
 
+    test "ServerContext#require_client_capability! reads an elicitation mode like the elicitation methods do" do
+      context_for = lambda do |elicitation|
+        envelope = RequestEnvelope.new(
+          protocol_version: "2026-07-28",
+          client_info: { name: "c", version: "1" },
+          client_capabilities: { elicitation: elicitation },
+        )
+        progress = Progress.new(notification_target: nil, progress_token: nil)
+        ServerContext.new(nil, progress: progress, notification_target: nil, envelope: envelope)
+      end
+
+      # A declaration that names no mode is form mode, and form mode only.
+      [{}, { "applyDefaults" => true }, { form: {} }].each do |elicitation|
+        assert_nil context_for.call(elicitation).require_client_capability!(:elicitation, :form)
+      end
+      assert_nil context_for.call({ url: {} }).require_client_capability!("elicitation", "url")
+
+      form_error = assert_raises(Server::MissingRequiredClientCapabilityError) do
+        context_for.call({ url: {} }).require_client_capability!(:elicitation, :form)
+      end
+      url_error = assert_raises(Server::MissingRequiredClientCapabilityError) do
+        context_for.call({}).require_client_capability!(:elicitation, :url)
+      end
+
+      assert_equal({ requiredCapabilities: { elicitation: { form: {} } } }, form_error.error_data)
+      assert_equal({ requiredCapabilities: { elicitation: { url: {} } } }, url_error.error_data)
+    end
+
+    test "ServerContext#require_client_capability! walks every other path key by key" do
+      envelope = RequestEnvelope.new(
+        protocol_version: "2026-07-28",
+        client_info: { name: "c", version: "1" },
+        client_capabilities: {
+          elicitation: { "applyDefaults" => true, form: { extra: true } },
+          sampling: { tools: {} },
+          experimental: { feature: { enabled: true } },
+        },
+      )
+      progress = Progress.new(notification_target: nil, progress_token: nil)
+      context = ServerContext.new(nil, progress: progress, notification_target: nil, envelope: envelope)
+
+      assert_nil context.require_client_capability!(:elicitation)
+      assert_nil context.require_client_capability!(:sampling, :tools)
+      assert_nil context.require_client_capability!(:experimental, :feature, :enabled)
+      # A member of the elicitation declaration that is not a mode is read as it is declared.
+      assert_nil context.require_client_capability!(:elicitation, :applyDefaults)
+      assert_nil context.require_client_capability!(:elicitation, :form, :extra)
+
+      [[:sampling, :context], [:experimental, :feature, :missing], [:elicitation, :url, :extra]].each do |path|
+        error = assert_raises(Server::MissingRequiredClientCapabilityError, path.inspect) { context.require_client_capability!(*path) }
+
+        assert_equal({ requiredCapabilities: path.reverse.inject({}) { |nested, key| { key => nested } } }, error.error_data)
+      end
+    end
+
     test "ServerContext#require_client_capability! rejects disabled capabilities" do
       envelope = RequestEnvelope.new(
         protocol_version: "2026-07-28",

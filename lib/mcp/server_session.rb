@@ -256,6 +256,12 @@ module MCP
       warn_unassociated_request(__method__, related_request_id)
 
       unless ClientCapabilities.elicitation?(client_capabilities, :form)
+        # A client that declared the capability without form mode is told which mode is missing.
+        if ClientCapabilities.value(client_capabilities, :elicitation).is_a?(Hash)
+          raise "Client does not support form mode elicitation. " \
+            "The client must declare the `elicitation.form` capability, or `elicitation` without a mode, during initialization."
+        end
+
         raise "Client does not support elicitation. " \
           "The client must declare the `elicitation` capability during initialization."
       end

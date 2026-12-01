@@ -79,13 +79,16 @@ module MCP
     # Guards the current request on a declared client capability (SEP-2575). `path` names nested capability keys,
     # e.g. `require_client_capability!(:elicitation, :form)`. Raises `Server::MissingRequiredClientCapabilityError`
     # (JSON-RPC error `-32021` with `data: { requiredCapabilities: ... }`) when the capability was not declared.
+    # An elicitation mode is read as everywhere else: a declaration that names no mode, such as `elicitation: {}`, is form mode.
     def require_client_capability!(*path)
       raise ArgumentError, "at least one capability key is required" if path.empty?
 
-      value = path.reduce(client_capabilities) do |capabilities, key|
-        ClientCapabilities.value(capabilities, key)
+      declared = if path.size == 2 && path.first.to_sym == :elicitation
+        ClientCapabilities.elicitation?(client_capabilities, path.last.to_sym)
+      else
+        path.reduce(client_capabilities) { |capabilities, key| ClientCapabilities.value(capabilities, key) }
       end
-      return if value
+      return if declared
 
       required = path.reverse.inject({}) { |acc, key| { key.to_sym => acc } }
       raise Server::MissingRequiredClientCapabilityError, required
