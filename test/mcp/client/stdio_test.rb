@@ -914,6 +914,45 @@ module MCP
         end
       end
 
+      def test_connect_legacy_raises_on_a_malformed_json_rpc_error
+        server = lambda do |requests, frames|
+          request = JSON.parse(requests.gets)
+          write_frame(frames, { jsonrpc: "2.0", id: request["id"], error: [] })
+        end
+
+        with_scripted_server(server) do |transport|
+          error = assert_raises(RequestHandlerError) { transport.connect(mode: :legacy) }
+
+          assert_includes(error.message, "malformed JSON-RPC error object")
+          assert_equal({ method: "initialize" }, error.request)
+          refute_predicate(transport, :connected?)
+        end
+      end
+
+      def test_connect_handles_a_malformed_json_rpc_error_from_discovery
+        server = lambda do |requests, frames|
+          2.times do
+            request = JSON.parse(requests.gets)
+            write_frame(frames, { jsonrpc: "2.0", id: request["id"], error: nil })
+          end
+          answer_handshake(requests, frames)
+        end
+
+        with_scripted_server(server) do |transport|
+          error = assert_raises(RequestHandlerError) { transport.connect(mode: :modern) }
+
+          assert_includes(error.message, "malformed JSON-RPC error object")
+          assert_equal({ method: "server/discover" }, error.request)
+          refute_predicate(transport, :modern?)
+
+          result = transport.connect(mode: :auto)
+
+          assert_equal("2025-11-25", result["protocolVersion"])
+          refute_predicate(transport, :modern?)
+          assert_predicate(transport, :connected?)
+        end
+      end
+
       def test_send_request_raises_error_on_a_response_that_is_not_json_rpc_2_0_on_a_modern_connection
         server = lambda do |requests, frames|
           discover_request = JSON.parse(requests.gets)

@@ -1443,6 +1443,19 @@ module MCP
       assert_equal("Internal error", error.message)
     end
 
+    def test_ping_raises_server_error_on_a_malformed_json_rpc_error
+      [nil, false, [], 123, "message"].each do |value|
+        transport = mock
+        transport.expects(:send_request).returns({ "error" => value }).once
+
+        error = assert_raises(Client::ServerError) { Client.new(transport: transport).ping }
+
+        assert_includes(error.message, "malformed JSON-RPC error object")
+        assert_nil(error.code)
+        assert_nil(error.data)
+      end
+    end
+
     def test_ping_raises_validation_error_when_result_is_missing
       transport = mock
       mock_response = {}

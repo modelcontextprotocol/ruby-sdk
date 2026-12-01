@@ -623,8 +623,9 @@ module MCP
         if response.is_a?(Hash) && response.key?("error")
           clear_session
           error = response["error"]
+          message = error.is_a?(Hash) ? error["message"] : "malformed JSON-RPC error object"
           raise RequestHandlerError.new(
-            "Server initialization failed: #{error["message"]}",
+            "Server initialization failed: #{message}",
             { method: MCP::Methods::INITIALIZE },
             error_type: :internal_error,
           )
@@ -744,8 +745,9 @@ module MCP
 
         if response.is_a?(Hash) && response.key?("error")
           error = response["error"]
+          message = error.is_a?(Hash) ? error["message"] : "malformed JSON-RPC error object"
           raise RequestHandlerError.new(
-            "Server discovery failed: #{error["message"]}",
+            "Server discovery failed: #{message}",
             { method: MCP::Methods::SERVER_DISCOVER },
             error_type: :internal_error,
           )

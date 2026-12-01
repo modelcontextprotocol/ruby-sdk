@@ -2853,6 +2853,21 @@ module MCP
         assert_nil(client.server_info)
       end
 
+      def test_connect_legacy_raises_on_a_malformed_json_rpc_error
+        stub_request(:post, url).to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/json", "Mcp-Session-Id" => "session-abc" },
+          body: { jsonrpc: "2.0", error: nil }.to_json,
+        )
+
+        error = assert_raises(RequestHandlerError) { client.connect(mode: :legacy) }
+
+        assert_includes(error.message, "malformed JSON-RPC error object")
+        assert_equal({ method: "initialize" }, error.request)
+        refute_predicate(client, :connected?)
+        assert_nil(client.session_id)
+      end
+
       def test_connect_raises_on_missing_result
         stub_request(:post, url).to_return(
           status: 200,
@@ -2998,6 +3013,31 @@ module MCP
         refute_predicate(client, :modern?)
         assert_predicate(client, :connected?)
         assert_equal("2025-11-25", result["protocolVersion"])
+      end
+
+      def test_connect_handles_a_malformed_json_rpc_error_from_discovery
+        stub_request(:post, url).with do |req|
+          JSON.parse(req.body)["method"] == "server/discover"
+        end.to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", error: [] }.to_json,
+        )
+
+        error = assert_raises(RequestHandlerError) { client.connect(mode: :modern) }
+
+        assert_includes(error.message, "malformed JSON-RPC error object")
+        assert_equal({ method: "server/discover" }, error.request)
+        refute_predicate(client, :modern?)
+
+        init_stub = stub_initialize
+        notification_stub = stub_notification
+        result = client.connect(mode: :auto)
+
+        assert_requested(init_stub)
+        assert_requested(notification_stub)
+        assert_equal("2025-11-25", result["protocolVersion"])
+        refute_predicate(client, :modern?)
       end
 
       def test_connect_auto_falls_back_when_discovery_lacks_a_mutual_modern_version
