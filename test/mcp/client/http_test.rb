@@ -3493,6 +3493,25 @@ module MCP
         assert_predicate(client, :modern?)
       end
 
+      def test_list_tools_rejects_a_non_object_result_on_a_modern_connection
+        # The transport reads the `x-mcp-header` declarations out of a `tools/list` body before the client validates it,
+        # so a result that is not an object must get past it for the client to refuse.
+        stub_discover
+        client.connect(mode: :modern)
+
+        [[], "bad", 123, true, false].each do |result|
+          stub_request(:post, url).with(body: hash_including(method: "tools/list")).to_return do |request|
+            {
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: { jsonrpc: "2.0", id: JSON.parse(request.body)["id"], result: result }.to_json,
+            }
+          end
+
+          assert_raises(MCP::Client::ValidationError, result.inspect) { MCP::Client.new(transport: client).list_tools }
+        end
+      end
+
       def test_send_request_learns_no_x_mcp_header_declarations_from_a_rejected_tools_list
         call_headers = nil
         stubs = Faraday::Adapter::Test::Stubs.new do |stub|

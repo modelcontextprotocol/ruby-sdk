@@ -839,14 +839,17 @@ module MCP
         return unless modern?
         return unless method.to_s == MCP::Methods::TOOLS_LIST && body.is_a?(Hash)
 
-        tools = body.dig("result", "tools")
+        result = body["result"]
+        return unless result.is_a?(Hash)
+
+        tools = result["tools"]
         return unless tools.is_a?(Array)
 
         # An uncursored request answered without `nextCursor` is the complete tool universe,
         # so knowledge about unlisted tools is stale; the registry is rebuilt from this listing,
         # the same pruning the Python SDK applies to complete listings.
         cursor = params.is_a?(Hash) && (params[:cursor] || params["cursor"])
-        complete = !cursor && body.dig("result", "nextCursor").nil?
+        complete = !cursor && result["nextCursor"].nil?
         registry = complete ? {} : @mcp_param_declarations
 
         tools.each do |tool|
