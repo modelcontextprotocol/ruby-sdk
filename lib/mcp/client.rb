@@ -312,7 +312,7 @@ module MCP
     def list_tools(cursor: nil, meta: nil, cancellation: nil)
       params = cursor ? { cursor: cursor } : nil
       response = request(method: "tools/list", params: params, meta: meta, cancellation: cancellation)
-      result = response["result"] || {}
+      result = result_hash(response)
 
       tools = (result["tools"] || []).filter_map do |tool|
         next if exclude_invalid_x_mcp_header?(tool)
@@ -372,7 +372,7 @@ module MCP
     def list_resources(cursor: nil, meta: nil, cancellation: nil)
       params = cursor ? { cursor: cursor } : nil
       response = request(method: "resources/list", params: params, meta: meta, cancellation: cancellation)
-      result = response["result"] || {}
+      result = result_hash(response)
 
       ListResourcesResult.new(
         resources: result["resources"] || [],
@@ -408,7 +408,7 @@ module MCP
     def list_resource_templates(cursor: nil, meta: nil, cancellation: nil)
       params = cursor ? { cursor: cursor } : nil
       response = request(method: "resources/templates/list", params: params, meta: meta, cancellation: cancellation)
-      result = response["result"] || {}
+      result = result_hash(response)
 
       ListResourceTemplatesResult.new(
         resource_templates: result["resourceTemplates"] || [],
@@ -444,7 +444,7 @@ module MCP
     def list_prompts(cursor: nil, meta: nil, cancellation: nil)
       params = cursor ? { cursor: cursor } : nil
       response = request(method: "prompts/list", params: params, meta: meta, cancellation: cancellation)
-      result = response["result"] || {}
+      result = result_hash(response)
 
       ListPromptsResult.new(
         prompts: result["prompts"] || [],
@@ -539,7 +539,7 @@ module MCP
 
       response = drive_input_required(method: "resources/read", params: params, cancellation: cancellation)
 
-      response.dig("result", "contents") || []
+      result_hash(response)["contents"] || []
     end
 
     # Gets a prompt from the server by name and returns its details.
@@ -557,7 +557,7 @@ module MCP
 
       response = drive_input_required(method: "prompts/get", params: params, cancellation: cancellation)
 
-      response.fetch("result", {})
+      result_hash(response)
     end
 
     # Requests completion suggestions from the server for a prompt argument or resource template URI.
@@ -576,7 +576,7 @@ module MCP
 
       response = request(method: "completion/complete", params: params, meta: meta, cancellation: cancellation)
 
-      response.dig("result", "completion") || { "values" => [], "hasMore" => false }
+      result_hash(response)["completion"] || { "values" => [], "hasMore" => false }
     end
 
     # Registers a handler for `elicitation/create` requests the server sends while one of
@@ -677,6 +677,16 @@ module MCP
     end
 
     private
+
+    def result_hash(response)
+      if response.is_a?(Hash)
+        result = response["result"]
+        return {} if result.nil?
+        return result if result.is_a?(Hash)
+      end
+
+      raise ValidationError, "Response validation failed: missing or invalid `result`"
+    end
 
     # Records a handler for one of the three kinds of input a server can ask this client for, and wires it to
     # the transport when the transport can carry server-to-client requests. One registration serves both routes:

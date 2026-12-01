@@ -5,6 +5,45 @@ require "securerandom"
 
 module MCP
   class ClientTest < Minitest::Test
+    {
+      list_tools: {},
+      list_resources: {},
+      list_resource_templates: {},
+      list_prompts: {},
+      read_resource: { uri: "test://example" },
+      get_prompt: { name: "example" },
+      complete: { ref: { type: "ref/prompt", name: "example" }, argument: { name: "arg", value: "" } },
+    }.each do |method, params|
+      define_method("test_#{method}_rejects_non_object_results") do
+        transport = mock
+        client = Client.new(transport: transport)
+
+        [[], "bad", 123, true, false].each do |invalid|
+          transport.expects(:send_request).returns({ "result" => invalid })
+          assert_raises(Client::ValidationError) { client.public_send(method, **params) }
+        end
+
+        transport.expects(:send_request).returns([])
+        assert_raises(Client::ValidationError) { client.public_send(method, **params) }
+      end
+    end
+
+    def test_missing_and_null_results_keep_the_empty_defaults
+      transport = mock
+      client = Client.new(transport: transport)
+
+      [{}, { "result" => nil }].each do |response|
+        transport.stubs(:send_request).returns(response)
+        assert_empty client.list_tools.tools
+        assert_empty client.list_resources.resources
+        assert_empty client.list_resource_templates.resource_templates
+        assert_empty client.list_prompts.prompts
+        assert_equal([], client.read_resource(uri: "test://example"))
+        assert_equal({}, client.get_prompt(name: "example"))
+        assert_equal({ "values" => [], "hasMore" => false }, client.complete(ref: {}, argument: {}))
+      end
+    end
+
     def test_connect_delegates_to_transport_and_forwards_keyword_args
       transport = mock
       init_result = {
