@@ -3,6 +3,7 @@
 require "json"
 require "set"
 require "timeout"
+require_relative "../../duration"
 require_relative "../../result_type"
 require_relative "../../transport"
 
@@ -135,6 +136,7 @@ module MCP
         DEFAULT_MAX_STREAM_LIFETIME = DEFAULT_SESSION_IDLE_TIMEOUT
 
         # Creates a Streamable HTTP transport that can be mounted as a Rack app.
+        # Timeouts and keepalive intervals take positive, finite durations in seconds. Optional bounds accept nil.
         #
         # @param server [MCP::Server] the server whose requests this transport dispatches.
         # @param stateless [Boolean] when `true`, no session is issued and each POST is self-contained.
@@ -312,12 +314,13 @@ module MCP
             session_idle_timeout
           end
 
-          if @session_idle_timeout
-            if @stateless
-              raise ArgumentError, "session_idle_timeout is not supported in stateless mode."
-            elsif @session_idle_timeout <= 0
-              raise ArgumentError, "session_idle_timeout must be a positive number."
+          # The value is checked ahead of the mode, so that an invalid one such as `false` is reported as what it is in stateless mode too.
+          unless @session_idle_timeout.nil?
+            unless Duration.positive_finite?(@session_idle_timeout)
+              raise ArgumentError, "session_idle_timeout must be a positive finite number, or nil to disable the timeout."
             end
+
+            raise ArgumentError, "session_idle_timeout is not supported in stateless mode." if @stateless
           end
 
           unless max_sessions.nil? || (max_sessions.is_a?(Integer) && max_sessions > 0)
@@ -352,8 +355,8 @@ module MCP
 
           @max_resource_subscription_bytes = max_resource_subscription_bytes
 
-          if !listen_keepalive_interval.nil? && !(listen_keepalive_interval.is_a?(Numeric) && listen_keepalive_interval > 0)
-            raise ArgumentError, "listen_keepalive_interval must be a positive number or nil"
+          unless listen_keepalive_interval.nil? || Duration.positive_finite?(listen_keepalive_interval)
+            raise ArgumentError, "listen_keepalive_interval must be a positive finite number or nil"
           end
 
           @listen_keepalive_interval = listen_keepalive_interval
@@ -368,14 +371,14 @@ module MCP
 
           @stream_request_notifications = stream_request_notifications
 
-          unless server_to_client_request_timeout.is_a?(Numeric) && server_to_client_request_timeout.positive?
-            raise ArgumentError, "server_to_client_request_timeout must be a positive number"
+          unless Duration.positive_finite?(server_to_client_request_timeout)
+            raise ArgumentError, "server_to_client_request_timeout must be a positive finite number"
           end
 
           @server_to_client_request_timeout = server_to_client_request_timeout
 
-          unless stream_write_timeout.nil? || (stream_write_timeout.is_a?(Numeric) && stream_write_timeout.positive?)
-            raise ArgumentError, "stream_write_timeout must be a positive number or nil"
+          unless stream_write_timeout.nil? || Duration.positive_finite?(stream_write_timeout)
+            raise ArgumentError, "stream_write_timeout must be a positive finite number or nil"
           end
 
           @stream_write_timeout = stream_write_timeout
@@ -399,8 +402,8 @@ module MCP
             @oauth_authenticator = nil
           end
 
-          unless max_stream_lifetime.nil? || (max_stream_lifetime.is_a?(Numeric) && max_stream_lifetime.positive?)
-            raise ArgumentError, "max_stream_lifetime must be a positive number or nil"
+          unless max_stream_lifetime.nil? || Duration.positive_finite?(max_stream_lifetime)
+            raise ArgumentError, "max_stream_lifetime must be a positive finite number or nil"
           end
 
           @max_stream_lifetime = max_stream_lifetime

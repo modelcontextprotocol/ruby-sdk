@@ -6,6 +6,7 @@ require "securerandom"
 require "timeout"
 require_relative "../../json_rpc_handler"
 require_relative "../configuration"
+require_relative "../duration"
 require_relative "../methods"
 require_relative "../protocol_deprecations"
 require_relative "../version"
@@ -53,6 +54,10 @@ module MCP
         # protection this option exists to provide.
         unless max_line_bytes.is_a?(Integer) && max_line_bytes > 0
           raise ArgumentError, "max_line_bytes must be a positive Integer"
+        end
+
+        unless read_timeout.nil? || Duration.positive_finite?(read_timeout)
+          raise ArgumentError, "read_timeout must be a positive finite number or nil"
         end
 
         @command = command
