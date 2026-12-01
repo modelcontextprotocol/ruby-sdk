@@ -118,6 +118,12 @@ module MCP
           raise InvalidTokenError, "Invalid token"
         end
 
+        # The default `inspect` would print the `key:`, which for HMAC algorithms is the shared secret itself.
+        def inspect
+          "#<#{self.class.name} issuer=#{@issuer.inspect} audience=#{@audience.inspect} jwks_uri=#{@jwks_uri.inspect} " \
+            "key=#{@key.nil? ? "nil" : "[present]"} algorithms=#{@algorithms.inspect}>"
+        end
+
         private
 
         def decode(token)

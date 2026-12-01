@@ -286,6 +286,11 @@ module MCP
           assert_includes(error.message, "client_id is required")
         end
 
+        def test_inspect_does_not_print_the_client_secret
+          refute_includes(verifier.inspect, "rs-secret")
+          assert_includes(verifier.inspect, 'client_id="rs-client" client_secret=[present]')
+        end
+
         private
 
         def verifier(client_auth_method: :client_secret_basic, client_id: "rs-client", client_secret: "rs-secret", resource_metadata: METADATA)

@@ -176,6 +176,19 @@ module MCP
           )
         end
 
+        def test_inspect_does_not_print_the_private_key
+          pem = generate_es256_key.to_pem
+          provider = ClientCredentialsProvider.new(
+            client_id: "cc-client",
+            token_endpoint_auth_method: "private_key_jwt",
+            private_key: pem,
+            signing_algorithm: "ES256",
+          )
+
+          refute_includes(provider.inspect, "PRIVATE KEY")
+          assert_includes(provider.inspect, 'client_id="cc-client" private_key=[present]')
+        end
+
         def test_initialize_accepts_private_key_jwt
           provider = private_key_jwt_provider
 

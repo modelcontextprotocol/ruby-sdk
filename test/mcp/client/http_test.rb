@@ -48,6 +48,31 @@ module MCP
         assert_includes(error.message, "Add it to your Gemfile: gem 'event_stream_parser', '>= 1.0'")
       end
 
+      def test_inspect_shows_no_header_value_userinfo_query_or_session_id
+        transport = HTTP.new(url: "https://user:pass@example.com/mcp?key=query-secret", headers: { "X-Api-Key" => "header-secret" })
+        transport.instance_variable_set(:@session_id, "session-secret")
+
+        # The connection holds the headers too, and the default `inspect` would walk into it.
+        transport.send(:client)
+
+        [transport.inspect, MCP::Client.new(transport: transport).inspect].each do |text|
+          ["header-secret", "user:pass", "query-secret", "session-secret"].each { |secret| refute_includes(text, secret) }
+        end
+        assert_equal('#<MCP::Client::HTTP url="https://example.com/mcp" headers=["X-Api-Key"] session_id=[present] oauth=nil>', transport.inspect)
+      end
+
+      def test_inspect_shows_the_class_of_the_oauth_provider_and_nothing_it_holds
+        storage = Object.new
+        storage.define_singleton_method(:inspect) { "storage-secret" }
+        [:tokens, :client_information].each { |name| storage.define_singleton_method(name) { nil } }
+        [:save_tokens, :save_client_information].each { |name| storage.define_singleton_method(name) { |_value| nil } }
+        provider = MCP::Client::OAuth::ClientCredentialsProvider.new(client_id: "cc-client", client_secret: "s3cret", storage: storage)
+        transport = HTTP.new(url: "https://example.com/mcp", oauth: provider)
+
+        assert_includes(transport.inspect, "oauth=MCP::Client::OAuth::ClientCredentialsProvider>")
+        [transport.inspect, provider.inspect].each { |text| refute_includes(text, "storage-secret") }
+      end
+
       def test_headers_are_added_to_the_request
         headers = { "Authorization" => "Bearer token" }
         client = HTTP.new(url: url, headers: headers)

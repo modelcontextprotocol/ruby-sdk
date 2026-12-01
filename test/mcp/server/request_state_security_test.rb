@@ -14,6 +14,10 @@ module MCP
         assert_raises(ArgumentError) { RequestStateSecurity.new(key: KEY, ttl: 0) }
       end
 
+      test "does not print its key in inspect" do
+        refute_includes(RequestStateSecurity.new(key: KEY).inspect, KEY)
+      end
+
       test "rejects a ttl that is not finite" do
         assert_raises(ArgumentError) { RequestStateSecurity.new(key: KEY, ttl: Float::INFINITY) }
         assert_raises(ArgumentError) { RequestStateSecurity.new(key: KEY, ttl: Float::NAN) }

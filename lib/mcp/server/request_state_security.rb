@@ -47,6 +47,11 @@ module MCP
         @audience = audience
       end
 
+      # The default `inspect` would print the `key:`, with which anyone can seal a state this server accepts.
+      def inspect
+        "#<#{self.class.name} ttl=#{@ttl.inspect} audience=#{@audience.inspect}>"
+      end
+
       # Seals a plaintext state into an opaque token bound to the originating request.
       def seal(state, method:, target:, arguments_digest:)
         claims = {

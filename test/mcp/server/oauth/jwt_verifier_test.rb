@@ -542,6 +542,14 @@ module MCP
           assert_equal("JWKS endpoint responded with status 500", error.message)
         end
 
+        def test_inspect_does_not_print_an_hmac_key
+          secret = "hmac-shared-secret-of-at-least-32-bytes"
+          verifier = JWTVerifier.new(resource_metadata: METADATA, key: secret, algorithms: ["HS256"])
+
+          refute_includes(verifier.inspect, secret)
+          assert_includes(verifier.inspect, 'key=[present] algorithms=["HS256"]')
+        end
+
         private
 
         def claims
