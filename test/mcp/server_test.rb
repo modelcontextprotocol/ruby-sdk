@@ -3645,7 +3645,7 @@ module MCP
       server.handle({ jsonrpc: "2.0", method: "initialize", id: 1, params: initialize_params })
       server.handle({ jsonrpc: "2.0", method: "notifications/initialized" })
 
-      response = server.handle({
+      request = {
         jsonrpc: "2.0",
         id: 2,
         method: "completion/complete",
@@ -3653,7 +3653,9 @@ module MCP
           ref: { type: "ref/prompt", name: "test" },
           argument: { name: "arg", value: "val" },
         },
-      })
+      }
+      response = server.handle(request)
+      next_response = server.handle(request.merge(id: 3))
 
       assert_equal(
         {
@@ -3663,6 +3665,10 @@ module MCP
         },
         response,
       )
+      completion = response.fetch(:result).fetch(:completion)
+      next_completion = next_response.fetch(:result).fetch(:completion)
+      refute_same(completion, next_completion)
+      refute_same(completion.fetch(:values), next_completion.fetch(:values))
     end
 
     test "#handle completion/complete with custom handler for ref/prompt" do
@@ -4023,7 +4029,7 @@ module MCP
       server.handle({ jsonrpc: "2.0", method: "initialize", id: 1, params: initialize_params })
       server.handle({ jsonrpc: "2.0", method: "notifications/initialized" })
 
-      response = server.handle({
+      request = {
         jsonrpc: "2.0",
         id: 2,
         method: "completion/complete",
@@ -4031,7 +4037,9 @@ module MCP
           ref: { type: "ref/prompt", name: "test" },
           argument: { name: "arg", value: "" },
         },
-      })
+      }
+      response = server.handle(request)
+      next_response = server.handle(request.merge(id: 3))
 
       assert_equal(
         {
@@ -4041,6 +4049,10 @@ module MCP
         },
         response,
       )
+      completion = response.fetch(:result).fetch(:completion)
+      next_completion = next_response.fetch(:result).fetch(:completion)
+      refute_same(completion, next_completion)
+      refute_same(completion.fetch(:values), next_completion.fetch(:values))
     end
 
     test "#handle completion/complete with string-keyed handler result" do
