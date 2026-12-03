@@ -623,6 +623,183 @@ describe JsonRpcHandler do
       }
     end
 
+    it "keeps the code of a RequestHandlerError whose message holds bytes that are not valid UTF-8" do
+      errors = []
+      name = [0x6E, 0xFF].pack("C*").force_encoding(Encoding::UTF_8)
+      registry = {
+        "test_method" => ->(_params) { raise MCP::Server::RequestHandlerError.new("Tool not found: #{name}", {}, error_type: :invalid_params) },
+      }
+
+      response_json = JsonRpcHandler.handle_json(
+        { jsonrpc: "2.0", id: 1, method: "test_method" }.to_json,
+        on_generate_error: ->(error) { errors << error.class },
+      ) { |method_name, _request_id| registry[method_name] }
+
+      assert_equal(
+        { code: -32602, message: "Invalid params", data: "Tool not found: n\uFFFD" },
+        JSON.parse(response_json, symbolize_names: true)[:error],
+      )
+      assert_empty(errors)
+    end
+
+    it "keeps the code of a RequestHandlerError whose data holds bytes that are not valid UTF-8" do
+      errors = []
+      uri = [0x66, 0xFF].pack("C*").force_encoding(Encoding::UTF_8)
+      registry = {
+        "test_method" => lambda do |_params|
+          raise MCP::Server::RequestHandlerError.new(
+            "Resource not found",
+            {},
+            error_type: :invalid_params,
+            error_data: { uri: uri, "#{uri}key" => [uri, 1] },
+          )
+        end,
+      }
+
+      response_json = JsonRpcHandler.handle_json(
+        { jsonrpc: "2.0", id: 1, method: "test_method" }.to_json,
+        on_generate_error: ->(error) { errors << error.class },
+      ) { |method_name, _request_id| registry[method_name] }
+
+      assert_equal(
+        { code: -32602, message: "Invalid params", data: { uri: "f�", "f�key": ["f�", 1] } },
+        JSON.parse(response_json, symbolize_names: true)[:error],
+      )
+      assert_empty(errors)
+    end
+
+    it "replaces the bytes that are not valid UTF-8 as deep inside the data of a RequestHandlerError as a response can hold them" do
+      uri = [0x66, 0xFF].pack("C*").force_encoding(Encoding::UTF_8)
+      # A response holds `data` two levels down, and the generator writes 100 levels.
+      nested = 98.times.inject(uri) { |inner, _| [inner] }
+      errors = []
+      registry = {
+        "test_method" => lambda do |_params|
+          raise MCP::Server::RequestHandlerError.new("Resource not found", {}, error_type: :invalid_params, error_data: nested)
+        end,
+      }
+
+      response_json = JsonRpcHandler.handle_json(
+        { jsonrpc: "2.0", id: 1, method: "test_method" }.to_json,
+        on_generate_error: ->(error) { errors << error.class },
+      ) { |method_name, _request_id| registry[method_name] }
+
+      error = JSON.parse(response_json, symbolize_names: true)[:error]
+      assert_equal(-32602, error[:code])
+      assert_equal("f\uFFFD", error[:data].flatten.first)
+      assert_empty(errors)
+    end
+
+    it "leaves the data of a RequestHandlerError that contains itself to the generator, which refuses it at once" do
+      once = {}
+      once[:itself] = once
+      twice = []
+      twice << twice << twice
+      mutual = [[]]
+      mutual.first << mutual
+      # Each holds the next twice and the last holds the first: one cycle, reached along a great many paths.
+      chain = Array.new(30) { [] }
+      chain.each_cons(2) { |holder, held| holder << held << held }
+      chain.last << chain.first
+      # The same without the cycle, and deeper than a response can be written: no end to the paths, and none can be written.
+      deep = Array.new(120) { [] }
+      deep.each_cons(2) { |holder, held| holder << held << held }
+      # A few levels held twice each, over a run too long to write.
+      tailed = Array.new(24) { [] }
+      tailed.each_cons(2) { |holder, held| holder << held << held }
+      tailed.last << 90.times.inject("x") { |inner, _| [inner] }
+
+      [once, twice, mutual, chain.first, { held: chain.first }, deep.first, tailed.first].each do |data|
+        registry = {
+          "test_method" => lambda do |_params|
+            raise MCP::Server::RequestHandlerError.new("Resource not found", {}, error_type: :invalid_params, error_data: data)
+          end,
+        }
+
+        # Not a stack overflow, and not a walk down every path either: the structure fails the way it did
+        # before its texts were looked at. The time limit only keeps a regression from hanging the suite.
+        Timeout.timeout(5) do
+          assert_raises(JSON::NestingError) do
+            JsonRpcHandler.handle_json({ jsonrpc: "2.0", id: 1, method: "test_method" }.to_json) do |method_name, _request_id|
+              registry[method_name]
+            end
+          end
+        end
+      end
+    end
+
+    it "replaces the bytes that are not valid UTF-8 in a value the data of a RequestHandlerError holds twice" do
+      uri = [0x66, 0xFF].pack("C*").force_encoding(Encoding::UTF_8)
+      shared = [uri]
+      register("test_method") do
+        raise MCP::Server::RequestHandlerError.new("Resource not found", {}, error_type: :invalid_params, error_data: [shared, shared])
+      end
+
+      handle jsonrpc: "2.0", id: 1, method: "test_method"
+
+      assert_equal([["f\uFFFD"], ["f\uFFFD"]], @response.dig(:error, :data))
+    end
+
+    it "answers a RequestHandlerError whose data is keyed by a value that holds itself, which is written as its text" do
+      key = []
+      key << key
+      register("test_method") do
+        raise MCP::Server::RequestHandlerError.new("Resource not found", {}, error_type: :invalid_params, error_data: { key => "value" })
+      end
+
+      response_json = Timeout.timeout(5) do
+        JsonRpcHandler.handle_json({ jsonrpc: "2.0", id: 1, method: "test_method" }.to_json) do |_method_name, _request_id|
+          ->(_params) { raise MCP::Server::RequestHandlerError.new("Resource not found", {}, error_type: :invalid_params, error_data: { key => "value" }) }
+        end
+      end
+
+      error = JSON.parse(response_json)["error"]
+      assert_equal(-32602, error["code"])
+      assert_equal({ key.to_s => "value" }, error["data"])
+    end
+
+    it "converts a value the data of a RequestHandlerError holds many times once, and writes it in every place" do
+      uri = [0x66, 0xFF].pack("C*").force_encoding(Encoding::UTF_8)
+      # Fourteen levels, each holding the next twice: 8,192 places for the one text, in fourteen Arrays.
+      levels = Array.new(14) { [] }
+      levels.each_cons(2) { |holder, held| holder << held << held }
+      levels.last << uri
+      conversions = 0
+      counting = JsonRpcHandler.method(:printable_text)
+      JsonRpcHandler.define_singleton_method(:printable_text) do |value|
+        conversions += 1
+        counting.call(value)
+      end
+
+      begin
+        converted = JsonRpcHandler.printable_data(levels.first)
+      ensure
+        JsonRpcHandler.singleton_class.send(:remove_method, :printable_text)
+      end
+
+      assert_equal(1, conversions)
+      assert_equal(8192, JSON.parse(JSON.generate(converted)).flatten.count("f\uFFFD"))
+    end
+
+    it "transcodes the message of a RequestHandlerError that is valid in another encoding" do
+      latin1 = [0x63, 0x61, 0x66, 0xE9].pack("C*").force_encoding(Encoding::ISO_8859_1)
+      register("test_method") { raise MCP::Server::RequestHandlerError.new(latin1, {}, error_type: :invalid_params) }
+
+      handle jsonrpc: "2.0", id: 1, method: "test_method"
+
+      assert_rpc_error expected_error: { code: -32602, message: "Invalid params", data: latin1.encode(Encoding::UTF_8) }
+    end
+
+    it "keeps the code of a RequestHandlerError whose message is in an encoding Ruby cannot convert" do
+      unconvertible = "Tool not found".dup.force_encoding(Encoding::UTF_7)
+      register("test_method") { raise MCP::Server::RequestHandlerError.new(unconvertible, {}, error_type: :invalid_params) }
+
+      handle jsonrpc: "2.0", id: 1, method: "test_method"
+
+      assert_rpc_error expected_error: { code: -32602, message: "Invalid params", data: "Tool not found" }
+      assert_equal 1, @response[:id]
+    end
+
     it "returns an error with the code set to -32700 when error_type of RequestHandlerError is :parse_error" do
       register("test_method") do
         raise MCP::Server::RequestHandlerError.new(
