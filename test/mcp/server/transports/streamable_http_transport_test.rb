@@ -8704,6 +8704,42 @@ module MCP
           assert_equal "listen-2", second_events[1].dig("params", "_meta", "io.modelcontextprotocol/subscriptionId")
         end
 
+        test "an exception reporter that raises for a failed listen stream does not cost the other streams the notification" do
+          broken = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true })
+          healthy = open_listen_stream(id: "listen-2", notifications: { toolsListChanged: true })
+          broken.close
+
+          original_reporter = MCP.configuration.exception_reporter
+          MCP.configuration.exception_reporter = ->(_error, _context) { raise "reporter boom" }
+          begin
+            assert_nothing_raised { @transport.send_notification("notifications/tools/list_changed") }
+          ensure
+            MCP.configuration.exception_reporter = original_reporter
+          end
+
+          assert_equal "notifications/tools/list_changed", sse_events(healthy).last["method"]
+          assert_equal ["listen-2"], @transport.instance_variable_get(:@listen_subscriptions).values.map { |entry| entry[:request_id] }
+        end
+
+        test "an exception reporter that raises for a failed GET stream does not cost the other sessions the notification" do
+          broken = StringIO.new
+          healthy = StringIO.new
+          broken_session_id = open_sse_session(@transport, io: broken)
+          open_sse_session(@transport, io: healthy)
+          broken.close
+
+          original_reporter = MCP.configuration.exception_reporter
+          MCP.configuration.exception_reporter = ->(_error, _context) { raise "reporter boom" }
+          begin
+            assert_nothing_raised { @transport.send_notification("notifications/tools/list_changed") }
+          ensure
+            MCP.configuration.exception_reporter = original_reporter
+          end
+
+          assert_equal "notifications/tools/list_changed", sse_events(healthy).last["method"]
+          refute @transport.instance_variable_get(:@sessions).key?(broken_session_id)
+        end
+
         test "subscriptions/listen closes gracefully with a SubscriptionsListenResult on transport close" do
           io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true })
 

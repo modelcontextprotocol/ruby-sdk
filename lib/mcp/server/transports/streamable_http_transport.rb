@@ -1903,15 +1903,21 @@ module MCP
                 push_to_stream(subscription[:stream], notification, subscription: subscription)
               end
             rescue *STREAM_WRITE_ERRORS => e
-              MCP.configuration.exception_reporter.call(
-                e,
-                { subscription_id: subscription[:request_id], error: "Failed to send notification" },
-              )
+              report_stream_write_failure(e, { subscription_id: subscription[:request_id], error: "Failed to send notification" })
+
               # Closed only when the removal is this path's own, as every other removal path does: the keepalive loop,
               # a token expiry, or the teardown that removed the entry first closes the stream itself.
               close_removed_listen_stream(subscription) if remove_listen_subscription(subscription_key)
             end
           end
+        end
+
+        # Reports a write that failed on one stream of a delivery. A reporter that raises is ignored here, unlike elsewhere in the transport:
+        # the exception would leave the failed stream registered and cost the streams the delivery has not reached yet the message.
+        def report_stream_write_failure(exception, context)
+          MCP.configuration.exception_reporter.call(exception, context)
+        rescue StandardError
+          nil
         end
 
         def remove_listen_subscription(subscription_key)
@@ -3361,7 +3367,7 @@ module MCP
 
               written = true
             rescue *STREAM_WRITE_ERRORS => e
-              MCP.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to send message" })
+              report_stream_write_failure(e, { session_id: session_id, error: "Failed to send message" })
 
               drop_broken_stream(session_id, stream, related_request_id)
             end
