@@ -218,6 +218,7 @@ module MCP
           "supportedVersions" => ["2026-07-28"],
           "capabilities" => { "tools" => {} },
           "_meta" => { "io.modelcontextprotocol/serverInfo" => { "name" => "test-server", "version" => "1.0" } },
+          "serverInfo" => { "name" => "older-stamp", "version" => "0.9" },
           "instructions" => "Optional instructions",
           "ttlMs" => 3_600_000,
           "cacheScope" => "public",
@@ -248,6 +249,31 @@ module MCP
       result = Client.new(transport: transport).discover
 
       assert_equal({ "name" => "sep-era-server", "version" => "1.0" }, result.server_info)
+    end
+
+    def test_discover_ignores_non_object_metadata_when_reading_server_identity
+      info = { "name" => "test", "version" => "1.0" }
+      [false, 1, "metadata", []].each do |meta|
+        transport = mock
+        transport.expects(:send_request).returns({
+          "result" => { "supportedVersions" => ["2026-07-28"], "_meta" => meta, "serverInfo" => info },
+        })
+        result = Client.new(transport: transport).discover
+        assert_equal(info, result.server_info)
+        assert_equal(["2026-07-28"], result.supported_versions)
+      end
+    end
+
+    def test_server_implementation_ignores_non_object_metadata
+      transport = mock
+      handshake = { "_meta" => false }
+      transport.stubs(:server_info).returns(handshake)
+      client = Client.new(transport: transport)
+
+      assert_nil(client.server_implementation)
+      assert_same(handshake, client.server_info)
+      handshake["serverInfo"] = { "name" => "fallback" }
+      assert_equal(handshake["serverInfo"], client.server_implementation)
     end
 
     def test_discover_raises_validation_error_on_missing_result
@@ -299,6 +325,7 @@ module MCP
         "capabilities" => { "tools" => {} },
         "instructions" => "Be helpful",
         "_meta" => { "io.modelcontextprotocol/serverInfo" => { "name" => "modern-server", "version" => "2.0" } },
+        "serverInfo" => { "name" => "older-stamp", "version" => "0.9" },
         "ttlMs" => 0,
         "cacheScope" => "private",
       })

@@ -200,7 +200,7 @@ module MCP
     # on legacy results, the optional `_meta` `io.modelcontextprotocol/serverInfo` stamp on modern results.
     # Returns `nil` when a modern server does not identify itself.
     def server_implementation
-      server_info&.dig("_meta", RequestEnvelope::SERVER_INFO_META_KEY) || server_info&.dig("serverInfo")
+      identity_from_result(server_info)
     end
 
     # Performs the MCP `initialize` handshake by delegating to the transport
@@ -278,9 +278,7 @@ module MCP
       DiscoverResult.new(
         supported_versions: result["supportedVersions"],
         capabilities: result["capabilities"],
-        # The finalized spec (PR #3002) stamps the server identity into the result `_meta`;
-        # the top-level fallback tolerates servers built against the frozen SEP text.
-        server_info: result.dig("_meta", RequestEnvelope::SERVER_INFO_META_KEY) || result["serverInfo"],
+        server_info: identity_from_result(result),
         instructions: result["instructions"],
         ttl_ms: result["ttlMs"],
         cache_scope: result["cacheScope"],
@@ -682,6 +680,15 @@ module MCP
     end
 
     private
+
+    def identity_from_result(result)
+      return unless result
+
+      # The finalized spec stamps the identity in _meta. Older servers put it at the top level.
+      meta = result["_meta"]
+      identity = meta[RequestEnvelope::SERVER_INFO_META_KEY] if meta.is_a?(Hash)
+      identity || result["serverInfo"]
+    end
 
     def result_hash(response)
       if response.is_a?(Hash)
