@@ -5801,18 +5801,42 @@ module MCP
           end
         end
 
+        [:session_idle_timeout, :listen_keepalive_interval, :server_to_client_request_timeout, :stream_write_timeout, :max_stream_lifetime].each do |option|
+          test "#{option} requires a finite positive timeout" do
+            [Float::INFINITY, Float::NAN, -Float::INFINITY, Complex(1, 2), false, "5"].each do |invalid|
+              assert_raises(ArgumentError, "#{option}: #{invalid.inspect}") do
+                StreamableHTTPTransport.new(@server, **{ option => invalid }).close
+              end
+            end
+          end
+        end
+
+        test "an invalid session_idle_timeout is reported as such whatever the mode" do
+          [true, false].each do |stateless|
+            [false, Float::INFINITY, Float::NAN, 0, -1, "5"].each do |invalid|
+              error = assert_raises(ArgumentError, "stateless: #{stateless}, #{invalid.inspect}") do
+                StreamableHTTPTransport.new(@server, stateless: stateless, session_idle_timeout: invalid).close
+              end
+
+              assert_equal("session_idle_timeout must be a positive finite number, or nil to disable the timeout.", error.message)
+            end
+
+            StreamableHTTPTransport.new(@server, stateless: stateless, session_idle_timeout: nil).close
+          end
+        end
+
         test "raises ArgumentError when session_idle_timeout is zero" do
           error = assert_raises(ArgumentError) do
             StreamableHTTPTransport.new(@server, session_idle_timeout: 0)
           end
-          assert_equal("session_idle_timeout must be a positive number.", error.message)
+          assert_equal("session_idle_timeout must be a positive finite number, or nil to disable the timeout.", error.message)
         end
 
         test "raises ArgumentError when session_idle_timeout is negative" do
           error = assert_raises(ArgumentError) do
             StreamableHTTPTransport.new(@server, session_idle_timeout: -1)
           end
-          assert_equal("session_idle_timeout must be a positive number.", error.message)
+          assert_equal("session_idle_timeout must be a positive finite number, or nil to disable the timeout.", error.message)
         end
 
         test "raises ArgumentError when session_idle_timeout is used with stateless mode" do
@@ -9302,11 +9326,11 @@ module MCP
           transport.close
         end
 
-        test "stream_write_timeout must be a positive number or nil" do
+        test "stream_write_timeout must be a positive finite number or nil" do
           [0, -1, "10"].each do |value|
             error = assert_raises(ArgumentError) { StreamableHTTPTransport.new(@server, stream_write_timeout: value) }
 
-            assert_equal "stream_write_timeout must be a positive number or nil", error.message
+            assert_equal "stream_write_timeout must be a positive finite number or nil", error.message
           end
         end
 

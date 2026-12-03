@@ -127,7 +127,8 @@ module MCP
     #
     # @param transport [Object] The transport object to use for communication with the server.
     #   The transport should be a duck type that responds to `send_request`. See the README for more details.
-    # @param input_required_max_rounds [Integer] Cap on SEP-2322 driver rounds.
+    # @param input_required_max_rounds [Integer] Non-negative cap on SEP-2322 driver rounds; with `0`
+    #   no handler runs and {InputRequiredError} is raised for manual driving.
     # @param max_pages [Integer] Maximum number of pages the all-pages methods ({#tools}, {#resources},
     #   {#resource_templates}, {#prompts}) will walk before raising {MCP::Client::PaginationLimitError}.
     #
@@ -144,6 +145,10 @@ module MCP
       # disable the protection, so reject it up front.
       unless max_pages.is_a?(Integer) && max_pages > 0
         raise ArgumentError, "max_pages must be a positive Integer"
+      end
+
+      unless input_required_max_rounds.is_a?(Integer) && !input_required_max_rounds.negative?
+        raise ArgumentError, "input_required_max_rounds must be a non-negative Integer"
       end
 
       @transport = transport

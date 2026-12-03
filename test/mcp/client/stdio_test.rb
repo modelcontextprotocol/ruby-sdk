@@ -11,6 +11,16 @@ module MCP
     class StdioTest < Minitest::Test
       include DeprecationWarningTestHelper
 
+      def test_read_timeout_requires_a_finite_positive_number_or_nil
+        [nil, 1, 0.5].each do |valid|
+          assert_instance_of Stdio, Stdio.new(command: "ruby", read_timeout: valid)
+        end
+
+        [Float::INFINITY, Float::NAN, -1, 0, false, "5", Complex(1, 2)].each do |invalid|
+          assert_raises(ArgumentError) { Stdio.new(command: "ruby", read_timeout: invalid) }
+        end
+      end
+
       def test_send_request_raises_when_connect_not_called
         Open3.expects(:popen3).never
 

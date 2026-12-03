@@ -3,6 +3,7 @@
 require "securerandom"
 require_relative "../../json_rpc_handler"
 require_relative "../configuration"
+require_relative "../duration"
 require_relative "../methods"
 require_relative "../protocol_deprecations"
 require_relative "../version"
@@ -278,8 +279,8 @@ module MCP
           raise ArgumentError, "max_message_bytes must be a positive Integer"
         end
 
-        unless max_reconnection_wait.is_a?(Numeric) && max_reconnection_wait > 0
-          raise ArgumentError, "max_reconnection_wait must be a positive number"
+        unless Duration.positive_finite?(max_reconnection_wait)
+          raise ArgumentError, "max_reconnection_wait must be a positive finite number"
         end
 
         if oauth && !MCP::Client::OAuth::Discovery.secure_url?(url)

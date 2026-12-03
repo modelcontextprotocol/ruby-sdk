@@ -1935,6 +1935,23 @@ module MCP
       assert_equal(["tool1", "tool2"], tools.map(&:name))
     end
 
+    def test_input_required_max_rounds_requires_a_non_negative_integer
+      [nil, -1, 1.5, Float::INFINITY].each do |invalid|
+        assert_raises(ArgumentError) { Client.new(transport: mock, input_required_max_rounds: invalid) }
+      end
+    end
+
+    def test_input_required_max_rounds_of_zero_leaves_the_input_to_the_caller
+      transport = mock
+      transport.expects(:send_request).once.returns({
+        "result" => { "resultType" => "input_required", "inputRequests" => { "a" => { "method" => "elicitation/create" } } },
+      })
+      client = Client.new(transport: transport, input_required_max_rounds: 0)
+      client.on_elicitation { flunk("No handler should run") }
+
+      assert_raises(Client::InputRequiredError) { client.call_tool(name: "my_tool") }
+    end
+
     def test_raises_argument_error_when_max_pages_is_not_positive
       error = assert_raises(ArgumentError) { Client.new(transport: mock, max_pages: 0) }
 

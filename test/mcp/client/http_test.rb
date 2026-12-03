@@ -1089,10 +1089,10 @@ module MCP
       end
 
       def test_raises_argument_error_when_max_reconnection_wait_is_not_positive
-        [0, -1, "60", nil].each do |value|
+        [0, -1, "60", nil, Float::INFINITY, Float::NAN, Complex(1, 2)].each do |value|
           error = assert_raises(ArgumentError) { HTTP.new(url: url, max_reconnection_wait: value) }
 
-          assert_equal("max_reconnection_wait must be a positive number", error.message)
+          assert_equal("max_reconnection_wait must be a positive finite number", error.message)
         end
       end
 
