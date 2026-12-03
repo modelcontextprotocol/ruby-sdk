@@ -5077,6 +5077,16 @@ module MCP
       assert_equal(-32602, response[:error][:code])
     end
 
+    test "#handle_json list methods reject a false cursor" do
+      server = Server.new(name: "test", tools: [@tool], prompts: [@prompt], page_size: 1)
+
+      ["tools/list", "prompts/list"].each do |method|
+        request = { jsonrpc: "2.0", method: method, id: 1, params: { cursor: false } }
+        response = JSON.parse(server.handle_json(request.to_json))
+        assert_equal(-32602, response.dig("error", "code"), method)
+      end
+    end
+
     test "#handle_json tools/list returns -32602 for numeric cursor (spec requires string)" do
       server = Server.new(name: "test", tools: [@tool], page_size: 1)
 

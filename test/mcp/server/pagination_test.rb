@@ -80,6 +80,13 @@ module MCP
         assert_equal :invalid_params, error.error_type
       end
 
+      test "paginate rejects a false cursor even without a page size" do
+        error = assert_raises(RequestHandlerError) do
+          @host.paginate(@items, cursor: false, page_size: nil, request: @request)
+        end
+        assert_equal :invalid_params, error.error_type
+      end
+
       test "paginate raises RequestHandlerError for Integer cursor (spec requires string)" do
         error = assert_raises(RequestHandlerError) do
           @host.paginate(@items, cursor: 2, page_size: 2, request: @request)
