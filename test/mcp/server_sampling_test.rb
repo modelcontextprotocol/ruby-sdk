@@ -47,6 +47,26 @@ module MCP
       @session.store_client_info(client: { name: "test-client" }, capabilities: { sampling: {} })
     end
 
+    test "sampling recognizes string keys for tool support" do
+      @session.store_client_info(client: {}, capabilities: { "sampling" => { "tools" => {} } })
+
+      @session.create_sampling_message(related_request_id: 1, messages: [], max_tokens: 4, tools: [])
+
+      assert_equal [], @mock_transport.requests.last[:params][:tools]
+    end
+
+    test "sampling reports an unsupported option on a scalar declaration" do
+      @session.store_client_info(client: {}, capabilities: { sampling: true })
+
+      { tools: [], tool_choice: { mode: "auto" } }.each do |option, value|
+        error = assert_raises(RuntimeError) do
+          @session.create_sampling_message(related_request_id: 1, messages: [], max_tokens: 4, **{ option => value })
+        end
+        assert_equal "Client does not support sampling with #{option}.", error.message
+      end
+      assert_empty @mock_transport.requests
+    end
+
     test "create_sampling_message sends request with required params" do
       result = @session.create_sampling_message(
         related_request_id: "req-1",

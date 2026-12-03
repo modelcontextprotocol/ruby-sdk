@@ -212,7 +212,7 @@ module MCP
     def list_roots(related_request_id: nil, timeout: nil)
       warn_unassociated_request(__method__, related_request_id)
 
-      unless client_capabilities&.dig(:roots)
+      unless ClientCapabilities.value(client_capabilities, :roots)
         raise "Client does not support roots."
       end
 
