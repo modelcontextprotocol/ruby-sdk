@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-04
+
+This release adds a pluggable subscription bus: given a `subscription_bus:` backed by a pub/sub system, the Streamable HTTP transport delivers
+a change announced in one process to the `subscriptions/listen` streams that other processes hold. The client and the server also handle
+malformed replies of their peer more strictly. The Changed entry rejects what earlier releases accepted under the exceptions described in [VERSIONING.md](VERSIONING.md).
+
+### Added
+
+- Add a pluggable subscription bus for `subscriptions/listen` streams (#744)
+
+### Changed
+
+- Validate transport timeouts and input round limits (#736)
+
+### Fixed
+
+- Unseal requestState tokens sealed with a fractional ttl (#714)
+- Answer a server request whose client reply is malformed (#716)
+- Check the ids of SSE messages in the HTTP client (#718)
+- Handle malformed JSON-RPC errors in the client (#729)
+- Honor cancellation in the input-required loop (#730)
+- Enforce declared client capabilities and modes (#731)
+- Treat a `null` or `false` `error` member of a client reply as an error on stdio (#732)
+- Keep the private key and the headers out of `inspect` (#733)
+- Keep the error code of a refusal that quotes bytes that are not valid UTF-8 (#734)
+- Validate object results before reading client responses (#738)
+- Read an elicitation mode the same way in `require_client_capability!` and name the mode a client left out (#742)
+- Keep a delivery going when the exception reporter raises for one stream (#743)
+- Match resource templates in linear time (#760)
+
 ## [1.12.0] - 2026-11-28
 
 This release adds `tools_list_handler`, a block that returns the tools for a request, so the visible tools can depend on the caller.
