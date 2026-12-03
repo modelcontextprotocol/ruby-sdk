@@ -550,12 +550,14 @@ module MCP
     # Gets a prompt from the server by name and returns its details.
     #
     # @param name [String] The name of the prompt to get.
+    # @param arguments [Hash{String => String}, nil] Values for the prompt template arguments.
     # @param meta [Hash, nil] Additional `_meta` entries to send with the request,
     #   e.g. SEP-414 trace context (see {MCP::TraceContext}).
     # @param cancellation [MCP::Cancellation, nil] Optional cancellation token.
     # @return [Hash] A hash containing the prompt details.
-    def get_prompt(name:, meta: nil, cancellation: nil, input_responses: nil, request_state: nil)
+    def get_prompt(name:, arguments: nil, meta: nil, cancellation: nil, input_responses: nil, request_state: nil)
       params = { name: name }
+      params[:arguments] = arguments unless arguments.nil?
       params = params.merge(_meta: meta) if meta && !meta.empty?
       params[:inputResponses] = input_responses if input_responses
       params[:requestState] = request_state if request_state
