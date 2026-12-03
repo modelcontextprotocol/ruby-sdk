@@ -176,6 +176,76 @@ module MCP
       assert_nil UserProfileTemplate.match_uri("users://42/extra/profile")
     end
 
+    test ".match_uri gives each variable of one path segment as much as it can from left to right" do
+      template_class = Class.new(ResourceTemplate) do
+        uri_template "file:///{name}.{ext}"
+      end
+      adjacent = Class.new(ResourceTemplate) do
+        uri_template "x://{a}{b}-{c}/end"
+      end
+
+      assert_equal({ name: "archive.tar", ext: "gz" }, template_class.match_uri("file:///archive.tar.gz"))
+      assert_nil template_class.match_uri("file:///archive")
+      assert_nil template_class.match_uri("file:///.gz")
+      assert_equal({ a: "p-q", b: "r", c: "s" }, adjacent.match_uri("x://p-qr-s/end"))
+      assert_nil adjacent.match_uri("x://p-s/end")
+    end
+
+    test ".match_uri keeps the last value of a variable name used twice" do
+      template_class = Class.new(ResourceTemplate) do
+        uri_template "x://{id}/copy/{id}"
+      end
+
+      assert_equal({ id: "2" }, template_class.match_uri("x://1/copy/2"))
+    end
+
+    test ".match_uri agrees with the equivalent pattern on generated templates and URIs" do
+      # The pattern is what `match_uri` was implemented with; the generated inputs cover literals with and without `/`,
+      # adjacent variables, repeated names and text that only looks like a variable.
+      random = Random.new(20261111)
+      alphabet = ["a", "b", ".", "-", "/", "x", "{", "}"]
+      literals = ["", "a", ".", "-", "/", "a/", "/a", ".a", "//", "/x/", "{a", "{?q}", "a/b/a"]
+
+      2000.times do
+        template = +literals.sample(random: random)
+        random.rand(0..4).times { template << "{#{["a", "b", "c"].sample(random: random)}}" << literals.sample(random: random) }
+        template_class = Class.new(ResourceTemplate) { uri_template template }
+        groups = Regexp.escape(template).gsub(/\\\{([A-Za-z_]\w*)\\\}/) { "(?<#{Regexp.last_match(1)}>[^/]+)" }
+        pattern = /\A#{groups}\z/
+        filled = template.gsub(/\{([A-Za-z_]\w*)\}/) { Array.new(random.rand(1..4)) { alphabet.sample(random: random) }.join }
+        scrambled = Array.new(random.rand(0..12)) { alphabet.sample(random: random) }.join
+
+        [filled, scrambled].each do |uri|
+          expected = pattern.match(uri)&.named_captures&.transform_keys(&:to_sym)
+
+          if expected.nil?
+            assert_nil(template_class.match_uri(uri), "#{template.inspect} on #{uri.inspect}")
+          else
+            assert_equal(expected, template_class.match_uri(uri), "#{template.inspect} on #{uri.inspect}")
+          end
+        end
+      end
+    end
+
+    test ".match_uri answers a long run of separators without a backtracking search" do
+      # With the pattern, Ruby before 3.2 takes time cubic in the length of this URI: minutes at this size.
+      template_class = Class.new(ResourceTemplate) do
+        uri_template "x://{a}-{b}-{c}/end"
+      end
+
+      assert_nil template_class.match_uri("x://#{"-" * 20_000}/")
+      assert_equal(
+        { a: "-" * 19_996, b: "-", c: "-" },
+        template_class.match_uri("x://#{"-" * 20_000}/end"),
+      )
+    end
+
+    test ".match_uri returns nil for a URI that is not a String or not valid in its encoding" do
+      assert_nil UserProfileTemplate.match_uri(42)
+      assert_nil UserProfileTemplate.match_uri(nil)
+      assert_nil UserProfileTemplate.match_uri("users://4\xFF/profile".dup.force_encoding(Encoding::UTF_8))
+    end
+
     test ".match_uri returns nil when uri_template is not set" do
       template_class = Class.new(ResourceTemplate)
 
