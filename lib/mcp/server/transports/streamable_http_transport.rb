@@ -2130,6 +2130,8 @@ module MCP
             notification = { jsonrpc: "2.0", method: method, params: notification_params }
 
             begin
+              expired = false
+
               # The per-stream write mutex orders this write against a concurrent graceful teardown:
               # once teardown has marked the entry closed and written its `SubscriptionsListenResult`,
               # a delivery that snapshotted the entry before the registry was cleared skips it instead
@@ -2137,8 +2139,15 @@ module MCP
               subscription[:write_mutex].synchronize do
                 next if subscription[:closed]
 
+                if token_expiry_passed?(subscription[:expires_at])
+                  expired = true
+                  next
+                end
+
                 push_to_stream(subscription[:stream], notification, subscription: subscription)
               end
+
+              close_removed_listen_stream(subscription) if expired && remove_listen_subscription(subscription_key)
             rescue *STREAM_WRITE_ERRORS => e
               report_stream_write_failure(e, { subscription_id: subscription[:request_id], error: "Failed to send notification" })
 
