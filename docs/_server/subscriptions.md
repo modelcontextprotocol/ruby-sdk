@@ -128,4 +128,102 @@ each open stream receives its `subscriptions/listen` response before closing.
 `close` waits at most 5 seconds in all for those responses to be written: a stream whose client stopped reading
 is closed without one when that time is up, and the client re-sends its `subscriptions/listen` request.
 
+## Scaling Past One Process
+
+Changes travel from the notifying code to the open streams over a subscription bus.
+The default bus is in-process and belongs to one transport: it delivers to the streams that transport holds, which is the right answer for
+a single-process server (two transports in one process share a bus only when handed the same instance).
+In a multi-process deployment (Puma clustered mode, or several instances behind a load balancer), each worker holds only
+the streams it accepted, so a change published in one worker reaches the others only through an external pub/sub system.
+
+Pass a custom bus via `subscription_bus:`. A bus implements two methods: `publish(event)` delivers the event to the listeners registered in every process,
+including the publishing one, and `subscribe { |event| ... }` registers a listener and returns a callable that unregisters it.
+The bus carries typed events (`MCP::Subscriptions::ToolsListChanged`, `PromptsListChanged`, `ResourcesListChanged`, and `ResourceUpdated` with its `uri`),
+never JSON-RPC: acknowledgements, per-stream filtering, and `subscriptionId` stamping stay in the transport, so a bus implementation
+can only move events between processes.
+
+The contract a custom bus honors is small. The unregistering callable is idempotent, since the transport calls it on `close`
+and a second call must be harmless. Listeners run outside the bus's own locks, on whichever thread receives the event
+(the broker reader's, typically), and a listener already selected for delivery may still run after the callable returns;
+the transport tolerates that, because every stream write checks the stream's closed flag under the stream's own mutex.
+The callable has to remove the listener as well: a closed transport ignores the events a listener left on the bus still receives,
+but the bus keeps that transport in memory for as long as it keeps the listener.
+
+The transport writes to every matching stream before its listener returns, so a stalled stream delays the listeners after it.
+With the default bus that happens on the thread that emitted the change, which waits for it as well.
+With an external bus the streams are typically written on the thread that receives the event, within `stream_write_timeout:` per write,
+and `publish` still runs on the thread that emitted the change, so a broker round trip belongs behind a timeout rather than an unbounded wait.
+A `publish` that raises is reported through the exception reporter without failing the code that emitted the change.
+Nothing then delivers the change to the `subscriptions/listen` streams in place of the bus, those of the publishing worker included,
+while that worker's other deliveries of the notification still run.
+Whatever can publish to the broker can put change events in front of every matching stream in every worker,
+so the broker needs the same trust as the server processes themselves.
+
+A Redis-backed sketch (the SDK bundles no broker adapter; `encode` and `decode` are the implementation's own,
+for example JSON with an event-kind field mapped back to the typed classes):
+
+```ruby
+class RedisSubscriptionBus
+  def initialize(redis_config)
+    @mutex = Mutex.new
+    @listeners = {}
+    @redis = Redis.new(redis_config)
+
+    # Each worker runs one reader: decode arriving messages and hand them to every listener.
+    Thread.new do
+      Redis.new(redis_config).subscribe("mcp-events") do |on|
+        on.message do |_channel, message|
+          event = decode(message)
+
+          # Snapshot under the lock, deliver outside it: a listener may subscribe or
+          # unsubscribe without deadlocking, and a slow listener does not hold the lock.
+          listeners = @mutex.synchronize { @listeners.values }
+
+          listeners.each do |listener|
+            listener.call(event)
+          rescue => e
+            # A raising listener must not kill the reader thread, which would silently stop cross-worker
+            # delivery for this worker, nor cost the remaining listeners their delivery, as in the default bus.
+            MCP.configuration.exception_reporter.call(e, { error: "subscription bus listener failed" })
+          end
+        rescue => e
+          # A message this worker cannot decode is reported and skipped; the reader keeps running.
+          MCP.configuration.exception_reporter.call(e, { error: "subscription bus message rejected" })
+        end
+      end
+    end
+  end
+
+  def publish(event)
+    @redis.publish("mcp-events", encode(event))
+  end
+
+  def subscribe(&listener)
+    token = Object.new
+
+    @mutex.synchronize do
+      @listeners[token] = listener
+    end
+
+    proc do
+      @mutex.synchronize { @listeners.delete(token) }
+    end
+  end
+end
+
+transport = MCP::Server::Transports::StreamableHTTPTransport.new(
+  server, subscription_bus: RedisSubscriptionBus.new(url: ENV["REDIS_URL"])
+)
+```
+
+Note that `publish` does not call the local listeners itself: the publishing worker receives its own message back through Redis,
+so every worker delivers a message it receives through the same arrival path, once. Nothing is queued for a worker
+whose reader is not subscribed at that moment; the changes published meanwhile never reach its streams.
+
+The sketch leaves out what a production adapter needs beyond it: wait for the subscription to be established
+(`on.subscribe` in redis-rb) before the worker serves traffic, or the changes published in the meantime miss its streams;
+supervise the reader, since a lost connection ends the `subscribe` call and the rescue in the sketch covers one message only;
+stop the reader when the transport closes; and build the bus after the process forks,
+so each Puma worker opens its own connection and reader instead of sharing one across the fork.
+
 See [Notifications](/server/notifications/) for the notification types themselves and their session scoping.

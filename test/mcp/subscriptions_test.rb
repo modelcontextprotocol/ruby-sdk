@@ -1,0 +1,59 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "open3"
+require "rbconfig"
+
+module MCP
+  class SubscriptionsTest < ActiveSupport::TestCase
+    test "the module resolves right after require mcp, before any server file is loaded" do
+      # A custom bus restores events from its broker, typically at boot before the transport exists,
+      # so the constant must autoload on its own rather than as a side effect of loading the bus.
+      lib = File.expand_path("../../lib", __dir__)
+      script = 'require "mcp"; MCP::Subscriptions::ResourceUpdated.new(uri: "file:///a.txt"); puts "resolved"'
+
+      output, status = Open3.capture2e(RbConfig.ruby, "-I", lib, "-e", script)
+
+      assert_predicate status, :success?, output
+      assert_includes output, "resolved"
+    end
+
+    test "list-changed events compare by class" do
+      assert_equal Subscriptions::ToolsListChanged.new, Subscriptions::ToolsListChanged.new
+      refute_equal Subscriptions::ToolsListChanged.new, Subscriptions::PromptsListChanged.new
+      assert_equal Subscriptions::ToolsListChanged.new.hash, Subscriptions::ToolsListChanged.new.hash
+      assert_predicate Subscriptions::ToolsListChanged.new, :frozen?
+    end
+
+    test "resource-updated events compare by URI and validate it" do
+      updated = Subscriptions::ResourceUpdated.new(uri: "file:///a.txt")
+
+      assert_equal "file:///a.txt", updated.uri
+      assert_predicate updated, :frozen?
+      assert_equal Subscriptions::ResourceUpdated.new(uri: "file:///a.txt"), updated
+      refute_equal Subscriptions::ResourceUpdated.new(uri: "file:///b.txt"), updated
+      assert_raises(ArgumentError) { Subscriptions::ResourceUpdated.new(uri: nil) }
+    end
+
+    test "event_from_wire decodes the four change notifications" do
+      assert_equal Subscriptions::ToolsListChanged.new, Subscriptions.event_from_wire("notifications/tools/list_changed", nil)
+      assert_equal Subscriptions::PromptsListChanged.new, Subscriptions.event_from_wire("notifications/prompts/list_changed", nil)
+      assert_equal Subscriptions::ResourcesListChanged.new, Subscriptions.event_from_wire("notifications/resources/list_changed", nil)
+      assert_equal(
+        Subscriptions::ResourceUpdated.new(uri: "file:///a.txt"), Subscriptions.event_from_wire("notifications/resources/updated", { uri: "file:///a.txt" })
+      )
+    end
+
+    test "event_from_wire accepts string params keys" do
+      assert_equal(
+        Subscriptions::ResourceUpdated.new(uri: "file:///a.txt"), Subscriptions.event_from_wire("notifications/resources/updated", { "uri" => "file:///a.txt" })
+      )
+    end
+
+    test "event_from_wire returns nil for other methods and malformed params" do
+      assert_nil Subscriptions.event_from_wire("notifications/progress", { progress: 1 })
+      assert_nil Subscriptions.event_from_wire("notifications/resources/updated", nil)
+      assert_nil Subscriptions.event_from_wire("notifications/resources/updated", { uri: 42 })
+    end
+  end
+end
