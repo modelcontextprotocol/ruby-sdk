@@ -166,6 +166,26 @@ module MCP
       assert_empty(@mock_transport.requests)
     end
 
+    test "#create_form_elicitation tells a client that declared elicitation without form mode which mode is missing" do
+      [{ url: {} }, { "form" => false }, { url: false }].each do |elicitation|
+        @session.store_client_info(client: {}, capabilities: { elicitation: elicitation })
+
+        error = assert_raises(RuntimeError) do
+          @session.create_form_elicitation(
+            related_request_id: "req-1",
+            message: "Please provide your name",
+            requested_schema: { type: "object", properties: { name: { type: "string" } } },
+          )
+        end
+
+        assert_equal(
+          "Client does not support form mode elicitation. " \
+            "The client must declare the `elicitation.form` capability, or `elicitation` without a mode, during initialization.",
+          error.message,
+        )
+      end
+    end
+
     test "#create_form_elicitation accepts clients that declare neither mode" do
       declarations = [{}, { applyDefaults: true }, { form: nil }, { "url" => nil }]
       declarations.each do |elicitation|
