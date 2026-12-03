@@ -16,7 +16,7 @@ and an opaque `requestState`; the client fulfills the requests and re-issues the
 
 The Ruby client drives such results automatically: once a handler is registered through `on_elicitation`, `on_sampling`, or `on_roots`, the `call_tool`, `get_prompt`,
 and `read_resource` methods fulfill the embedded requests and re-issue the original request with `inputResponses` plus the echoed `requestState`, capped at `input_required_max_rounds`
-(10 by default, matching the TypeScript and Python SDKs).
+(a non-negative integer, 10 by default, matching the TypeScript and Python SDKs).
 
 ```ruby
 client = MCP::Client.new(transport: transport)

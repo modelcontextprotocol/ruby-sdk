@@ -78,7 +78,8 @@ The following examples show two common integration styles in Rails.
 > Stateless mode (`stateless: true`) does not use sessions and works with any server configuration.
 > Requests of the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) (MCP 2026-07-28) are likewise sessionless single exchanges and work
 > with any configuration, with two caveats: a [`subscriptions/listen`](/server/subscriptions/) stream
-> is held in memory by the process that accepted it, so only notifications emitted in that process reach it,
+> is held in memory by the process that accepted it, so notifications emitted in other workers reach it
+> only through a shared [subscription bus](/server/subscriptions/#scaling-past-one-process),
 > and the [multi round-trip](/server/mrtr/) `requestState` crosses workers only when they
 > share a `RequestStateSecurity` key.
 
