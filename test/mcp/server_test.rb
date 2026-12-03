@@ -2938,10 +2938,14 @@ module MCP
 
       exception = assert_raises(ArgumentError) do
         server.define_tool(
+          name: "example",
           title: "Test tool",
         )
       end
       assert_equal("Error occurred in Test tool. `title` is not supported in protocol version 2025-03-26 or earlier", exception.message)
+      assert_empty(server.tools)
+      server.define_tool(name: "example") {}
+      assert_equal(["example"], server.tools.keys)
     end
 
     test "raises error if `title` of prompt is used with protocol version 2025-03-26" do
@@ -3059,6 +3063,26 @@ module MCP
       })
 
       assert_equal({ content: { "response" => "success" }, isError: false }, response[:result])
+    end
+
+    test "#define_tool preserves the registered tool after a duplicate definition" do
+      server = Server.new(name: "test")
+      server.define_tool(name: "example", description: "original") { Tool::Response.new("original") }
+      tools = server.tools
+      original = tools.fetch("example")
+
+      assert_raises(ToolNotUnique) do
+        server.define_tool(name: "example", description: "replacement") { Tool::Response.new("replacement") }
+      end
+
+      assert_same(tools, server.tools)
+      assert_same(original, tools.fetch("example"))
+      list = server.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+      assert_equal("original", list.fetch(:result).fetch(:tools).first.fetch(:description))
+      call = server.handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "example" } })
+      assert_equal("original", call.dig(:result, :content))
+      server.define_tool(name: "another") {}
+      assert_equal(["example", "another"], tools.keys)
     end
 
     test "#define_tool adds a tool with duplicated tool name to the server" do
