@@ -26,6 +26,12 @@ module MCP
     ensure_capability_does_not_raise_for Methods::INITIALIZE
     # `server/discover` (SEP-2575) must respond regardless of declared capabilities.
     ensure_capability_does_not_raise_for Methods::SERVER_DISCOVER
+    # The tasks methods (SEP-2663) are gated by handler registration, not by
+    # `ensure_capability!`: a server without the extension never registers them,
+    # so they answer -32601 like any unknown method.
+    ensure_capability_does_not_raise_for Methods::TASKS_GET
+    ensure_capability_does_not_raise_for Methods::TASKS_UPDATE
+    ensure_capability_does_not_raise_for Methods::TASKS_CANCEL
 
     ensure_capability_raises_error_for Methods::PROMPTS_LIST, required_capability_name: "prompts"
     ensure_capability_raises_error_for Methods::PROMPTS_GET, required_capability_name: "prompts"

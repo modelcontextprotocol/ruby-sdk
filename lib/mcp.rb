@@ -27,6 +27,7 @@ module MCP
   autoload :ServerContext, "mcp/server_context"
   autoload :ServerSession, "mcp/server_session"
   autoload :Skill, "mcp/skill"
+  autoload :Tasks, "mcp/tasks"
   autoload :Tool, "mcp/tool"
   autoload :TraceContext, "mcp/trace_context"
 
