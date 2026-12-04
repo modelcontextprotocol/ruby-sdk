@@ -353,8 +353,8 @@ module MCP
       nil
     end
 
-    def define_prompt(name: nil, title: nil, description: nil, arguments: [], &block)
-      prompt = Prompt.define(name: name, title: title, description: description, arguments: arguments, &block)
+    def define_prompt(name: nil, title: nil, description: nil, arguments: [], meta: nil, &block)
+      prompt = Prompt.define(name: name, title: title, description: description, arguments: arguments, meta: meta, &block)
       @prompts[prompt.name_value] = prompt
 
       validate!

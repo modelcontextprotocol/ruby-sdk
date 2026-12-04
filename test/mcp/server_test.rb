@@ -3120,6 +3120,15 @@ module MCP
       assert_equal({ content: "success hello 123", isError: false }, response[:result])
     end
 
+    test "#define_prompt includes metadata in the listed prompt" do
+      @server.define_prompt(name: "annotated", meta: { category: "example" }) {}
+      response = @server.handle({ jsonrpc: "2.0", method: "prompts/list", id: 1 })
+      prompts = response.fetch(:result).fetch(:prompts).to_h { |prompt| [prompt[:name], prompt] }
+
+      assert_equal({ category: "example" }, prompts.fetch("annotated").fetch(:_meta))
+      refute(prompts.fetch("test_prompt").key?(:_meta))
+    end
+
     test "#define_prompt adds a tool to the server" do
       @server.define_prompt(name: "defined_prompt", description: "Defined prompt", arguments: []) do
         Prompt::Result.new(
