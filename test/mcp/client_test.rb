@@ -961,9 +961,12 @@ module MCP
       client = Client.new(transport: transport)
       client.on_elicitation { |_params| { action: "accept", content: {} } }
 
-      result = client.get_prompt(name: "my_prompt")
+      arguments = { "name" => "Ari" }
+      result = client.get_prompt(name: "my_prompt", arguments: arguments)
 
       assert_equal({ "messages" => [] }, result)
+      assert_equal([arguments, arguments], sent_requests.map { |request| request.dig(:params, :arguments) })
+      assert_equal("accept", sent_requests[1].dig(:params, :inputResponses, "q", :action))
       assert_equal("prompt-state", sent_requests[1].dig(:params, :requestState))
     end
 
@@ -1176,7 +1179,7 @@ module MCP
       transport.expects(:send_request).with do |args|
         args.dig(:request, :method) == "prompts/get" &&
           args.dig(:request, :jsonrpc) == "2.0" &&
-          args.dig(:request, :params, :name) == name
+          args.dig(:request, :params) == { name: name }
       end.returns(mock_response).once
 
       client = Client.new(transport: transport)
