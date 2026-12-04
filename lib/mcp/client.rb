@@ -478,7 +478,7 @@ module MCP
     #
     # @param name [String] The name of the tool to call.
     # @param tool [MCP::Client::Tool] The tool to be called.
-    # @param arguments [Object, nil] The arguments to pass to the tool.
+    # @param arguments [Object, nil] The arguments to pass to the tool. Omitted from the request when nil.
     # @param progress_token [String, Integer, nil] A token to request progress notifications from the server during tool execution.
     # @param meta [Hash, nil] Additional `_meta` entries to send with the request,
     #   e.g. the W3C Trace Context keys reserved by SEP-414
@@ -516,7 +516,8 @@ module MCP
       tool_name = name || tool&.name
       raise ArgumentError, "Either `name:` or `tool:` must be provided." unless tool_name
 
-      params = { name: tool_name, arguments: arguments }
+      params = { name: tool_name }
+      params[:arguments] = arguments unless arguments.nil?
       meta_entries = meta ? meta.dup : {}
       if progress_token
         meta_entries.delete("progressToken")
