@@ -18,7 +18,7 @@ module MCP
       def paginate(items, cursor:, page_size:, request:, &block)
         start_index = 0
 
-        if cursor
+        unless cursor.nil?
           unless cursor.is_a?(String)
             raise RequestHandlerError.new("Invalid cursor", request, error_type: :invalid_params)
           end
