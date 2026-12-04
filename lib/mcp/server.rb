@@ -236,7 +236,6 @@ module MCP
       @version = version
       @website_url = website_url
       @instructions = instructions
-      @tool_names = tools.map(&:name_value)
       @tools = tools.to_h { |t| [t.name_value, t] }
       @prompts = prompts.to_h { |p| [p.name_value, p] }
       @resources = resources
@@ -275,6 +274,7 @@ module MCP
       # so the Skills extension rules see the final Hash.
       @capabilities = normalize_capabilities(capabilities)
 
+      validate_tool_names!(tools.map(&:name_value))
       validate!
 
       @client_capabilities = nil
@@ -346,10 +346,11 @@ module MCP
       tool = Tool.define(name: name, title: title, description: description, input_schema: input_schema, output_schema: output_schema, annotations: annotations, meta: meta, &block)
       tool_name = tool.name_value
 
-      @tool_names << tool_name
-      @tools[tool_name] = tool
+      raise ToolNotUnique, [tool_name] if @tools.key?(tool_name)
 
-      validate!
+      validate!(tools: @tools.merge(tool_name => tool))
+      @tools[tool_name] = tool
+      nil
     end
 
     def define_prompt(name: nil, title: nil, description: nil, arguments: [], &block)
@@ -708,8 +709,7 @@ module MCP
 
     private
 
-    def validate!
-      validate_tool_name!
+    def validate!(tools: @tools)
       validate_skills_capabilities!(@capabilities)
 
       # NOTE: The draft protocol version is the next version after 2025-11-25.
@@ -719,7 +719,7 @@ module MCP
           raise ArgumentError, message
         end
 
-        tools_with_ref = @tools.each_with_object([]) do |(tool_name, tool), names|
+        tools_with_ref = tools.each_with_object([]) do |(tool_name, tool), names|
           names << tool_name if schema_contains_ref?(tool.input_schema_value.to_h)
         end
         unless tools_with_ref.empty?
@@ -734,7 +734,7 @@ module MCP
           raise ArgumentError, message
         end
 
-        primitive_titles = [@tools.values, @prompts.values, @resources, @resource_templates].flatten.map(&:title)
+        primitive_titles = [tools.values, @prompts.values, @resources, @resource_templates].flatten.map(&:title)
 
         if primitive_titles.any?
           message = "Error occurred in #{primitive_titles.join(", ")}. `title` is not supported in protocol version 2025-03-26 or earlier"
@@ -748,7 +748,7 @@ module MCP
           raise ArgumentError, message
         end
 
-        error_tool_names = @tools.each_with_object([]) do |(tool_name, tool), error_tool_names|
+        error_tool_names = tools.each_with_object([]) do |(tool_name, tool), error_tool_names|
           if tool.annotations
             error_tool_names << tool_name
           end
@@ -760,8 +760,8 @@ module MCP
       end
     end
 
-    def validate_tool_name!
-      duplicated_tool_names = @tool_names.tally.filter_map { |name, count| name if count >= 2 }
+    def validate_tool_names!(tool_names)
+      duplicated_tool_names = tool_names.tally.filter_map { |name, count| name if count >= 2 }
 
       raise ToolNotUnique, duplicated_tool_names unless duplicated_tool_names.empty?
     end
