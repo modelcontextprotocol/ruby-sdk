@@ -1451,6 +1451,31 @@ module MCP
         assert_includes(error.message, "cannot be negotiated through the legacy `initialize` handshake")
       end
 
+      def test_connect_rejects_a_legacy_pin_in_modern_mode_before_spawning
+        Open3.expects(:popen3).never
+        client = MCP::Client.new(transport: Stdio.new(command: "ruby"))
+
+        error = assert_raises(ArgumentError) do
+          client.connect(protocol_version: "2025-11-25", mode: :modern)
+        end
+
+        assert_includes(error.message, "not a supported modern protocol version")
+      end
+
+      def test_connect_auto_propagates_a_startup_error_without_retrying
+        Open3.expects(:popen3).once.raises(Errno::ENOENT)
+        transport = Stdio.new(command: "missing-command")
+
+        assert_raises(RequestHandlerError) { transport.connect(mode: :auto) }
+      end
+
+      def test_connect_rejects_an_unknown_mode_before_spawning
+        Open3.expects(:popen3).never
+        transport = Stdio.new(command: "ruby")
+
+        assert_raises(ArgumentError) { transport.connect(mode: :unknown) }
+      end
+
       def test_connect_raises_on_jsonrpc_error_response
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe

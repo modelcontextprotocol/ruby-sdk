@@ -117,23 +117,11 @@ module MCP
       def connect(client_info: nil, protocol_version: nil, capabilities: {}, mode: :legacy)
         return @server_info if connected?
 
-        # Validated before `start` so a pure argument error never spawns the server process.
-        MCP::Configuration.reject_modern_handshake_version!(protocol_version) if mode == :legacy
-
+        handshake = handshake_for(mode, protocol_version)
         start unless @started
-
         client_info ||= { name: "mcp-ruby-client", version: MCP::VERSION }
 
-        case mode
-        when :legacy
-          connect_legacy(client_info: client_info, protocol_version: protocol_version, capabilities: capabilities)
-        when :modern
-          connect_modern(client_info: client_info, protocol_version: protocol_version, capabilities: capabilities)
-        when :auto
-          connect_auto(client_info: client_info, protocol_version: protocol_version, capabilities: capabilities)
-        else
-          raise ArgumentError, "mode must be :legacy, :modern, or :auto"
-        end
+        handshake.call(client_info: client_info, protocol_version: protocol_version, capabilities: capabilities)
       end
 
       # Whether the transport operates in the stateless modern lifecycle (SEP-2575):
@@ -249,6 +237,23 @@ module MCP
 
       private
 
+      def handshake_for(mode, protocol_version)
+        case mode
+        when :legacy
+          MCP::Configuration.reject_modern_handshake_version!(protocol_version)
+          method(:connect_legacy)
+        when :modern
+          if protocol_version && !MCP::Configuration.modern_protocol_version?(protocol_version)
+            raise ArgumentError, "protocol_version #{protocol_version.inspect} is not a supported modern protocol version"
+          end
+          method(:connect_modern)
+        when :auto
+          method(:connect_auto)
+        else
+          raise ArgumentError, "mode must be :legacy, :modern, or :auto"
+        end
+      end
+
       def connect_legacy(client_info:, protocol_version:, capabilities:)
         protocol_version ||= MCP::Configuration::LATEST_HANDSHAKE_PROTOCOL_VERSION
 
@@ -321,9 +326,6 @@ module MCP
       # No `initialize` or `notifications/initialized` is sent; the probe response becomes `server_info`.
       def connect_modern(client_info:, protocol_version:, capabilities:)
         version = protocol_version || MCP::Configuration::LATEST_MODERN_PROTOCOL_VERSION
-        unless MCP::Configuration.modern_protocol_version?(version)
-          raise ArgumentError, "protocol_version #{version.inspect} is not a supported modern protocol version"
-        end
 
         @modern_protocol_version = version
         @modern_client_info = client_info
