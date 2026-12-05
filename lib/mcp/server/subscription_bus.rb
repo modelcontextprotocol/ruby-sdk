@@ -41,7 +41,7 @@ module MCP
         listeners.each do |listener|
           listener.call(event)
         rescue => e
-          MCP.configuration.exception_reporter.call(e, { error: "SubscriptionBus listener failed" })
+          report_listener_error(e)
         end
         nil
       end
@@ -57,6 +57,14 @@ module MCP
           @mutex.synchronize { @listeners.delete(token) }
           nil
         end
+      end
+
+      private
+
+      def report_listener_error(error)
+        MCP.configuration.exception_reporter.call(error, { error: "SubscriptionBus listener failed" })
+      rescue StandardError
+        nil
       end
     end
   end
