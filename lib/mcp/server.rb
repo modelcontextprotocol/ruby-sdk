@@ -36,8 +36,6 @@ module MCP
     UNSUPPORTED_PROPERTIES_UNTIL_2025_06_18 = [:description, :icons].freeze
     UNSUPPORTED_PROPERTIES_UNTIL_2025_03_26 = [:title, :websiteUrl].freeze
 
-    DEFAULT_COMPLETION_RESULT = { completion: { values: [], hasMore: false } }.freeze
-
     # Servers return an array of completion values ranked by relevance, with maximum 100 items per response.
     # https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion#completion-results
     MAX_COMPLETION_VALUES = 100
@@ -296,7 +294,7 @@ module MCP
         Methods::NOTIFICATIONS_INITIALIZED => ->(_) {},
         Methods::NOTIFICATIONS_PROGRESS => ->(_) {},
         Methods::NOTIFICATIONS_ROOTS_LIST_CHANGED => ->(_) {},
-        Methods::COMPLETION_COMPLETE => ->(_) { DEFAULT_COMPLETION_RESULT },
+        Methods::COMPLETION_COMPLETE => ->(_) {},
         Methods::LOGGING_SET_LEVEL => method(:configure_logging_level),
       }
       # The protocol's own request methods, as opposed to the notifications above and to custom methods
@@ -2309,10 +2307,8 @@ module MCP
     end
 
     def normalize_completion_result(result)
-      return DEFAULT_COMPLETION_RESULT unless result.is_a?(Hash)
-
-      completion = result[:completion] || result["completion"]
-      return DEFAULT_COMPLETION_RESULT unless completion.is_a?(Hash)
+      completion = result[:completion] || result["completion"] if result.is_a?(Hash)
+      completion = {} unless completion.is_a?(Hash)
 
       values = completion[:values] || completion["values"] || []
       total = completion[:total] || completion["total"]
