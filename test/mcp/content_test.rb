@@ -22,6 +22,16 @@ module MCP
         assert_equal({ role: "thumbnail" }, result[:annotations])
       end
 
+      test "#to_h serializes annotations given as MCP::Annotations" do
+        annotations = Annotations.new(audience: ["user"], priority: 0.5, last_modified: "2025-01-12T15:00:58Z")
+        image = Image.new("base64data", "image/png", annotations: annotations)
+
+        assert_equal(
+          { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
+          image.to_h[:annotations],
+        )
+      end
+
       test "#to_h without annotations omits the key" do
         image = Image.new("base64data", "image/png")
         result = image.to_h
@@ -58,6 +68,16 @@ module MCP
         result = audio.to_h
 
         assert_equal({ role: "recording" }, result[:annotations])
+      end
+
+      test "#to_h serializes annotations given as MCP::Annotations" do
+        annotations = Annotations.new(audience: ["user"], priority: 0.5, last_modified: "2025-01-12T15:00:58Z")
+        audio = Audio.new("base64data", "audio/wav", annotations: annotations)
+
+        assert_equal(
+          { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
+          audio.to_h[:annotations],
+        )
       end
 
       test "#to_h without annotations omits the key" do
@@ -105,6 +125,21 @@ module MCP
         result = embedded.to_h
 
         assert_equal({ role: "data" }, result[:annotations])
+      end
+
+      test "#to_h serializes annotations given as MCP::Annotations" do
+        resource = Object.new
+        def resource.to_h
+          { uri: "test://x" }
+        end
+
+        annotations = Annotations.new(audience: ["user"], priority: 0.5, last_modified: "2025-01-12T15:00:58Z")
+        embedded = EmbeddedResource.new(resource, annotations: annotations)
+
+        assert_equal(
+          { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
+          embedded.to_h[:annotations],
+        )
       end
 
       test "#to_h without annotations omits the key" do
@@ -217,6 +252,28 @@ module MCP
 
         assert_equal "text", result[:type]
         assert_equal "hello", result[:text]
+      end
+
+      test "#to_h with annotations" do
+        text = Text.new("hello", annotations: { audience: ["user"] })
+
+        assert_equal({ audience: ["user"] }, text.to_h[:annotations])
+      end
+
+      test "#to_h serializes annotations given as MCP::Annotations" do
+        annotations = Annotations.new(audience: ["user"], priority: 0.5, last_modified: "2025-01-12T15:00:58Z")
+        text = Text.new("hello", annotations: annotations)
+
+        assert_equal(
+          { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
+          text.to_h[:annotations],
+        )
+      end
+
+      test "#to_h without annotations omits the key" do
+        text = Text.new("hello")
+
+        refute text.to_h.key?(:annotations)
       end
 
       test "#to_h with meta" do

@@ -12,7 +12,7 @@ module MCP
       end
 
       def to_h
-        { text: text, annotations: annotations, _meta: meta, type: "text" }.compact
+        { text: text, annotations: annotations&.to_h, _meta: meta, type: "text" }.compact
       end
     end
 
@@ -27,7 +27,7 @@ module MCP
       end
 
       def to_h
-        { data: data, mimeType: mime_type, annotations: annotations, _meta: meta, type: "image" }.compact
+        { data: data, mimeType: mime_type, annotations: annotations&.to_h, _meta: meta, type: "image" }.compact
       end
     end
 
@@ -42,7 +42,7 @@ module MCP
       end
 
       def to_h
-        { data: data, mimeType: mime_type, annotations: annotations, _meta: meta, type: "audio" }.compact
+        { data: data, mimeType: mime_type, annotations: annotations&.to_h, _meta: meta, type: "audio" }.compact
       end
     end
 
@@ -68,7 +68,7 @@ module MCP
       end
 
       def to_h
-        { resource: resource.to_h, annotations: annotations, _meta: meta, type: "resource" }.compact
+        { resource: resource.to_h, annotations: annotations&.to_h, _meta: meta, type: "resource" }.compact
       end
     end
   end
