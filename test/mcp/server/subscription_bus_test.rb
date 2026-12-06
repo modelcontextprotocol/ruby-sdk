@@ -33,6 +33,22 @@ module MCP
         assert_raises(ArgumentError) { SubscriptionBus.new.subscribe }
       end
 
+      test "a raising exception reporter does not interrupt the remaining listeners" do
+        bus = SubscriptionBus.new
+        received = []
+        bus.subscribe { raise "listener failed" }
+        bus.subscribe { |event| received << event }
+        event = Subscriptions::ToolsListChanged.new
+
+        reporter = mock
+        reporter.expects(:call).with(is_a(RuntimeError), { error: "SubscriptionBus listener failed" })
+          .raises("reporter failed")
+        MCP.configuration.stubs(:exception_reporter).returns(reporter)
+
+        assert_nil bus.publish(event)
+        assert_equal [event], received
+      end
+
       test "a raising listener is reported and does not stop delivery to the remaining listeners" do
         bus = SubscriptionBus.new
         received = []
