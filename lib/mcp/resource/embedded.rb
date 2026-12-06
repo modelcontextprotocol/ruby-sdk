@@ -11,7 +11,7 @@ module MCP
       end
 
       def to_h
-        { resource: resource.to_h, annotations: annotations }.compact
+        { resource: resource.to_h, annotations: annotations&.to_h }.compact
       end
     end
   end

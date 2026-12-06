@@ -80,6 +80,21 @@ module MCP
         assert_equal expected, embedded.to_h
       end
 
+      test "#to_h serializes annotations given as MCP::Annotations" do
+        resource = Resource.new(
+          uri: "file:///test.txt",
+          name: "test_resource",
+          description: "a test resource",
+        )
+        annotations = Annotations.new(audience: ["user"], priority: 0.5, last_modified: "2025-01-12T15:00:58Z")
+        embedded = Resource::Embedded.new(resource: resource, annotations: annotations)
+
+        assert_equal(
+          { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
+          embedded.to_h[:annotations],
+        )
+      end
+
       test "#to_h handles resource with all optional fields" do
         resource = Resource.new(
           uri: "file:///test.txt",
