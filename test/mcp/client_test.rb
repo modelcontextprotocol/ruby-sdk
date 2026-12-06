@@ -598,6 +598,15 @@ module MCP
       assert_equal([{ type: "text", text: "Hello, world!" }], content)
     end
 
+    def test_call_tool_omits_arguments_when_none_are_given
+      transport = mock
+      transport.expects(:send_request).with do |args|
+        args.dig(:request, :params) == { name: "ping" }
+      end.returns({ "result" => { "content" => [] } })
+
+      Client.new(transport: transport).call_tool(name: "ping")
+    end
+
     def test_call_tool_by_name
       transport = mock
       arguments = { foo: "bar" }
