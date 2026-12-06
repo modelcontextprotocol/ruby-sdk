@@ -137,6 +137,17 @@ module MCP
         assert_equal meta, actual[:_meta]
       end
 
+      test "#to_h distinguishes explicit null structured content from an omitted keyword" do
+        omitted = Response.new
+        explicit = Response.new(structured_content: nil)
+
+        assert_nil omitted.structured_content
+        assert_nil explicit.structured_content
+        refute omitted.to_h.key?(:structuredContent)
+        assert explicit.to_h.key?(:structuredContent)
+        assert_nil explicit.to_h.fetch(:structuredContent)
+      end
+
       test "#to_h omits _meta when nil" do
         response = Response.new([{ type: "text", text: "ok" }])
 

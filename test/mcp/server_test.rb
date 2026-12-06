@@ -4730,6 +4730,45 @@ module MCP
       end
     end
 
+    test "#handle_json tools/call returns explicit null and mirrors it only when content was not supplied" do
+      server = Server.new(configuration: Configuration.new(validate_tool_call_results: true))
+      text = [{ type: "text", text: "custom" }]
+      cases = {
+        "omitted" => [Tool::Response.new(structured_content: nil), [{ type: "text", text: "null" }]],
+        "nil_content" => [Tool::Response.new(nil, structured_content: nil), [{ type: "text", text: "null" }]],
+        "empty" => [Tool::Response.new([], structured_content: nil), []],
+        "text" => [Tool::Response.new(text, structured_content: nil), text],
+      }
+      cases.each do |name, (response, expected_content)|
+        server.define_tool(name: name, output_schema: { type: "null" }) { response }
+        request = modern_request("tools/call", { name: name })
+        result = JSON.parse(server.handle_json(request.to_json), symbolize_names: true).fetch(:result)
+
+        assert_nil result.fetch(:structuredContent), name
+        assert_equal expected_content, result.fetch(:content), name
+      end
+    end
+
+    test "#handle tools/call requires a structured result even when the output schema accepts null" do
+      server = Server.new(configuration: Configuration.new(validate_tool_call_results: true))
+      server.define_tool(name: "missing", output_schema: { type: "null" }) { Tool::Response.new }
+
+      response = server.handle(modern_request("tools/call", { name: "missing" }))
+
+      assert_equal(-32603, response.dig(:error, :code))
+    end
+
+    test "#handle tools/call keeps null structured content off the legacy wire" do
+      server = Server.new
+      server.define_tool(name: "legacy") { Tool::Response.new(structured_content: nil) }
+      request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "legacy" } }
+
+      result = JSON.parse(server.handle_json(request.to_json), symbolize_names: true).fetch(:result)
+
+      refute result.key?(:structuredContent)
+      assert_empty result.fetch(:content)
+    end
+
     test "#handle tools/call does not overwrite explicit content when structuredContent is non-object" do
       server = Server.new(name: "structured_test", tools: [])
       server.define_tool(name: "array_tool") do

@@ -1619,6 +1619,10 @@ module MCP
       return response if response.is_a?(InputRequiredResult)
 
       result = response.to_h
+      # Before SEP-2106, the structuredContent field could only contain an object.
+      if envelope.nil? && result.key?(:structuredContent) && result[:structuredContent].nil?
+        result = result.reject { |key, _| key == :structuredContent }
+      end
       validate_tool_call_result!(tool, result)
       serialize_structured_content_fallback(
         result,
@@ -2192,7 +2196,10 @@ module MCP
       return unless tool.output_schema
       return if result[:isError]
 
-      tool.output_schema.validate_result(result[:structuredContent])
+      structured_content = result.fetch(:structuredContent) do
+        raise Tool::OutputSchema::ValidationError, "Invalid result: structuredContent is missing"
+      end
+      tool.output_schema.validate_result(structured_content)
     end
 
     # Per SEP-2106, `structuredContent` may be any JSON value, not only an object.
@@ -2200,8 +2207,8 @@ module MCP
     # so when a tool returns non-object structured content without explicitly
     # providing `content`, mirror the value into serialized JSON text.
     def serialize_structured_content_fallback(result, content_provided: false)
-      structured = result[:structuredContent]
-      return result if structured.nil? || structured.is_a?(Hash)
+      structured = result.fetch(:structuredContent) { return result }
+      return result if structured.is_a?(Hash)
       return result if content_provided
       return result unless result[:content].nil? || result[:content].empty?
 
