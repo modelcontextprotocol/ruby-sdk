@@ -7,7 +7,7 @@ module MCP
 
       attr_reader :content, :structured_content, :meta
 
-      def initialize(content = NOT_GIVEN, deprecated_error = NOT_GIVEN, error: false, structured_content: nil, meta: nil)
+      def initialize(content = NOT_GIVEN, deprecated_error = NOT_GIVEN, error: false, structured_content: NOT_GIVEN, meta: nil)
         if deprecated_error != NOT_GIVEN
           warn("Passing `error` with the 2nd argument of `Response.new` is deprecated. Use keyword argument like `Response.new(content, error: error)` instead.", uplevel: 1)
           error = deprecated_error
@@ -17,7 +17,8 @@ module MCP
         @content_provided = content_given && !content.nil?
         @content = content_given ? (content || []) : []
         @error = error
-        @structured_content = structured_content
+        @structured_content_provided = !structured_content.equal?(NOT_GIVEN)
+        @structured_content = @structured_content_provided ? structured_content : nil
         @meta = meta
       end
 
@@ -30,7 +31,10 @@ module MCP
       end
 
       def to_h
-        { content: content, isError: error?, structuredContent: @structured_content, _meta: meta }.compact
+        result = { content: content, isError: error? }
+        result[:structuredContent] = @structured_content if @structured_content_provided
+        result[:_meta] = meta unless meta.nil?
+        result
       end
     end
   end
