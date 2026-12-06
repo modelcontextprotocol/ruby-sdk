@@ -49,6 +49,15 @@ module MCP
       })
     end
 
+    test "list_roots recognizes a string-keyed declaration" do
+      session = ServerSession.new(server: @server, transport: @mock_transport)
+      session.store_client_info(client: {}, capabilities: { "roots" => {} })
+
+      session.list_roots(related_request_id: 1)
+
+      assert_equal Methods::ROOTS_LIST, @mock_transport.requests.last[:method]
+    end
+
     test "roots_list_changed_handler registers callback invoked when notification received" do
       callback_called = false
 

@@ -5,6 +5,7 @@ require "securerandom"
 require_relative "../json_rpc_handler"
 require_relative "cancellation"
 require_relative "cancelled_error"
+require_relative "client_capabilities"
 require_relative "instrumentation"
 require_relative "methods"
 require_relative "logging_message_notification"
@@ -679,15 +680,17 @@ module MCP
       tools: nil,
       tool_choice: nil
     )
-      unless capabilities&.dig(:sampling)
+      sampling = ClientCapabilities.value(capabilities, :sampling)
+      unless sampling
         raise "Client does not support sampling."
       end
 
-      if tools && !capabilities.dig(:sampling, :tools)
+      sampling_tools = ClientCapabilities.value(sampling, :tools)
+      if tools && !sampling_tools
         raise "Client does not support sampling with tools."
       end
 
-      if tool_choice && !capabilities.dig(:sampling, :tools)
+      if tool_choice && !sampling_tools
         raise "Client does not support sampling with tool_choice."
       end
 
