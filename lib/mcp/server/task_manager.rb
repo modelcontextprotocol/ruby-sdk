@@ -3,6 +3,7 @@
 require "securerandom"
 require_relative "../../json_rpc_handler"
 require_relative "../methods"
+require_relative "../subscriptions"
 require_relative "task"
 require_relative "task_record"
 require_relative "task_registry"
@@ -65,7 +66,9 @@ module MCP
       #   that serve the same clients: `write(task_id, record, expires_in:)` keeps the String `record` for `expires_in` seconds,
       #   `read(task_id)` returns it or `nil`, and `delete(task_id)` forgets it. The store decides nothing: who may read a task
       #   and whether it has expired are checked here, on what `read` returns.
-      def initialize(store: nil, shared_store: nil, executor: nil, exception_reporter: nil, ttl_ms: DEFAULT_TTL_MS,
+      # @param forward [#call, nil] hands a `MCP::Subscriptions::TaskRequest`, a request for a task that another process runs,
+      #   to that process, and says whether it could. Without one such a request stays where it arrived.
+      def initialize(store: nil, shared_store: nil, forward: nil, executor: nil, exception_reporter: nil, ttl_ms: DEFAULT_TTL_MS,
         poll_interval_ms: DEFAULT_POLL_INTERVAL_MS, max_tasks: DEFAULT_MAX_TASKS)
         if shared_store
           unless [:write, :read, :delete].all? { |name| shared_store.respond_to?(name) }
@@ -76,6 +79,7 @@ module MCP
         end
 
         @shared_store = shared_store
+        @forward = forward || ->(_event) { false }
         # What writes the record of each task this process shares, by task id, until the task is discarded.
         @record_writers = {}
         @record_writers_mutex = Mutex.new
@@ -159,17 +163,15 @@ module MCP
           # Answers for a task that has ended are ignored, like any answer nothing waits for.
           return task if task.terminal?
 
+          # Handed to the process that runs the task when a bus reaches it. The acknowledgement then says that
+          # the answers are on their way, which is all SEP-2663 asks of it.
+          request = Subscriptions::TaskInputSupplied.new(task_id: task_id, owner: owner, input_responses: input_responses)
+          return task if forward(request)
+
           raise RunsElsewhere, "The task runs in another process of the server, which has to receive its input"
         end
-        return task unless task.supply_input!(input_responses)
 
-        # Not announced when a cancellation got in between: that one announces the task's last status itself.
-        emit_status_change(task) unless task.terminal?
-        work = @works_mutex.synchronize { @works[task.task_id] }
-
-        # No block is left when a cancellation or the expiry got in between.
-        schedule(task, &work) if work
-
+        supply_input(task, input_responses)
         task
       end
 
@@ -178,26 +180,93 @@ module MCP
       # it reads the request through `Task#cancelled?` and its outcome is discarded.
       def cancel_task(task_id:, owner: nil)
         task = fetch_task!(task_id, owner)
-        # Only the process that runs a task can stop it. The request is acknowledged all the same:
-        # SEP-2663 leaves it to the server whether a cancellation takes effect.
-        return task if task.is_a?(RemoteTask)
+        # Only the process that runs a task can stop it, so the request is handed to it when a bus reaches it.
+        # It is acknowledged either way: SEP-2663 leaves it to the server whether a cancellation takes effect.
+        if task.is_a?(RemoteTask)
+          forward(Subscriptions::TaskCancelRequested.new(task_id: task_id, owner: owner)) unless task.terminal?
+          return task
+        end
 
-        emit_status_change(task) if task.cancel!("The task was cancelled by request.")
-        forget_work(task)
+        cancel(task)
         task
       end
 
+      # Carries out a request that another process received for a task and handed over. Every process is handed
+      # the request, so a task this process does not run is none of its business, and neither is one it runs
+      # for another owner than the request names: the owner was checked where the request arrived, against the record
+      # of the task, and is checked here against the task itself.
+      def apply(request)
+        task = @store.find(request.task_id)
+        return unless task && task.owner == request.owner
+
+        case request
+        when Subscriptions::TaskCancelRequested
+          cancel(task)
+        when Subscriptions::TaskInputSupplied
+          # A bus carries the answers as JSON, so they are read back the way a request delivers them.
+          supply_input(task, JSON.parse(JSON.generate(request.input_responses), symbolize_names: true))
+        end
+      rescue *WORK_ERRORS => e
+        report(e, task) if task
+      end
+
       # The ids among `task_ids` of tasks that exist and belong to `owner`, which is what a principal may
-      # subscribe to status notifications for. Only the tasks of this process count: the changes of a task
-      # that another process runs are announced there, so a stream here would stay silent.
-      def owned_task_ids(task_ids, owner: nil)
+      # subscribe to status notifications for. A task that another process runs counts only with `remote`,
+      # that is when its changes reach this process: otherwise a stream here would stay silent.
+      def owned_task_ids(task_ids, owner: nil, remote: false)
+        store_failed = false
         task_ids.select do |task_id|
-          task = task_id.is_a?(String) && @store.find(task_id)
-          task && task.owner == owner
+          next false unless task_id.is_a?(String)
+
+          task = @store.find(task_id)
+          next task.owner == owner if task
+          next false if !remote || store_failed
+
+          begin
+            !remote_task(task_id, owner).nil?
+          rescue *WORK_ERRORS => e
+            # A store that is down fails every read alike, so the request asks it no more and reports it once.
+            # The listen request is still answered, without the tasks of other processes.
+            store_failed = true
+            report_for(task_id, e)
+            false
+          end
         end
       end
 
       private
+
+      def cancel(task)
+        emit_status_change(task) if task.cancel!("The task was cancelled by request.")
+        forget_work(task)
+      end
+
+      def supply_input(task, input_responses)
+        return unless task.supply_input!(input_responses)
+
+        # Not announced when a cancellation got in between: that one announces the task's last status itself.
+        emit_status_change(task) unless task.terminal?
+        work = @works_mutex.synchronize { @works[task.task_id] }
+
+        # No block is left when a cancellation or the expiry got in between.
+        schedule(task, &work) if work
+      end
+
+      # Whether the request reached the process that may run the task. A bus that fails is reported,
+      # and the request is then treated as one that could not be handed over.
+      def forward(request)
+        @forward.call(request)
+      rescue *WORK_ERRORS => e
+        report_for(request.task_id, e)
+        false
+      end
+
+      # For a task this process does not run, which it knows by its id and its record only.
+      def report_for(task_id, exception)
+        @exception_reporter.call(exception, { task_id: task_id })
+      rescue *WORK_ERRORS
+        nil
+      end
 
       # A task of another owner is reported exactly like an unknown one, so the answer does not tell a caller
       #  whether an id it does not own exists.

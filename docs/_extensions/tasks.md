@@ -108,16 +108,26 @@ A record is a String whose format belongs to the SDK, and `expires_in` is the nu
 The store decides nothing: the server checks the owner and the retention of a task on the record it reads.
 No store is bundled.
 
-With a task store, any process answers `tasks/get`. The work itself does not move:
+With a task store, any process answers `tasks/get`. The work itself does not move, so what a client sends for a task has to reach the process that runs it.
+A transport that was given a [subscription bus](/server/subscriptions/#scaling-past-one-process) that reaches the other processes carries it there:
+
+- `tasks/cancel` and `tasks/update` that reach another process are handed to the process that runs the task, which checks the owner again before it acts. For a task that has not ended, a `tasks/update` is acknowledged once the bus has taken its answers and refused with an error otherwise, and a `tasks/cancel` is acknowledged whether or not the bus took it. Both are lost when no process runs the task any more.
+- `notifications/tasks` reach the `subscriptions/listen` streams of every process, for the tasks each stream may follow.
+
+Passing a bus says that the other processes are behind it: with one that stays in its process, a `tasks/update` for a task of another process is acknowledged and goes nowhere.
+
+Without a bus:
 
 - `tasks/cancel` stops a task only in the process that runs it. Any other process acknowledges the request and changes nothing, which the specification allows: a cancellation is a request.
 - `tasks/update` has to reach the process that runs the task. Any other process refuses it with an error while the task has not ended, so a tool that asks for input should not become a task on such a server.
 - `notifications/tasks` are sent by the process that runs the task, to the streams that process holds.
-- The record of a task whose process has stopped keeps its last status until the retention of the task ends, so a task store needs a `task_ttl_ms:`.
+
+Either way, the record of a task whose process has stopped keeps its last status until the retention of the task ends, so a task store needs a `task_ttl_ms:`.
 
 {: .important }
 > A task store holds the results of the tools and the input requests of every client, and needs the same protection as the server itself:
 > whoever can write to it can change what any client reads.
+> The same goes for a subscription bus that carries task events, which also sees the answers of clients and can cancel or answer any task.
 
 ## Who may access a task
 

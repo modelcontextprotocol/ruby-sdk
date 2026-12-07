@@ -3,10 +3,10 @@
 require_relative "methods"
 
 module MCP
-  # The typed change-event vocabulary of `subscriptions/listen` (SEP-2575):
-  # `MCP::Server::SubscriptionBus` carries these events between processes. Each event maps onto exactly one
-  # change notification method; the wire shape itself never travels through these classes.
-  # `TaskStatusChanged` (SEP-2663) announces `notifications/tasks` the same way, with the task as its payload.
+  # The typed events `MCP::Server::SubscriptionBus` carries between processes. The change events of
+  # `subscriptions/listen` (SEP-2575) each map onto exactly one change notification method, and the wire shape itself
+  # never travels through them. The task events (SEP-2663) carry what the process that runs a task and the processes
+  # that answer for it have to tell each other.
   module Subscriptions
     # Base for the payload-free list-changed events; equality is class identity.
     class ListChangedEvent
@@ -78,6 +78,61 @@ module MCP
 
       def hash
         [self.class, task].hash
+      end
+    end
+
+    # A request that reached one process for a task that another process runs. `owner` is the principal the request
+    # was checked against where it arrived, `nil` or the issuer, subject and client of a token;
+    # the process that runs the task checks it again before it acts.
+    class TaskRequest
+      attr_reader :task_id, :owner
+
+      def initialize(task_id:, owner:)
+        raise ArgumentError, "task_id must be a String" unless task_id.is_a?(String)
+        unless owner.nil? || (owner.is_a?(Array) && owner.all? { |part| part.nil? || part.is_a?(String) })
+          raise ArgumentError, "owner must be nil or an Array of Strings and nils"
+        end
+
+        @task_id = -task_id
+        @owner = owner && owner.dup.freeze
+        freeze
+      end
+
+      def ==(other)
+        other.instance_of?(self.class) && other.state == state
+      end
+      alias_method :eql?, :==
+
+      def hash
+        [self.class, state].hash
+      end
+
+      protected
+
+      def state
+        [task_id, owner]
+      end
+    end
+
+    # Asks the process that runs a task to cancel it: a `tasks/cancel` that another process received.
+    class TaskCancelRequested < TaskRequest; end
+
+    # Hands the process that runs a task the answers of a `tasks/update` that another process received.
+    # `input_responses` is the `inputResponses` of that request, a Hash a bus carries as JSON.
+    class TaskInputSupplied < TaskRequest
+      attr_reader :input_responses
+
+      def initialize(task_id:, owner:, input_responses:)
+        raise ArgumentError, "input_responses must be a Hash" unless input_responses.is_a?(Hash)
+
+        @input_responses = input_responses
+        super(task_id: task_id, owner: owner)
+      end
+
+      protected
+
+      def state
+        super + [input_responses]
       end
     end
 

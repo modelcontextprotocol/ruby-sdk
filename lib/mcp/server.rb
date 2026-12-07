@@ -294,6 +294,7 @@ module MCP
       @task_manager = if task_augmentation
         TaskManager.new(
           shared_store: task_store,
+          forward: ->(event) { forward_task_request(event) },
           executor: task_executor,
           exception_reporter: ->(exception, context) { report_exception(exception, context) },
           ttl_ms: task_ttl_ms,
@@ -521,7 +522,17 @@ module MCP
     def owned_task_ids(task_ids, auth_info: nil)
       return [] unless @task_manager
 
-      @task_manager.owned_task_ids(task_ids.uniq, owner: task_owner(auth_info))
+      # The changes of a task that another process runs reach the streams of this one only over a bus.
+      remote = @transport.respond_to?(:forwards_task_requests?) && @transport.forwards_task_requests?
+      @task_manager.owned_task_ids(task_ids.uniq, owner: task_owner(auth_info), remote: remote)
+    end
+
+    # Carries out a `tasks/cancel` or `tasks/update` that another process received for a task and handed over
+    # the subscription bus (`MCP::Subscriptions::TaskRequest`). Public only so that `StreamableHTTPTransport` can call it.
+    #
+    # @api private
+    def handle_task_request(event)
+      @task_manager&.apply(event)
     end
 
     def notify_tools_list_changed
@@ -1802,6 +1813,10 @@ module MCP
 
       instrumentation_data.merge!(task_id: task.task_id)
       task.to_create_result_hash
+    end
+
+    def forward_task_request(event)
+      @transport.respond_to?(:forward_task_request) && @transport.forward_task_request(event)
     end
 
     # The principal a task belongs to: the issuer, subject and client of the token that authenticated the request,
