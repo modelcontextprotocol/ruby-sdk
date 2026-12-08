@@ -385,6 +385,8 @@ Per SEP-2106, `structured_content` may be any JSON value, not only an object. Wh
 without providing any content blocks, the server automatically mirrors it into `content` as serialized JSON text so older clients
 that only read `content` still receive the data.
 
+With protocol version 2026-07-28, pass `structured_content: nil` to return an explicit JSON `null`. Omit the keyword to leave the field out. On earlier protocol versions, the server omits a `nil` structured result.
+
 ```ruby
 class WeatherTool < MCP::Tool
   description "Get current weather and return structured data"

@@ -39,6 +39,15 @@ This class supports:
 Clients are initialized with a [transport layer](/client/transports/) instance that handles the low-level communication mechanics.
 Authorization is handled by the transport layer; see [Authorization](/client/authorization/).
 
+## Prompt Arguments
+
+Pass template arguments by name when retrieving a prompt. This call supplies the `name` required by the `greeting` prompt.
+
+```ruby
+prompt = client.get_prompt(name: "greeting", arguments: { "name" => "Ari" })
+prompt["messages"]
+```
+
 ## Tool Objects
 
 The client provides a wrapper class for tools returned by the server:
