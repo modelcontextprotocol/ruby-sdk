@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-08
+
+This release fixes how the client and the server interoperate with other SDKs: tool calls without arguments, prompt arguments,
+and annotations on content. The Changed entry alters what a tool returns under the exceptions described in [VERSIONING.md](VERSIONING.md).
+
+### Changed
+
+- Preserve explicit null structured tool results (#764)
+
+### Fixed
+
+- Forward template arguments in `get_prompt` (#753)
+- Validate tool definitions before registration (#754)
+- Forward metadata when defining a server prompt (#755)
+- Guard optional discovery identity metadata (#756)
+- Read sampling and roots capabilities through the shared lookup (#757)
+- Reject false pagination cursors (#758)
+- Isolate default completion results (#759)
+- Omit absent arguments from client tool calls (#762)
+- Validate stdio arguments before starting the process (#766)
+- Isolate subscription listener reporting failures (#768)
+- Serialize `MCP::Annotations` given to content classes (#769)
+
 ## [1.13.0] - 2026-12-04
 
 This release adds a pluggable subscription bus: given a `subscription_bus:` backed by a pub/sub system, the Streamable HTTP transport delivers
