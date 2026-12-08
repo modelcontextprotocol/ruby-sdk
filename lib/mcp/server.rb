@@ -185,6 +185,10 @@ module MCP
       Methods::SKILLS_GET,
     ].freeze
 
+    # Top-level `resources/read` result keys a handler may return with string keys, such as a decoded JSON result.
+    READ_RESULT_KEYS = { "contents" => :contents, "ttlMs" => :ttlMs, "cacheScope" => :cacheScope }.freeze
+    private_constant :READ_RESULT_KEYS
+
     attr_accessor :description, :name, :title, :version, :website_url, :instructions, :tools, :prompts, :server_context, :configuration, :transport, :logging_message_notification
     attr_reader :icons, :resources, :resource_templates, :page_size, :client_capabilities, :ttl_ms, :cache_scope, :request_state_security, :capabilities
     # The skills registered with `skills:` as a frozen Array (an empty one when only `skills_handlers` configured
@@ -2026,11 +2030,11 @@ module MCP
     end
 
     # Builds the `resources/read` result. The documented handler contract is "return value becomes `contents`";
-    # a Hash with a `:contents` key is also accepted as a full result so a handler can override the server-level
+    # a Hash with a `contents` key is also accepted as a full result so a handler can override the server-level
     # `ttlMs`/`cacheScope` cache hints per result (SEP-2549).
     def build_read_resource_result(handler_result)
-      result = if handler_result.is_a?(Hash) && handler_result.key?(:contents)
-        handler_result
+      result = if handler_result.is_a?(Hash) && (handler_result.key?(:contents) || handler_result.key?("contents"))
+        handler_result.transform_keys { |key| READ_RESULT_KEYS.fetch(key, key) }
       else
         { contents: handler_result }
       end
