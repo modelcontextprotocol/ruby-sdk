@@ -1586,6 +1586,50 @@ module MCP
         end
       end
 
+      def test_mixed_case_json_response
+        stub_request(:post, url).to_return(
+          headers: { "Content-Type" => "Application/JSON; charset=utf-8" },
+          body: { jsonrpc: "2.0", id: "1", result: { tools: [] } }.to_json,
+        )
+
+        response = client.send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+
+        assert_equal([], response.dig("result", "tools"))
+      end
+
+      def test_mixed_case_event_stream_response
+        stub_request(:post, url).to_return(
+          headers: { "Content-Type" => "Text/Event-Stream; charset=utf-8" },
+          body: "data: #{{ jsonrpc: "2.0", id: "1", result: { tools: [] } }.to_json}\n\n",
+        )
+
+        response = client.send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+
+        assert_equal([], response.dig("result", "tools"))
+      end
+
+      def test_media_type_names_in_parameters_or_subtypes_do_not_select_a_parser
+        ["text/plain; note=application/json", "text/event-stream-extra"].each do |content_type|
+          stub_request(:post, url).to_return(headers: { "Content-Type" => content_type }, body: "{}")
+
+          error = assert_raises(RequestHandlerError) do
+            client.send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+          end
+
+          assert_equal(:unsupported_media_type, error.error_type)
+        end
+      end
+
+      def test_mixed_case_event_stream_is_parsed_as_chunks_arrive
+        stream = HTTP.const_get(:SSEStream).new(abortable: false, request_id: "1")
+        env = stub(response_headers: { "content-type" => "Text/Event-Stream; charset=utf-8" })
+        chunk = "data: #{{ jsonrpc: "2.0", id: "1", result: {} }.to_json}\n\n"
+
+        stream.on_data.call(chunk, chunk.bytesize, env)
+
+        assert_equal({}, stream.response.fetch("result"))
+      end
+
       def test_sse_stream_rejects_unterminated_event_exceeding_max_message_bytes
         stream = HTTP.const_get(:SSEStream).new(abortable: false, max_message_bytes: 64)
         env = stub(response_headers: { "content-type" => "text/event-stream" })

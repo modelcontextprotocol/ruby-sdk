@@ -15,6 +15,10 @@ module MCP
     class HTTP
       ACCEPT_HEADER = "application/json, text/event-stream"
       SSE_ACCEPT_HEADER = "text/event-stream"
+      EVENT_STREAM_TYPE = %r{\A[ \t]*text/event-stream[ \t]*(?:;|\z)}i.freeze
+      JSON_TYPE = %r{\A[ \t]*application/json[ \t]*(?:;|\z)}i.freeze
+      private_constant :EVENT_STREAM_TYPE, :JSON_TYPE
+
       SESSION_ID_HEADER = "Mcp-Session-Id"
       PROTOCOL_VERSION_HEADER = "MCP-Protocol-Version"
       METHOD_HEADER = "Mcp-Method"
@@ -197,7 +201,7 @@ module MCP
         def event_stream?(env)
           headers = env&.response_headers
           content_type = headers && (headers["content-type"] || headers["Content-Type"])
-          !!content_type&.include?("text/event-stream")
+          EVENT_STREAM_TYPE.match?(content_type)
         end
 
         def feed(chunk)
@@ -1178,7 +1182,8 @@ module MCP
 
         content_type = response.headers["Content-Type"]
 
-        if content_type&.include?("text/event-stream")
+        case content_type
+        when EVENT_STREAM_TYPE
           # Nothing was parsed during streaming: either the adapter does not support `on_data`
           # (the whole body sits in `response.body`) or Faraday did not pass `env` to `on_data`
           # (Faraday < 2.1; the SSE chunks sit in `buffer`). Parse whichever holds the body.
@@ -1199,7 +1204,7 @@ module MCP
             { method: method, params: params },
             error_type: :parse_error,
           )
-        elsif content_type&.include?("application/json")
+        when JSON_TYPE
           return parse_json_buffer(stream.buffer, method, params) unless stream.buffer.empty?
 
           # Adapters without `on_data` support deliver the body via `response.body`; a JSON middleware
