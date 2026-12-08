@@ -222,6 +222,22 @@ transport = MCP::Server::Transports::StreamableHTTPTransport.new(server, event_s
 
 It suits a single process and is bounded by events per stream, by streams, and by bytes. A deployment whose reconnects may reach another process needs a store on a shared backend instead.
 
+### 11. Floo Client (`floo_client.rb`)
+
+A client that connects to [Floo](https://getfloo.com/docs/guides/mcp), a production remote MCP server, over Streamable HTTP. Floo lets agents build and run production web apps: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP.
+
+**Features:**
+
+- Remote Streamable HTTP connection to `https://api.getfloo.com/mcp` (no local server to start)
+- Bearer authentication with a Floo API key from the `FLOO_KEY` environment variable, sent via the transport's `headers:`
+- Lists Floo's tools (such as `list_orgs`, `list_apps`, `create_app`, `plan_deploy`, `list_deploys`, `get_logs`, and `set_env_var`) and calls `list_orgs`
+
+**Usage:**
+
+```console
+$ FLOO_KEY=your-floo-api-key ruby examples/floo_client.rb
+```
+
 ### Testing with MCP Inspector
 
 [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector) is a browser-based tool for testing and debugging MCP servers.
