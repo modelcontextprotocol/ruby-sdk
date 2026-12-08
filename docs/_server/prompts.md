@@ -10,7 +10,7 @@ MCP spec includes [Prompts](https://modelcontextprotocol.io/specification/latest
 
 ## Defining Prompts
 
-The `MCP::Prompt` class provides three ways to create prompts.
+The `MCP::Prompt` class provides three ways to create prompts. When the server handles a `prompts/get` JSON request, the template receives the arguments as a Ruby hash with symbol keys.
 
 ### 1. As a class definition with metadata
 
@@ -42,7 +42,7 @@ class MyPrompt < MCP::Prompt
           ),
           MCP::Prompt::Message.new(
             role: "assistant",
-            content: MCP::Content::Text.new(args["message"])
+            content: MCP::Content::Text.new(args[:message])
           )
         ]
       )
@@ -81,7 +81,7 @@ prompt = MCP::Prompt.define(
       ),
       MCP::Prompt::Message.new(
         role: "assistant",
-        content: MCP::Content::Text.new(args["message"])
+        content: MCP::Content::Text.new(args[:message])
       )
     ]
   )
@@ -98,7 +98,7 @@ server.define_prompt(
   name: "my_prompt",
   description: "This prompt performs specific functionality...",
   arguments: [
-    Prompt::Argument.new(
+    MCP::Prompt::Argument.new(
       name: "message",
       title: "Message Title",
       description: "Input message",
@@ -107,16 +107,16 @@ server.define_prompt(
   ],
   meta: { version: "1.0", category: "example" }
 ) do |args, server_context:|
-  Prompt::Result.new(
+  MCP::Prompt::Result.new(
     description: "Response description",
     messages: [
-      Prompt::Message.new(
+      MCP::Prompt::Message.new(
         role: "user",
-        content: Content::Text.new("User message")
+        content: MCP::Content::Text.new("User message")
       ),
-      Prompt::Message.new(
+      MCP::Prompt::Message.new(
         role: "assistant",
-        content: Content::Text.new(args["message"])
+        content: MCP::Content::Text.new(args[:message])
       )
     ]
   )
@@ -174,9 +174,9 @@ class CodeReviewPrompt < MCP::Prompt
             role: "user",
             content: MCP::Content::EmbeddedResource.new(
               MCP::Resource::TextContents.new(
-                uri: args["file_uri"],
+                uri: args[:file_uri],
                 mime_type: "text/x-ruby",
-                text: read_source(args["file_uri"]),
+                text: read_source(args[:file_uri]),
               ),
             ),
           ),
