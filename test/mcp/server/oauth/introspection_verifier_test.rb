@@ -39,6 +39,18 @@ module MCP
           assert_equal(["mcp:tools", "mcp:resources"], verifier.verify("opaque-token").scopes)
         end
 
+        def test_maps_an_array_valued_scp_claim
+          stub_introspection("active" => true, "aud" => AUDIENCE, "scp" => ["mcp:tools", "mcp:resources"])
+
+          assert_equal(["mcp:tools", "mcp:resources"], verifier.verify("opaque-token").scopes)
+        end
+
+        def test_maps_a_space_delimited_scp_claim
+          stub_introspection("active" => true, "aud" => AUDIENCE, "scp" => "mcp:tools mcp:resources")
+
+          assert_equal(["mcp:tools", "mcp:resources"], verifier.verify("opaque-token").scopes)
+        end
+
         def test_sends_token_with_basic_client_authentication
           stub_introspection("active" => true, "aud" => AUDIENCE)
 
