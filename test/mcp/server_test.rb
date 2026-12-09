@@ -4943,6 +4943,26 @@ module MCP
       assert_equal [{ uri: "file:///x", mimeType: "text/plain", text: "hi" }], result[:contents]
     end
 
+    test "string-keyed resource read results retain their contents and cache overrides" do
+      server = Server.new(name: "ttl_test", ttl_ms: 5000)
+      contents = [{ "uri" => "file:///x", "text" => "hi" }]
+      result = { "contents" => contents, "ttlMs" => 60_000, "cacheScope" => "public", "_meta" => { "example/tag" => "v1" } }
+      server.resources_read_handler { |_params| result }
+      params = { uri: "file:///x" }
+      requests = [
+        { jsonrpc: "2.0", id: 1, method: Methods::RESOURCES_READ, params: params },
+        modern_request(Methods::RESOURCES_READ, params),
+      ]
+
+      requests.each do |request|
+        response = JSON.parse(server.handle_json(request.to_json)).fetch("result")
+        assert_equal(contents, response.fetch("contents"))
+        assert_equal(60_000, response.fetch("ttlMs"))
+        assert_equal("public", response.fetch("cacheScope"))
+        assert_equal(result["_meta"], response.fetch("_meta"))
+      end
+    end
+
     test "ttl_ms and cache_scope writers reject invalid values" do
       assert_raises(ArgumentError) { Server.new(name: "ttl_test", ttl_ms: -1) }
       assert_raises(ArgumentError) { Server.new(name: "ttl_test", ttl_ms: 1.5) }
