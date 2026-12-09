@@ -37,6 +37,20 @@ module MCP
           assert_equal("user-1", access_token.claims["sub"])
         end
 
+        def test_maps_an_array_valued_scp_claim
+          stub_jwks
+          token = encode(claims.tap { |c| c.delete("scope") }.merge("scp" => ["mcp:tools", "mcp:resources"]))
+
+          assert_equal(["mcp:tools", "mcp:resources"], jwks_verifier.verify(token).scopes)
+        end
+
+        def test_maps_a_space_delimited_scp_claim
+          stub_jwks
+          token = encode(claims.tap { |c| c.delete("scope") }.merge("scp" => "mcp:tools mcp:resources"))
+
+          assert_equal(["mcp:tools", "mcp:resources"], jwks_verifier.verify(token).scopes)
+        end
+
         def test_falls_back_to_azp_for_client_id
           stub_jwks
           token = encode(claims.tap { |c| c.delete("client_id") }.merge("azp" => "azp-client"))

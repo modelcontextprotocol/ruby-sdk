@@ -90,9 +90,10 @@ module MCP
           )
         end
 
-        # RFC 8693 style `scope` is a space-delimited string, but some authorization servers emit an array of scope strings instead.
+        # RFC 8693 style `scope` is a space-delimited string, but some authorization servers emit an array of scope strings instead,
+        # and some, like Okta, use the `scp` claim name.
         def scopes_from_claims(claims)
-          scope = claims["scope"]
+          scope = claims["scope"] || claims["scp"]
 
           scope.is_a?(Array) ? scope.map(&:to_s) : scope.to_s.split
         end
