@@ -1683,6 +1683,8 @@ module MCP
         raise RequestHandlerError.new("Invalid arguments: expected an object", request, error_type: :invalid_params)
       end
 
+      prompt_args ||= {}
+
       prompt.validate_arguments!(prompt_args)
 
       server_context = build_server_context(

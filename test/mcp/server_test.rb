@@ -1542,12 +1542,12 @@ module MCP
 
     test "#handle tools/call and prompts/get still take absent and null arguments as none" do
       tool = Tool.define(name: "no_arguments") { |**| Tool::Response.new([{ type: "text", text: "ran" }]) }
-      prompt = Prompt.define(name: "no_arguments") { |_args, **| Prompt::Result.new(messages: []) }
+      prompt = Prompt.define(name: "no_arguments") { |args, **| Prompt::Result.new(description: args.inspect, messages: []) }
       server = Server.new(name: "test_server", tools: [tool], prompts: [prompt])
 
       [{ name: "no_arguments" }, { name: "no_arguments", arguments: nil }].each do |params|
         assert_equal "ran", server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: params }).dig(:result, :content, 0, :text)
-        assert_equal [], server.handle({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: params }).dig(:result, :messages)
+        assert_equal({ description: "{}", messages: [] }, server.handle({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: params })[:result])
       end
     end
 
