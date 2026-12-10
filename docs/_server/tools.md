@@ -89,6 +89,9 @@ end
 The [`server_context`](/server/server-context/) parameter is the `server_context` passed into the server and can be used to pass per request information,
 e.g. around authentication state.
 
+To replace the tools after the server is built, assign an Array to `MCP::Server#tools=`. It indexes them by name and runs the same
+checks as the constructor, duplicate names included, leaving the previous tools in place when one fails.
+
 To make the visible *tools* depend on the request, register a `tools_list_handler`. The block returns the tool collection for the request,
 so the visible tools can vary by the authenticated principal or the granted scope. The framework paginates the returned array
 and stamps the same cache hints it applies to the registered tools, so the block returns only the array.

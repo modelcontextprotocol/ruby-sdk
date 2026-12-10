@@ -1993,6 +1993,54 @@ module MCP
       assert_equal(-32602, stale_response[:error][:code])
     end
 
+    test "#tools= replaces the tools that tools/call dispatches to" do
+      server = Server.new(name: "test_server", tools: [@tool])
+      replacement = Tool.define(name: "replacement") { Tool::Response.new([{ type: "text", text: "replaced" }]) }
+
+      server.tools = [replacement]
+
+      response = server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "replacement" } })
+      assert_equal "replaced", response.dig(:result, :content, 0, :text)
+      assert_equal ["replacement"], server.tools.keys
+    end
+
+    test "#tools= accepts the Hash #tools returns" do
+      server = Server.new(name: "test_server", tools: [@tool])
+
+      server.tools = server.tools.merge("ignored_key" => @tool_with_no_args)
+
+      assert_equal({ "test_tool" => @tool, "tool_with_no_args" => @tool_with_no_args }, server.tools)
+    end
+
+    test "#tools= refuses duplicate names and keeps the previous tools" do
+      server = Server.new(name: "test_server", tools: [@tool])
+
+      assert_raises(ToolNotUnique) { server.tools = [@tool_with_no_args, @tool_with_no_args] }
+      assert_equal ["test_tool"], server.tools.keys
+    end
+
+    test "#prompts= replaces the prompts that prompts/get serves" do
+      server = Server.new(name: "test_server")
+
+      server.prompts = [@prompt]
+
+      response = server.handle({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "prompts/get",
+        params: { name: "test_prompt", arguments: { test_argument: "x" } },
+      })
+      assert_equal "Hello, world!", response.dig(:result, :description)
+    end
+
+    test "#prompts= refuses a prompt the protocol version does not support and keeps the previous prompts" do
+      configuration = Configuration.new(protocol_version: "2025-03-26")
+      server = Server.new(name: "test_server", configuration: configuration)
+
+      assert_raises(ArgumentError) { server.prompts = [@prompt] }
+      assert_empty server.prompts
+    end
+
     test "#define_resource registers a resource served by auto-routing" do
       server = Server.new(name: "test_server")
       server.define_resource(uri: "defined://res", name: "defined", mime_type: "text/plain") do
