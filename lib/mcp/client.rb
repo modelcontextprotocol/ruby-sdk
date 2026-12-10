@@ -10,6 +10,7 @@ require_relative "client/skill_errors"
 require_relative "client/skills"
 require_relative "client/tool"
 require_relative "result_type"
+require_relative "tasks"
 
 module MCP
   class Client
@@ -99,6 +100,42 @@ module MCP
       end
     end
 
+    # Base class for task lifecycle errors of the SEP-2663 tasks extension.
+    # `task` is the last `GetTaskResult` observed (string keys).
+    class TaskError < StandardError
+      attr_reader :task
+
+      def initialize(message, task:)
+        super(message)
+        @task = task
+      end
+    end
+
+    # The task reached `failed`: the underlying request raised a JSON-RPC error,
+    # available as `error` (`{ "code" => ..., "message" => ... }`). A tool result
+    # with `isError: true` is NOT a failure - it surfaces as a `completed` task.
+    class TaskFailedError < TaskError
+      def error
+        task["error"] if task.is_a?(Hash)
+      end
+    end
+
+    # The task reached `cancelled` (its own `tasks/cancel` or a server decision).
+    class TaskCancelledError < TaskError; end
+
+    # `wait_task` gave up after its `timeout:` with the task still not in a terminal status.
+    # The task itself is untouched; `task` is the last state polled.
+    class TaskTimeoutError < TaskError; end
+
+    # The task reached `input_required`: the server needs `inputResponses` via
+    # `tasks/update` before the task can proceed. `input_requests` carries
+    # the outstanding server-to-client requests keyed by request id.
+    class TaskInputRequiredError < TaskError
+      def input_requests
+        (task.is_a?(Hash) && task["inputRequests"]) || {}
+      end
+    end
+
     # The server's `DiscoverResult` (MCP 2026-07-28, SEP-2575): the modern protocol versions it serves,
     # its capabilities and identity, optional instructions, and the REQUIRED `ttlMs`/`cacheScope` cache hints.
     DiscoverResult = Struct.new(
@@ -122,6 +159,14 @@ module MCP
 
     # The Skills extension methods (SEP-2640): `list_skills`, `get_skill`, `read_skill_resource`, `skills_capability`.
     include Skills
+
+    # Fallback polling interval for `wait_task` when the server supplies no `pollIntervalMs` (SEP-2663 tasks extension),
+    # matching the Python SDK default.
+    DEFAULT_TASK_POLL_INTERVAL_SECONDS = 1.0
+
+    # The shortest wait between two polls of `wait_task`, whatever `pollIntervalMs` the server suggests:
+    # a server that suggests zero must not turn the wait into a busy loop.
+    MIN_TASK_POLL_INTERVAL_SECONDS = 0.1
 
     # Initializes a new MCP::Client instance.
     #
@@ -510,7 +555,13 @@ module MCP
     # @param input_responses [Hash, nil] SEP-2322 answers to a previous `input_required` result's `inputRequests`,
     #   keyed identically (manual retry legs).
     # @param request_state [String, nil] The opaque `requestState` echoed back byte-exactly.
-    def call_tool(name: nil, tool: nil, arguments: nil, progress_token: nil, meta: nil, cancellation: nil, input_responses: nil, request_state: nil)
+    # @param wait_for_task [Boolean] SEP-2663 tasks extension: when the server elects to return
+    #   a `CreateTaskResult` (`resultType: "task"`), poll `tasks/get` until
+    #   the task completes and return a response whose `"result"` is the final tool result,
+    #   as if the call had been synchronous. The default `false` returns the `CreateTaskResult` response for
+    #   manual driving via `get_task`/`wait_task`/ `cancel_task`. A client that declares
+    #   the tasks extension capability MUST be prepared for either result shape on any request.
+    def call_tool(name: nil, tool: nil, arguments: nil, progress_token: nil, meta: nil, cancellation: nil, input_responses: nil, request_state: nil, wait_for_task: false)
       tool_name = name || tool&.name
       raise ArgumentError, "Either `name:` or `tool:` must be provided." unless tool_name
 
@@ -525,7 +576,14 @@ module MCP
       params[:inputResponses] = input_responses if input_responses
       params[:requestState] = request_state if request_state
 
-      drive_input_required(method: "tools/call", params: params, cancellation: cancellation)
+      response = drive_input_required(method: "tools/call", params: params, cancellation: cancellation)
+      return response unless wait_for_task
+
+      result = response.is_a?(Hash) ? response["result"] : nil
+      return response unless Tasks.task_result?(result)
+
+      task = wait_task(task_id: result["taskId"], meta: meta, cancellation: cancellation)
+      response.merge("result" => task["result"])
     end
 
     # Reads a resource from the server by URI and returns the contents.
@@ -680,6 +738,95 @@ module MCP
       raise ValidationError, "Response validation failed: missing or invalid `result`" unless result.is_a?(Hash)
 
       result
+    end
+
+    # Fetches the current state of a task (SEP-2663 tasks extension) as a `GetTaskResult` hash:
+    # the `Task` fields plus, depending on `status`, the inlined `result` (completed), `error` (failed),
+    # or `inputRequests` (input_required).
+    #
+    # The tasks extension exists only on the modern (2026-07-28) lifecycle and must be declared in
+    # the client capabilities, e.g. `connect(mode: :modern, capabilities: MCP::Tasks.capability)`.
+    #
+    # @param task_id [String] The `taskId` from a `CreateTaskResult`.
+    # @param meta [Hash, nil] Additional `_meta` entries to send with the request.
+    # @param cancellation [MCP::Cancellation, nil] Optional cancellation token.
+    # @return [Hash] The `GetTaskResult` (string keys).
+    # @raise [ServerError] If the server returns a JSON-RPC error (`-32602` for an unknown or expired task).
+    def get_task(task_id:, meta: nil, cancellation: nil)
+      response = request(
+        method: Methods::TASKS_GET,
+        params: { taskId: task_id },
+        meta: meta,
+        cancellation: cancellation,
+      )
+      result = response.is_a?(Hash) ? response["result"] : nil
+      raise ValidationError, "Response validation failed: missing or invalid `result`" unless result.is_a?(Hash)
+
+      result
+    end
+
+    # Signals cooperative cancellation of a task (SEP-2663). The acknowledgement is empty and
+    # eventually consistent: the task may still finish with a terminal status other than `cancelled`,
+    # and no further polling is needed after sending this.
+    #
+    # @param task_id [String] The `taskId` from a `CreateTaskResult`.
+    # @return [Hash] The empty acknowledgement result.
+    def cancel_task(task_id:, meta: nil, cancellation: nil)
+      response = request(
+        method: Methods::TASKS_CANCEL,
+        params: { taskId: task_id },
+        meta: meta,
+        cancellation: cancellation,
+      )
+
+      result_hash(response)
+    end
+
+    # Polls `tasks/get` until the task reaches a terminal status, honoring
+    # the server-provided `pollIntervalMs` between polls (SEP-2663).
+    #
+    # @param task_id [String] The `taskId` from a `CreateTaskResult`.
+    # @param timeout [Numeric, nil] Seconds to keep polling for; `nil` (the default) polls until the task ends.
+    # @return [Hash] The `completed` task's `GetTaskResult`, with the final
+    #   result of the underlying request inlined under `"result"`.
+    # @raise [TaskFailedError] When the task reaches `failed`.
+    # @raise [TaskCancelledError] When the task reaches `cancelled`.
+    # @raise [TaskTimeoutError] When `timeout` seconds pass first.
+    # @raise [TaskInputRequiredError] When the task reaches `input_required`;
+    #   this server needs `tasks/update` responses the SDK does not drive yet.
+    def wait_task(task_id:, meta: nil, cancellation: nil, timeout: nil)
+      deadline = timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      loop do
+        task = get_task(task_id: task_id, meta: meta, cancellation: cancellation)
+
+        case task["status"]
+        when "completed"
+          return task
+        when "failed"
+          raise TaskFailedError.new("Task #{task_id} failed: #{task.dig("error", "message")}", task: task)
+        when "cancelled"
+          raise TaskCancelledError.new("Task #{task_id} was cancelled", task: task)
+        when "input_required"
+          raise TaskInputRequiredError.new(
+            "Task #{task_id} requires input via `tasks/update`, which this client does not drive yet",
+            task: task,
+          )
+        end
+
+        interval_ms = task["pollIntervalMs"]
+        interval = interval_ms.is_a?(Numeric) ? interval_ms / 1000.0 : DEFAULT_TASK_POLL_INTERVAL_SECONDS
+        interval = [interval, MIN_TASK_POLL_INTERVAL_SECONDS].max
+
+        if deadline
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          raise TaskTimeoutError.new("Task #{task_id} did not finish within #{timeout} seconds", task: task) if remaining <= 0
+
+          interval = [interval, remaining].min
+        end
+
+        # A cancellation ends the wait, and the next poll then raises before anything is sent.
+        sleep_with_cancellation(interval, cancellation)
+      end
     end
 
     private

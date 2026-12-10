@@ -19,7 +19,9 @@ require_relative "server/pagination"
 require_relative "server/pending_response"
 require_relative "server/request_state_security"
 require_relative "server/subscription_bus"
+require_relative "server/task_manager"
 require_relative "server/transports"
+require_relative "tasks"
 
 module MCP
   class ToolNotUnique < StandardError
@@ -190,7 +192,7 @@ module MCP
     private_constant :READ_RESULT_KEYS
 
     attr_accessor :description, :name, :title, :version, :website_url, :instructions, :tools, :prompts, :server_context, :configuration, :transport, :logging_message_notification
-    attr_reader :icons, :resources, :resource_templates, :page_size, :client_capabilities, :ttl_ms, :cache_scope, :request_state_security, :capabilities
+    attr_reader :icons, :resources, :resource_templates, :page_size, :client_capabilities, :ttl_ms, :cache_scope, :request_state_security, :capabilities, :task_manager
     # The skills registered with `skills:` as a frozen Array (an empty one when only `skills_handlers` configured
     # the extension), or nil when the server serves no skills.
     attr_reader :skills
@@ -206,7 +208,7 @@ module MCP
     def capabilities=(value)
       candidate = normalize_capabilities(value)
       validate_skills_capabilities!(candidate)
-      @capabilities = candidate
+      @capabilities = with_tasks_extension(candidate)
     end
 
     def initialize(
@@ -230,6 +232,12 @@ module MCP
       cache_scope: nil,
       request_state_security: nil,
       input_required_legacy_shim: true,
+      task_augmentation: nil,
+      task_store: nil,
+      task_executor: nil,
+      task_ttl_ms: TaskManager::DEFAULT_TTL_MS,
+      task_poll_interval_ms: TaskManager::DEFAULT_POLL_INTERVAL_MS,
+      max_tasks: TaskManager::DEFAULT_MAX_TASKS,
       transport: nil
     )
       @description = description
@@ -277,9 +285,29 @@ module MCP
       # so the Skills extension rules see the final Hash.
       @capabilities = normalize_capabilities(capabilities)
 
+      # Tasks extension (SEP-2663): enabled by providing a `task_augmentation` predicate,
+      # the per-request "should this `tools/call` become a task?" decision. `task_store` (where a record of each task is kept
+      # for the other processes that serve the same clients, see `TaskManager#initialize`) and `task_executor` only tune
+      # the enabled feature, as do `task_ttl_ms` (how long a task is kept, counted from its creation; `nil` keeps it for good),
+      # `task_poll_interval_ms` and `max_tasks` (how many tasks are kept at once; `nil` for no bound).
+      @task_augmentation = task_augmentation
+      @task_manager = if task_augmentation
+        TaskManager.new(
+          shared_store: task_store,
+          executor: task_executor,
+          exception_reporter: ->(exception, context) { report_exception(exception, context) },
+          ttl_ms: task_ttl_ms,
+          poll_interval_ms: task_poll_interval_ms,
+          max_tasks: max_tasks,
+        )
+      elsif task_store || task_executor
+        raise ArgumentError, "task_store/task_executor require task_augmentation to enable the tasks extension"
+      end
+
       validate_tool_names!(tools.map(&:name_value))
       validate!
 
+      @capabilities = with_tasks_extension(@capabilities)
       @client_capabilities = nil
       @logging_message_notification = nil
 
@@ -302,6 +330,12 @@ module MCP
         Methods::COMPLETION_COMPLETE => ->(_) {},
         Methods::LOGGING_SET_LEVEL => method(:configure_logging_level),
       }
+
+      if @task_manager
+        @handlers[Methods::TASKS_GET] = method(:get_task)
+        @handlers[Methods::TASKS_CANCEL] = method(:cancel_task)
+      end
+
       # The protocol's own request methods, as opposed to the notifications above and to custom methods
       # registered later: these need a request id to be run.
       @protocol_request_methods = @handlers.keys.reject { |name| Methods.notification?(name) }.freeze
@@ -908,6 +942,10 @@ module MCP
           when Methods::TOOLS_CALL
             validate_object_params!(params)
             call_tool(params, instrumentation_data: instrumentation_data, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info, tool_call_check: tool_call_check)
+          when Methods::TASKS_GET
+            get_task(params, instrumentation_data: instrumentation_data, envelope: envelope, auth_info: auth_info)
+          when Methods::TASKS_CANCEL
+            cancel_task(params, instrumentation_data: instrumentation_data, envelope: envelope, auth_info: auth_info)
           when Methods::PROMPTS_GET
             validate_object_params!(params)
             get_prompt(params, instrumentation_data: instrumentation_data, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info)
@@ -982,7 +1020,9 @@ module MCP
           reported_exception = converted
           raise converted
         rescue RequestHandlerError => e
-          report_exception(e.original_error || e, { request: request })
+          # A task method that names no task of the caller is an ordinary answer, and one any client can provoke at will,
+          # so it is not an exception to report.
+          report_exception(e.original_error || e, { request: request }) unless e.original_error.is_a?(TaskManager::TaskNotFound)
           instrumentation_data.merge!(error: e.error_type)
           next cancelled_response(cancellation, instrumentation_data) if cancellation&.cancelled?
 
@@ -1604,6 +1644,11 @@ module MCP
         end
       end
 
+      # The augmentation decision runs after validation so requests that would fail synchronously keep failing synchronously;
+      # SEP-2663 leaves creating a task at the server's discretion per request.
+      task_result = maybe_call_tool_as_task(tool, request, instrumentation_data: instrumentation_data, envelope: envelope, auth_info: auth_info)
+      return task_result if task_result
+
       progress_token = request.dig(:_meta, :progressToken) if request[:_meta].is_a?(Hash)
 
       response = call_tool_with_args(
@@ -1648,6 +1693,204 @@ module MCP
         request,
         error_type: :internal_error,
         original_error: e,
+      )
+    end
+
+    # Decides whether the current `tools/call` becomes a task (SEP-2663). Creation requires all of: the feature enabled,
+    # the `task_augmentation` predicate electing this request, and the client declaring the tasks extension
+    # in its per-request capabilities. A `:required` election against a non-declaring client is rejected with `-32021`
+    # because the server cannot serve the request without returning `CreateTaskResult`; any other election falls back to
+    # the synchronous path, since a server MUST NOT return `CreateTaskResult` to a client that did not declare the extension.
+    def maybe_call_tool_as_task(tool, request, instrumentation_data:, envelope:, auth_info: nil)
+      return unless @task_manager
+
+      election = @task_augmentation.call(request)
+      return unless election
+
+      unless envelope && Tasks.declared_by_client?(envelope.client_capabilities)
+        if election == :required
+          raise MissingRequiredClientCapabilityError.new(Tasks.required_capabilities, request)
+        end
+
+        return
+      end
+
+      # Creating a task is at the server's discretion, so a request that cannot get one is served synchronously
+      # when it does not need one, and refused when it does. That is the case for a token that names neither
+      # a subject nor a client, whose task could not be told apart from the task of any other such token,
+      # while the store is full, and while the record of a new task cannot be written to the task store.
+      if unidentified?(auth_info)
+        refusal = "A task needs a token that names a subject or a client"
+      else
+        begin
+          task = @task_manager.create_task(method: Methods::TOOLS_CALL, owner: task_owner(auth_info)) do |created_task|
+            execute_tool_call_task(tool, request, task: created_task, envelope: envelope, auth_info: auth_info)
+          end
+        rescue TaskManager::CapacityExceeded, TaskManager::NotShared
+          refusal = "The server cannot accept another task at the moment"
+        end
+      end
+
+      if refusal
+        return unless election == :required
+
+        raise RequestHandlerError.new(
+          refusal,
+          request,
+          error_type: :internal_error,
+          error_code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR,
+        )
+      end
+
+      instrumentation_data.merge!(task_id: task.task_id)
+      task.to_create_result_hash
+    end
+
+    # The principal a task belongs to: the issuer, subject and client of the token that authenticated the request,
+    # the same three members a Streamable HTTP session is bound to. `nil` for a request that carried no token.
+    # A token that names neither a subject nor a client owns nothing: the value returned for it equals no owner,
+    # not even that of another such token, so no task is found for it.
+    def task_owner(auth_info)
+      return unless auth_info
+      return Object.new.freeze if unidentified?(auth_info)
+
+      [auth_info.issuer, auth_info.subject, auth_info.client_id].freeze
+    end
+
+    def unidentified?(auth_info)
+      return false if auth_info.nil?
+
+      [auth_info.subject, auth_info.client_id].all? { |member| member.nil? || member.to_s.empty? }
+    end
+
+    # A task-serving server MUST declare the tasks extension (SEP-2663), so enabling the feature declares it through
+    # the SEP-2133 `extensions` capability member, in the capabilities given at construction and in any assigned later.
+    def with_tasks_extension(capabilities)
+      return capabilities unless @task_manager
+
+      extensions = (capabilities[:extensions] || {}).merge(Tasks::EXTENSION_ID => {})
+      capabilities.merge(extensions: extensions)
+    end
+
+    # The background half of a task-augmented `tools/call`, run on the task executor. `session` is `nil` on purpose:
+    # `notifications/progress` and `notifications/message` are not supported on tasks (SEP-2663),
+    # and the per-request delivery stream is gone once `CreateTaskResult` returns.
+    # The task reaches handlers through `server_context.task` for status messages and cooperative cancellation.
+    def execute_tool_call_task(tool, request, task:, envelope:, auth_info: nil)
+      # The work may start well after the request that created the task was authenticated: it waits its turn on the executor.
+      if auth_info.respond_to?(:expired?) && auth_info.expired?
+        raise RequestHandlerError.new(
+          "The authorization the task was created with has expired",
+          request,
+          error_type: :invalid_request,
+        )
+      end
+
+      arguments = request[:arguments] || {}
+      response = call_tool_with_args(
+        tool,
+        arguments,
+        server_context_with_meta(request, auth_info: auth_info),
+        envelope: envelope,
+        auth_info: auth_info,
+        retry_fields: mrtr_retry_fields(request),
+        task: task,
+      )
+
+      if response.is_a?(InputRequiredResult)
+        raise RequestHandlerError.new(
+          "input_required results inside tasks require `tasks/update` support, which this server does not implement yet",
+          request,
+          error_type: :internal_error,
+        )
+      end
+
+      result = response.to_h
+      validate_tool_call_result!(tool, result)
+      serialize_structured_content_fallback(
+        result,
+        content_provided: response.respond_to?(:content_provided?) && response.content_provided?,
+      )
+    rescue RequestHandlerError, CancelledError
+      raise
+    rescue OAuth::InsufficientScopeError => e
+      raise RequestHandlerError.new(e.message, request, error_type: :invalid_request, original_error: e)
+    rescue *TaskManager::WORK_ERRORS => e
+      # The same conversion a synchronous `tools/call` applies: the task fails with a message that names the tool
+      # and nothing else, and the exception itself goes to the exception reporter.
+      raise RequestHandlerError.new(
+        "Internal error calling tool #{tool.name_value}",
+        request,
+        error_type: :internal_error,
+        original_error: e,
+      )
+    end
+
+    # `tasks/get` (SEP-2663): returns the `DetailedTask` for the current status, inlining `result` (completed) or `error` (failed).
+    def get_task(request, instrumentation_data: {}, envelope: nil, auth_info: nil)
+      ensure_tasks_request!(request, envelope: envelope)
+
+      task = @task_manager.get_task(task_id: required_task_id!(request), owner: task_owner(auth_info))
+      instrumentation_data.merge!(task_id: task.task_id)
+
+      { resultType: ResultType::COMPLETE }.merge(task.to_detailed_hash)
+    rescue TaskManager::Error => e
+      raise task_params_error(e, request)
+    end
+
+    # `tasks/cancel` (SEP-2663): cooperative and eventually consistent, so the acknowledgement is empty and cancelling
+    # an already-terminal task is not an error.
+    def cancel_task(request, instrumentation_data: {}, envelope: nil, auth_info: nil)
+      ensure_tasks_request!(request, envelope: envelope)
+
+      task = @task_manager.cancel_task(task_id: required_task_id!(request), owner: task_owner(auth_info))
+      instrumentation_data.merge!(task_id: task.task_id, cancelled: true)
+
+      { resultType: ResultType::COMPLETE }
+    rescue TaskManager::Error => e
+      raise task_params_error(e, request)
+    end
+
+    # The tasks methods exist only on the modern (2026-07-28) wire: a legacy request gets `-32601` as if the method were unknown,
+    # matching the Python SDK's version-scoped registration, and a modern request must declare the tasks extension in
+    # its per-request capabilities (`-32021` otherwise).
+    def ensure_tasks_request!(request, envelope:)
+      if envelope.nil?
+        raise RequestHandlerError.new(
+          "Method not found: the tasks extension requires the 2026-07-28 lifecycle",
+          request,
+          error_type: :method_not_found,
+          error_code: JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND,
+        )
+      end
+
+      return if Tasks.declared_by_client?(envelope.client_capabilities)
+
+      raise MissingRequiredClientCapabilityError.new(Tasks.required_capabilities, request)
+    end
+
+    def required_task_id!(request)
+      task_id = request.is_a?(Hash) ? request[:taskId] || request["taskId"] : nil
+      unless task_id.is_a?(String)
+        raise RequestHandlerError.new(
+          "taskId must be a string",
+          request,
+          error_type: :invalid_params,
+          error_code: JsonRpcHandler::ErrorCode::INVALID_PARAMS,
+        )
+      end
+
+      task_id
+    end
+
+    # Maps store-level task errors to `-32602` while keeping the descriptive message (the same pattern as `ResourceNotFoundError`).
+    def task_params_error(error, request)
+      RequestHandlerError.new(
+        error.message,
+        request,
+        error_type: :invalid_params,
+        error_code: JsonRpcHandler::ErrorCode::INVALID_PARAMS,
+        original_error: error,
       )
     end
 
@@ -2237,7 +2480,7 @@ module MCP
       end
     end
 
-    def call_tool_with_args(tool, arguments, context, progress_token: nil, session: nil, related_request_id: nil, cancellation: nil, envelope: nil, auth_info: nil, retry_fields: nil)
+    def call_tool_with_args(tool, arguments, context, progress_token: nil, session: nil, related_request_id: nil, cancellation: nil, envelope: nil, auth_info: nil, retry_fields: nil, task: nil)
       # Transports parse incoming JSON with `symbolize_names: true`, so `arguments` already arrives symbolized
       # at every nesting level. This top-level transform only guards callers that hand in string-keyed top-level arguments;
       # it does not recurse, and nested object keys remain symbols. Tools therefore receive symbol keys all the way down.
@@ -2256,6 +2499,7 @@ module MCP
           input_responses: retry_fields&.fetch(:input_responses, nil),
           request_state: retry_fields&.fetch(:request_state, nil),
           auth_info: auth_info,
+          task: task,
         )
         tool.call(**args, server_context: server_context)
       else
