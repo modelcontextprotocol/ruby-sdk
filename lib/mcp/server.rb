@@ -191,8 +191,8 @@ module MCP
     READ_RESULT_KEYS = { "contents" => :contents, "ttlMs" => :ttlMs, "cacheScope" => :cacheScope }.freeze
     private_constant :READ_RESULT_KEYS
 
-    attr_accessor :description, :name, :title, :version, :website_url, :instructions, :tools, :prompts, :server_context, :configuration, :transport, :logging_message_notification
-    attr_reader :icons, :resources, :resource_templates, :page_size, :client_capabilities, :ttl_ms, :cache_scope, :request_state_security, :capabilities, :task_manager
+    attr_accessor :description, :name, :title, :version, :website_url, :instructions, :server_context, :configuration, :transport, :logging_message_notification
+    attr_reader :tools, :prompts, :icons, :resources, :resource_templates, :page_size, :client_capabilities, :ttl_ms, :cache_scope, :request_state_security, :capabilities, :task_manager
     # The skills registered with `skills:` as a frozen Array (an empty one when only `skills_handlers` configured
     # the extension), or nil when the server serves no skills.
     attr_reader :skills
@@ -433,6 +433,26 @@ module MCP
       ensure_no_skill_file_collision!(resources.map(&:uri))
       @resources = resources
       @resource_index = index_resources_by_uri(resources)
+    end
+
+    # Replaces the tools, indexed by name as the constructor indexes them. Takes an Array, or the Hash `#tools`
+    # returns. Every check runs before anything is assigned, so a failure leaves the previous tools in place.
+    def tools=(tools)
+      tools = tools.values if tools.is_a?(Hash)
+      validate_tool_names!(tools.map(&:name_value))
+      indexed = tools.to_h { |t| [t.name_value, t] }
+      validate!(tools: indexed)
+      @tools = indexed
+    end
+
+    # Replaces the prompts, indexed by name as the constructor indexes them. Takes an Array, or the Hash
+    # `#prompts` returns. Every check runs before anything is assigned, so a failure leaves the previous prompts
+    # in place.
+    def prompts=(prompts)
+      prompts = prompts.values if prompts.is_a?(Hash)
+      indexed = prompts.to_h { |p| [p.name_value, p] }
+      validate!(prompts: indexed)
+      @prompts = indexed
     end
 
     def define_custom_method(method_name:, &block)
@@ -748,7 +768,7 @@ module MCP
 
     private
 
-    def validate!(tools: @tools)
+    def validate!(tools: @tools, prompts: @prompts)
       validate_skills_capabilities!(@capabilities)
 
       # NOTE: The draft protocol version is the next version after 2025-11-25.
@@ -773,7 +793,7 @@ module MCP
           raise ArgumentError, message
         end
 
-        primitive_titles = [tools.values, @prompts.values, @resources, @resource_templates].flatten.map(&:title)
+        primitive_titles = [tools.values, prompts.values, @resources, @resource_templates].flatten.map(&:title)
 
         if primitive_titles.any?
           message = "Error occurred in #{primitive_titles.join(", ")}. `title` is not supported in protocol version 2025-03-26 or earlier"

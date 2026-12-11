@@ -147,6 +147,9 @@ server = MCP::Server.new(
 )
 ```
 
+To replace the prompts after the server is built, assign an Array to `MCP::Server#prompts=`. It indexes them by name and runs the
+same checks as the constructor, leaving the previous prompts in place when one fails. `MCP::Server#tools=` does the same for tools.
+
 The server will handle prompt listing and execution through the MCP protocol methods:
 
 - `prompts/list` - Lists all registered prompts and their schemas
