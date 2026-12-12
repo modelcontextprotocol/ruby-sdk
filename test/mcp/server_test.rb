@@ -5047,6 +5047,37 @@ module MCP
       refute second_result.key?(:nextCursor)
     end
 
+    test "a tool named with a Symbol is called by its String name" do
+      server = Server.new(name: "test_server")
+      server.define_tool(name: :add) { Tool::Response.new([{ type: "text", text: "added" }]) }
+
+      response = server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add" } })
+      assert_equal("added", response.dig(:result, :content, 0, :text))
+    end
+
+    test "a tool named with a Symbol is called by its String name when tools_list_handler returns it" do
+      tool = Tool.define(name: :add) { Tool::Response.new([{ type: "text", text: "added" }]) }
+      server = Server.new(name: "test_server")
+      server.tools_list_handler { [tool] }
+
+      response = server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add" } })
+      assert_equal("added", response.dig(:result, :content, 0, :text))
+    end
+
+    test "a tool named with a Symbol duplicates a tool named with the same String" do
+      tools = [:add, "add"].map { |name| Tool.define(name: name) { Tool::Response.new([]) } }
+
+      assert_raises(ToolNotUnique) { Server.new(name: "test_server", tools: tools) }
+    end
+
+    test "a prompt named with a Symbol is served by its String name" do
+      server = Server.new(name: "test_server")
+      server.define_prompt(name: :greet) { Prompt::Result.new(description: "Hello", messages: []) }
+
+      response = server.handle({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: { name: "greet" } })
+      assert_equal("Hello", response.dig(:result, :description))
+    end
+
     test "#tools_list_handler replaces the advertised tool collection" do
       other = Tool.define(name: "other_tool", title: "Other", description: "Other")
       @server.tools_list_handler { |_params| [other] }

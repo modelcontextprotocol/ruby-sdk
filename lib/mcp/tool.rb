@@ -50,7 +50,8 @@ module MCP
         if value == NOT_SET
           name_value
         else
-          @name_value = value
+          # JSON requests carry the name as a String, so a Symbol is stored in the same form.
+          @name_value = value.is_a?(Symbol) ? value.to_s : value
 
           validate!
         end
