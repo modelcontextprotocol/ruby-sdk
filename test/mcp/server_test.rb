@@ -2041,6 +2041,53 @@ module MCP
       assert_empty server.prompts
     end
 
+    test "#initialize rejects a prompt without a name" do
+      prompt = Prompt.define(description: "Greets the user") {}
+
+      error = assert_raises(ArgumentError) { Server.new(name: "test_server", prompts: [prompt]) }
+      assert_equal("A prompt must have a name to be registered. Pass `name:` or use `prompt_name` to assign one.", error.message)
+    end
+
+    test "#initialize rejects several prompts without a name instead of keeping only the last" do
+      prompts = Array.new(2) { Prompt.define(description: "Greets the user") {} }
+
+      assert_raises(ArgumentError) { Server.new(name: "test_server", prompts: prompts) }
+    end
+
+    NamedByItsConstantPrompt = Prompt.define(description: "Greets the user") {}
+
+    test "#initialize accepts a prompt named by the constant it was assigned to" do
+      server = Server.new(name: "test_server", prompts: [NamedByItsConstantPrompt])
+
+      assert_equal({ "named_by_its_constant_prompt" => NamedByItsConstantPrompt }, server.prompts)
+    end
+
+    test "#prompts= rejects a prompt without a name and keeps the previous prompts" do
+      server = Server.new(name: "test_server", prompts: [@prompt])
+      prompt = Prompt.define(description: "Greets the user") {}
+
+      assert_raises(ArgumentError) { server.prompts = [prompt] }
+      assert_raises(ArgumentError) { server.prompts = { "ignored_key" => prompt } }
+      assert_equal({ "test_prompt" => @prompt }, server.prompts)
+    end
+
+    test "#define_prompt rejects a prompt without a name before registering it" do
+      server = Server.new(name: "test_server", prompts: [@prompt])
+
+      assert_raises(ArgumentError) { server.define_prompt(description: "Greets the user") {} }
+      assert_equal({ "test_prompt" => @prompt }, server.prompts)
+    end
+
+    test "#define_prompt keeps the registered prompt when its replacement is refused" do
+      server = Server.new(name: "test_server", configuration: Configuration.new(protocol_version: "2025-03-26"))
+
+      assert_nil server.define_prompt(name: "greet") {}
+      registered = server.prompts["greet"]
+
+      assert_raises(ArgumentError) { server.define_prompt(name: "greet", title: "Greet") {} }
+      assert_same registered, server.prompts["greet"]
+    end
+
     test "#define_resource registers a resource served by auto-routing" do
       server = Server.new(name: "test_server")
       server.define_resource(uri: "defined://res", name: "defined", mime_type: "text/plain") do

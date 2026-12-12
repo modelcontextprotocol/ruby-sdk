@@ -392,9 +392,11 @@ module MCP
 
     def define_prompt(name: nil, title: nil, description: nil, arguments: [], meta: nil, &block)
       prompt = Prompt.define(name: name, title: title, description: description, arguments: arguments, meta: meta, &block)
-      @prompts[prompt.name_value] = prompt
+      prompt_name = prompt.name_value
 
-      validate!
+      validate!(prompts: @prompts.merge(prompt_name => prompt))
+      @prompts[prompt_name] = prompt
+      nil
     end
 
     def define_resource(uri: nil, name: nil, title: nil, description: nil, icons: [], mime_type: nil, annotations: nil, size: nil, meta: nil, &block)
@@ -817,6 +819,8 @@ module MCP
           raise ArgumentError, message
         end
       end
+
+      raise ArgumentError, "A prompt must have a name to be registered. Pass `name:` or use `prompt_name` to assign one." if prompts.key?(nil)
     end
 
     def validate_tool_names!(tool_names)
