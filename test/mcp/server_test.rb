@@ -1993,6 +1993,43 @@ module MCP
       assert_equal(-32602, stale_response[:error][:code])
     end
 
+    test "#initialize rejects a tool without a name" do
+      tool = Tool.define { Tool::Response.new([]) }
+
+      error = assert_raises(ArgumentError) { Server.new(name: "test_server", tools: [tool]) }
+      assert_equal("A tool must have a name to be registered. Pass `name:` or use `tool_name` to assign one.", error.message)
+    end
+
+    test "#initialize rejects several tools without a name instead of keeping only the last" do
+      tools = Array.new(2) { Tool.define { Tool::Response.new([]) } }
+
+      assert_raises(ArgumentError) { Server.new(name: "test_server", tools: tools) }
+    end
+
+    NamedByItsConstantTool = Tool.define { Tool::Response.new([]) }
+
+    test "#initialize accepts a tool named by the constant it was assigned to" do
+      server = Server.new(name: "test_server", tools: [NamedByItsConstantTool])
+
+      assert_equal({ "named_by_its_constant_tool" => NamedByItsConstantTool }, server.tools)
+    end
+
+    test "#tools= rejects a tool without a name and keeps the previous tools" do
+      server = Server.new(name: "test_server", tools: [@tool_with_no_args])
+      tool = Tool.define { Tool::Response.new([]) }
+
+      assert_raises(ArgumentError) { server.tools = [tool] }
+      assert_raises(ArgumentError) { server.tools = { "ignored_key" => tool } }
+      assert_equal({ "tool_with_no_args" => @tool_with_no_args }, server.tools)
+    end
+
+    test "#define_tool rejects a tool without a name before registering it" do
+      server = Server.new(name: "test_server", tools: [@tool_with_no_args])
+
+      assert_raises(ArgumentError) { server.define_tool { Tool::Response.new([]) } }
+      assert_equal({ "tool_with_no_args" => @tool_with_no_args }, server.tools)
+    end
+
     test "#tools= replaces the tools that tools/call dispatches to" do
       server = Server.new(name: "test_server", tools: [@tool])
       replacement = Tool.define(name: "replacement") { Tool::Response.new([{ type: "text", text: "replaced" }]) }
