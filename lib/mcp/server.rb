@@ -333,6 +333,7 @@ module MCP
 
       if @task_manager
         @handlers[Methods::TASKS_GET] = method(:get_task)
+        @handlers[Methods::TASKS_UPDATE] = method(:update_task)
         @handlers[Methods::TASKS_CANCEL] = method(:cancel_task)
       end
 
@@ -964,6 +965,8 @@ module MCP
             call_tool(params, instrumentation_data: instrumentation_data, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info, tool_call_check: tool_call_check)
           when Methods::TASKS_GET
             get_task(params, instrumentation_data: instrumentation_data, envelope: envelope, auth_info: auth_info)
+          when Methods::TASKS_UPDATE
+            update_task(params, instrumentation_data: instrumentation_data, envelope: envelope, auth_info: auth_info)
           when Methods::TASKS_CANCEL
             cancel_task(params, instrumentation_data: instrumentation_data, envelope: envelope, auth_info: auth_info)
           when Methods::PROMPTS_GET
@@ -1042,7 +1045,7 @@ module MCP
         rescue RequestHandlerError => e
           # A task method that names no task of the caller is an ordinary answer, and one any client can provoke at will,
           # so it is not an exception to report.
-          report_exception(e.original_error || e, { request: request }) unless e.original_error.is_a?(TaskManager::TaskNotFound)
+          report_exception(e.original_error || e, { request: request }) unless unreported_task_error?(e.original_error)
           instrumentation_data.merge!(error: e.error_type)
           next cancelled_response(cancellation, instrumentation_data) if cancellation&.cancelled?
 
@@ -1796,8 +1799,15 @@ module MCP
     # `notifications/progress` and `notifications/message` are not supported on tasks (SEP-2663),
     # and the per-request delivery stream is gone once `CreateTaskResult` returns.
     # The task reaches handlers through `server_context.task` for status messages and cooperative cancellation.
+    #
+    # A handler returning an SEP-2322 `InputRequiredResult` parks the task in `input_required` instead of
+    # surfacing `resultType: "input_required"`: per SEP-2663, in-task input flows through `tasks/get` (`inputRequests`)
+    # and `tasks/update` (`inputResponses`), not through retries of the original method. When every outstanding request is answered,
+    # this work re-runs deterministically with `server_context.input_responses` populated from the accumulated answers,
+    # the same replay contract as synchronous MRTR.
     def execute_tool_call_task(tool, request, task:, envelope:, auth_info: nil)
-      # The work may start well after the request that created the task was authenticated: it waits its turn on the executor.
+      # The work may start well after the request that created the task was authenticated: it waits its turn on the executor,
+      # and it runs again each time `tasks/update` completes a set of answers.
       if auth_info.respond_to?(:expired?) && auth_info.expired?
         raise RequestHandlerError.new(
           "The authorization the task was created with has expired",
@@ -1807,22 +1817,37 @@ module MCP
       end
 
       arguments = request[:arguments] || {}
+      retry_fields = task_retry_fields(request, task)
+
       response = call_tool_with_args(
         tool,
         arguments,
         server_context_with_meta(request, auth_info: auth_info),
         envelope: envelope,
         auth_info: auth_info,
-        retry_fields: mrtr_retry_fields(request),
+        retry_fields: retry_fields,
         task: task,
       )
 
       if response.is_a?(InputRequiredResult)
-        raise RequestHandlerError.new(
-          "input_required results inside tasks require `tasks/update` support, which this server does not implement yet",
-          request,
-          error_type: :internal_error,
-        )
+        input_requests = response.to_h[:inputRequests]
+        if input_requests.nil? || input_requests.empty?
+          # The `requestState`-only load-shedding form asks the client to retry the original method,
+          # which SEP-2663 replaced with `tasks/update` inside tasks; a task with nothing outstanding could never resume.
+          raise RequestHandlerError.new(
+            "requestState-only input_required results are not supported inside tasks",
+            request,
+            error_type: :internal_error,
+          )
+        end
+
+        # SEP-2575 still applies inside tasks: the server must not embed requests for capabilities the client did not declare
+        # on the originating request. The failure surfaces as a failed task carrying the `-32021` error.
+        missing = response.missing_client_capabilities(envelope.client_capabilities)
+        raise MissingRequiredClientCapabilityError.new(missing, request) unless missing.empty?
+
+        task.await_input!(input_requests, response.request_state)
+        return TaskManager::AWAITING_INPUT
       end
 
       result = response.to_h
@@ -1846,6 +1871,21 @@ module MCP
       )
     end
 
+    # What a run of a task's work reads back as the retry of a multi round-trip request. The first run reads
+    # what the original request carried. A run after `tasks/update` reads the answers of the original request
+    # together with those delivered since, and the `requestState` of the handler's latest `input_required` result,
+    # which never left the server; a latest result without one leaves none, as a retry would.
+    def task_retry_fields(request, task)
+      retry_fields = mrtr_retry_fields(request)
+      answers = task.input_responses_snapshot
+      return retry_fields unless answers
+
+      initial = retry_fields[:input_responses]
+      retry_fields[:input_responses] = initial.is_a?(Hash) ? initial.transform_keys(&:to_s).merge(answers) : answers
+      retry_fields[:request_state] = task.request_state
+      retry_fields
+    end
+
     # `tasks/get` (SEP-2663): returns the `DetailedTask` for the current status, inlining `result` (completed) or `error` (failed).
     def get_task(request, instrumentation_data: {}, envelope: nil, auth_info: nil)
       ensure_tasks_request!(request, envelope: envelope)
@@ -1856,6 +1896,43 @@ module MCP
       { resultType: ResultType::COMPLETE }.merge(task.to_detailed_hash)
     rescue TaskManager::Error => e
       raise task_params_error(e, request)
+    end
+
+    # `tasks/update` (SEP-2663): delivers `inputResponses` for the outstanding `inputRequests` of an `input_required` task.
+    # The acknowledgement is empty and eventually consistent; responses for keys that are not currently outstanding are ignored,
+    # and a partial set keeps the task parked.
+    def update_task(request, instrumentation_data: {}, envelope: nil, auth_info: nil)
+      ensure_tasks_request!(request, envelope: envelope)
+
+      input_responses = request.is_a?(Hash) ? request[:inputResponses] || request["inputResponses"] : nil
+      unless input_responses.is_a?(Hash)
+        raise RequestHandlerError.new(
+          "inputResponses must be an object",
+          request,
+          error_type: :invalid_params,
+          error_code: JsonRpcHandler::ErrorCode::INVALID_PARAMS,
+        )
+      end
+
+      task = @task_manager.update_task(
+        task_id: required_task_id!(request),
+        input_responses: input_responses,
+        owner: task_owner(auth_info),
+      )
+      instrumentation_data.merge!(task_id: task.task_id)
+
+      { resultType: ResultType::COMPLETE }
+    rescue TaskManager::RunsElsewhere => e
+      # The task exists and the answers may be fine, so this is not the `-32602` of a wrong request:
+      # the request reached a process that cannot deliver it.
+      raise RequestHandlerError.new(e.message, request, error_type: :internal_error, original_error: e)
+    rescue TaskManager::Error => e
+      raise task_params_error(e, request)
+    end
+
+    # What a client can cause at will with a task method, and says nothing about the server.
+    def unreported_task_error?(error)
+      error.is_a?(TaskManager::TaskNotFound) || error.is_a?(TaskManager::RunsElsewhere)
     end
 
     # `tasks/cancel` (SEP-2663): cooperative and eventually consistent, so the acknowledgement is empty and cancelling

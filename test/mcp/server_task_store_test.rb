@@ -6,7 +6,7 @@ module MCP
   # The `task_store:` of a server: the records it writes for its tasks, and what another server reads from them.
   # Two servers that share one store stand in for two processes.
   class ServerTaskStoreTest < ActiveSupport::TestCase
-    TASKS_CAPABILITY = { extensions: { Tasks::EXTENSION_ID => {} } }.freeze
+    TASKS_CAPABILITY = { extensions: { Tasks::EXTENSION_ID => {} }, elicitation: { form: {} } }.freeze
 
     class Store
       attr_reader :records, :expirations
@@ -211,6 +211,43 @@ module MCP
       assert_equal "working", first.handle(tasks_request(Methods::TASKS_GET, task_id: task_id)).dig(:result, :status)
       executor.run!
       assert_equal "completed", @second.handle(tasks_request(Methods::TASKS_GET, task_id: task_id)).dig(:result, :status)
+    end
+
+    test "another server reports the input a task waits for, and what is left of it after an answer" do
+      first = build_server(tools: [asking_tool])
+      task_id = first.handle(tool_call(name: "asking", arguments: {})).dig(:result, :taskId)
+
+      parked = @second.handle(tasks_request(Methods::TASKS_GET, task_id: task_id))[:result]
+      assert_equal "input_required", parked[:status]
+      assert_equal ["first", "second"], parked[:inputRequests].keys
+
+      first.handle(tasks_update(task_id, { "first" => { action: "accept" } }))
+      left = @second.handle(tasks_request(Methods::TASKS_GET, task_id: task_id)).dig(:result, :inputRequests)
+      assert_equal ["second"], left.keys
+
+      first.handle(tasks_update(task_id, { "second" => { action: "accept" } }))
+      assert_equal "completed", @second.handle(tasks_request(Methods::TASKS_GET, task_id: task_id)).dig(:result, :status)
+    end
+
+    test "tasks/update for a task that another server runs is refused, and the task keeps waiting" do
+      first = build_server(tools: [asking_tool])
+      task_id = first.handle(tool_call(name: "asking", arguments: {})).dig(:result, :taskId)
+
+      error = @second.handle(tasks_update(task_id, { "first" => { action: "accept" } }))[:error]
+
+      assert_equal(-32603, error[:code])
+      assert_match(/another process/, error[:data])
+      assert_empty @reported
+      waiting = first.handle(tasks_request(Methods::TASKS_GET, task_id: task_id)).dig(:result, :inputRequests)
+      assert_equal ["first", "second"], waiting.keys
+    end
+
+    test "tasks/update for a finished task of another server is acknowledged" do
+      task_id = @first.handle(tool_call(text: "done")).dig(:result, :taskId)
+
+      result = @second.handle(tasks_update(task_id, { "first" => { action: "accept" } }))[:result]
+
+      assert_equal({ resultType: "complete" }, result)
     end
 
     test "a task whose record cannot be written is not created, and its place is given back" do
@@ -431,6 +468,25 @@ module MCP
 
     def access_token(subject:, client_id: "app", issuer: "https://as.example")
       Server::OAuth::AccessToken.new(token: "token-of-#{subject}", client_id: client_id, subject: subject, issuer: issuer)
+    end
+
+    def asking_tool
+      Tool.define(name: "asking") do |server_context:|
+        if server_context.input_response("first") && server_context.input_response("second")
+          Tool::Response.new([{ type: "text", text: "done" }])
+        else
+          Server::InputRequiredResult.new(
+            input_requests: {
+              "first" => { method: Methods::ELICITATION_CREATE, params: { message: "1?" } },
+              "second" => { method: Methods::ELICITATION_CREATE, params: { message: "2?" } },
+            },
+          )
+        end
+      end
+    end
+
+    def tasks_update(task_id, input_responses)
+      modern_request(Methods::TASKS_UPDATE, { taskId: task_id, inputResponses: input_responses })
     end
 
     def tasks_request(method, task_id:)

@@ -43,6 +43,8 @@ module MCP
       class CapacityExceeded < Error; end
       # Raised by `create_task` when the record of the new task could not be written to the task store.
       class NotShared < Error; end
+      # Raised by `update_task` for a task that another process runs: the tool waits for its input there.
+      class RunsElsewhere < Error; end
 
       # The code and message `JsonRpcHandler` answers for a `RequestHandlerError` that carries no code of its own,
       # by its error type; any other type is an internal error.
@@ -53,6 +55,10 @@ module MCP
       }.freeze
       INTERNAL_ERROR = [JsonRpcHandler::ErrorCode::INTERNAL_ERROR, "Internal error"].freeze
       private_constant :ERRORS_BY_TYPE, :INTERNAL_ERROR
+
+      # Sentinel a work block returns after parking its task on client input (`Task#await_input!`), telling `run_work` to skip finalization;
+      # the work re-runs when `tasks/update` supplies the outstanding responses.
+      AWAITING_INPUT = Object.new.freeze
 
       # @param shared_store [#write, #read, #delete, nil] where a record of each task is kept for the other processes
       #   that serve the same clients: `write(task_id, record, expires_in:)` keeps the String `record` for `expires_in` seconds,
@@ -83,6 +89,11 @@ module MCP
         # expires first, and it holds the request it serves, so it is bounded together with the store.
         @scheduled = 0
         @scheduled_mutex = Mutex.new
+        # Work blocks kept for `input_required` re-runs, keyed by task id. A block holds the request it serves,
+        # the authorization of that request included, so it is dropped as soon as the task can no longer run:
+        # when it reaches a terminal status and when it expires.
+        @works = {}
+        @works_mutex = Mutex.new
       end
 
       # Creates a task, persists it, and schedules `work` on the executor.
@@ -115,6 +126,7 @@ module MCP
             end
 
             save_or_unreserve(task)
+            @works_mutex.synchronize { @works[task.task_id] = work }
           end
         ensure
           # Outside the lock: discarding a task may take time, and no creation has to wait for it.
@@ -130,6 +142,27 @@ module MCP
         fetch_task!(task_id, owner)
       end
 
+      # Applies `tasks/update` responses (SEP-2663). Responses for keys that are not currently outstanding are ignored,
+      # including all of them when the task is not in `input_required`; a partial set keeps the task parked.
+      # Once every outstanding request is answered, the work re-runs on the executor with the accumulated responses.
+      def update_task(task_id:, input_responses:, owner: nil)
+        task = fetch_task!(task_id, owner)
+        if task.is_a?(RemoteTask)
+          # Answers for a task that has ended are ignored, like any answer nothing waits for.
+          return task if task.terminal?
+
+          raise RunsElsewhere, "The task runs in another process of the server, which has to receive its input"
+        end
+        return task unless task.supply_input!(input_responses)
+
+        work = @works_mutex.synchronize { @works[task.task_id] }
+
+        # No block is left when a cancellation or the expiry got in between.
+        schedule(task, &work) if work
+
+        task
+      end
+
       # Signals cooperative cancellation (SEP-2663): the acknowledgement is eventually consistent,
       # so cancelling an already-terminal task is a no-op rather than an error. The work is not interrupted;
       # it reads the request through `Task#cancelled?` and its outcome is discarded.
@@ -140,6 +173,7 @@ module MCP
         return task if task.is_a?(RemoteTask)
 
         task.cancel!("The task was cancelled by request.")
+        forget_work(task)
         task
       end
 
@@ -231,6 +265,7 @@ module MCP
       def drop(task)
         @store.delete(task.task_id)
         @record_writers_mutex.synchronize { @record_writers.delete(task.task_id) }
+        forget_work(task)
         @scheduled_mutex.synchronize { @scheduled -= 1 }
       end
 
@@ -248,6 +283,7 @@ module MCP
         tasks.each do |task|
           task.cancel!("The task expired.")
           delete_record(task)
+          forget_work(task)
         end
       end
 
@@ -301,12 +337,18 @@ module MCP
 
       def fail_unscheduled(task, exception)
         report(exception, task) if task.finish(Task::STATUS_FAILED, **failure_of(exception))
+        forget_work(task)
+      end
+
+      def forget_work(task)
+        @works_mutex.synchronize { @works.delete(task.task_id) }
       end
 
       def run_work(task, &work)
-        return if task.terminal?
+        return if task.terminal? || work.nil?
 
         result = work.call(task)
+        return if result.equal?(AWAITING_INPUT)
 
         # A tool result with `isError: true` is still a `completed` task per SEP-2663; `failed` is reserved
         # for JSON-RPC errors raised during execution.
@@ -317,6 +359,8 @@ module MCP
         # The outcome is recorded before the exception is reported. An exception that loses to a cancellation is not reported:
         # the outcome it would have been was discarded.
         report(e, task) if task.finish(Task::STATUS_FAILED, **failure_of(e))
+      ensure
+        forget_work(task) if task.terminal?
       end
 
       # What a failed task tells the client: the JSON-RPC error the request would have been answered with, had it failed synchronously

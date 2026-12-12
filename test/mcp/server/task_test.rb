@@ -196,6 +196,59 @@ module MCP
         assert_nil new_task.owner
       end
 
+      test "await_input! parks the task with the outstanding requests" do
+        task = new_task
+        requests = { "who" => { method: "elicitation/create", params: { message: "?" } } }
+        task.await_input!(requests)
+
+        assert_equal Task::STATUS_INPUT_REQUIRED, task.status
+        assert_equal requests, task.to_detailed_hash[:inputRequests]
+      end
+
+      test "await_input! rejects keys reused over the task's lifetime" do
+        task = new_task
+        task.await_input!("who" => { method: "elicitation/create" })
+        task.supply_input!("who" => { action: "accept" })
+
+        assert_raises(Task::DuplicateInputRequestKey) do
+          task.await_input!("who" => { method: "elicitation/create" })
+        end
+      end
+
+      test "supply_input! ignores keys that are not outstanding" do
+        task = new_task
+        task.await_input!("who" => { method: "elicitation/create" })
+
+        refute task.supply_input!("bogus" => { action: "accept" })
+        assert_equal Task::STATUS_INPUT_REQUIRED, task.status
+        assert_nil task.input_responses_snapshot
+      end
+
+      test "supply_input! keeps the task parked on a partial set and resumes on the full set" do
+        task = new_task
+        task.await_input!(
+          "first" => { method: "elicitation/create" },
+          "second" => { method: "elicitation/create" },
+        )
+
+        refute task.supply_input!("first" => { action: "accept" })
+        assert_equal Task::STATUS_INPUT_REQUIRED, task.status
+        assert_equal ["second"], task.to_detailed_hash[:inputRequests].keys
+
+        assert task.supply_input!("second" => { action: "decline" })
+        assert_equal Task::STATUS_WORKING, task.status
+        assert_equal(
+          { "first" => { action: "accept" }, "second" => { action: "decline" } },
+          task.input_responses_snapshot,
+        )
+      end
+
+      test "supply_input! is a no-op outside input_required" do
+        task = new_task
+        refute task.supply_input!("who" => { action: "accept" })
+        assert_equal Task::STATUS_WORKING, task.status
+      end
+
       test "wait_for_terminal blocks until terminal status is reached" do
         task = new_task
 

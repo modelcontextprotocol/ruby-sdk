@@ -25,6 +25,10 @@ module MCP
 
       class IllegalStateTransition < StandardError; end
 
+      # Raised when a task reuses an `inputRequests` key. Each key MUST be unique over the lifetime of a single task (SEP-2663),
+      # so that `inputResponses` keyed by the same identifier always refer to the request the client expects.
+      class DuplicateInputRequestKey < StandardError; end
+
       attr_reader :task_id,
         :request_method,
         :owner,
@@ -52,6 +56,10 @@ module MCP
         @error = nil
         @cancelled = false
         @on_change = nil
+        @outstanding_input_requests = {}
+        @input_responses = {}
+        @seen_input_request_keys = {}
+        @request_state = nil
         @monitor = Monitor.new
         @cond = @monitor.new_cond
       end
@@ -137,6 +145,65 @@ module MCP
         Time.now.utc > @created_at + (@ttl_ms / 1000.0)
       end
 
+      # Parks the task on client input: records the outstanding `inputRequests` (already in wire form, `{ key => { method:, params: } }`)
+      # and transitions to `input_required`. Keys must be unique over the task's lifetime.
+      def await_input!(input_requests, request_state = nil)
+        @monitor.synchronize do
+          input_requests.each_key do |key|
+            if @seen_input_request_keys.key?(key)
+              raise DuplicateInputRequestKey, "inputRequests key already used over this task's lifetime: #{key.inspect}"
+            end
+
+            @seen_input_request_keys[key] = true
+          end
+
+          @outstanding_input_requests = input_requests.dup
+          @request_state = request_state
+          transition_to(STATUS_INPUT_REQUIRED)
+        end
+
+        @on_change&.call(self)
+      end
+
+      # Merges client `inputResponses` (SEP-2663 `tasks/update`): responses for keys that are not currently outstanding are ignored,
+      # and a partial set keeps the task in `input_required`. Returns `true` when every outstanding request is answered and the task
+      # resumed `working`.
+      def supply_input!(input_responses)
+        resumed = @monitor.synchronize do
+          next unless @status == STATUS_INPUT_REQUIRED
+
+          input_responses.each do |key, response|
+            key = key.to_s
+            next unless @outstanding_input_requests.key?(key)
+
+            @input_responses[key] = response
+            @outstanding_input_requests.delete(key)
+          end
+          @last_updated_at = Time.now.utc
+          next false unless @outstanding_input_requests.empty?
+
+          transition_to(STATUS_WORKING)
+          true
+        end
+        return false if resumed.nil?
+
+        @on_change&.call(self)
+
+        resumed
+      end
+
+      # The responses accumulated so far, keyed like the earlier `inputRequests`.
+      # Handlers read them on the re-run via `server_context.input_responses`.
+      def input_responses_snapshot
+        @monitor.synchronize { @input_responses.empty? ? nil : @input_responses.dup }
+      end
+
+      # The `requestState` the handler returned with its latest `input_required` result, handed back to it
+      # on the re-run. Inside a task it never travels to the client, so it is kept as the handler gave it.
+      def request_state
+        @monitor.synchronize { @request_state }
+      end
+
       def wait_for_terminal
         @monitor.synchronize do
           @cond.wait_until { terminal? }
@@ -162,8 +229,9 @@ module MCP
       end
 
       # The SEP-2663 `DetailedTask` wire shape used by `tasks/get`: the `Task` fields plus the status-specific member
-      # (`result` when completed, `error` when failed). A tool result with `isError: true` is a `completed` task,
-      # so it appears under `result`; `failed` is reserved for JSON-RPC errors.
+      # (`result` when completed, `error` when failed, all outstanding `inputRequests` when input_required).
+      # A tool result with `isError: true` is a `completed` task, so it appears under `result`;
+      # `failed` is reserved for JSON-RPC errors.
       def to_detailed_hash
         @monitor.synchronize do
           detailed = to_wire_hash
@@ -173,6 +241,8 @@ module MCP
             detailed[:result] = @result
           when STATUS_FAILED
             detailed[:error] = @error
+          when STATUS_INPUT_REQUIRED
+            detailed[:inputRequests] = @outstanding_input_requests.dup
           end
 
           detailed
