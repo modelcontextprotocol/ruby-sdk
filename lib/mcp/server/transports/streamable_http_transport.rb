@@ -5,6 +5,7 @@ require "set"
 require "timeout"
 require_relative "../../duration"
 require_relative "../../result_type"
+require_relative "../../tasks"
 require_relative "../../transport"
 require_relative "../subscription_bus"
 
@@ -65,6 +66,10 @@ module MCP
         # short it is, so the count is bounded as well. Like `MAX_JSON_NESTING`, it is a structural limit applied
         # whatever `max_resource_subscription_bytes` is, including `nil`.
         MAX_RESOURCE_SUBSCRIPTION_URIS = 1_024
+
+        # Bound on the number of distinct task ids one `subscriptions/listen` request may name in `taskIds` (SEP-2663),
+        # for the same reason.
+        MAX_TASK_ID_SUBSCRIPTIONS = 1_024
 
         # Distinguishes "argument omitted, apply the secure default" from an explicit `nil` (opt out of expiry).
         UNSET_IDLE_TIMEOUT = Object.new.freeze
@@ -526,6 +531,10 @@ module MCP
           Methods::TOOLS_CALL => :name,
           Methods::RESOURCES_READ => :uri,
           Methods::PROMPTS_GET => :name,
+          # The tasks methods mirror `params.taskId` (SEP-2663).
+          Methods::TASKS_GET => :taskId,
+          Methods::TASKS_UPDATE => :taskId,
+          Methods::TASKS_CANCEL => :taskId,
         }.freeze
         NAME_BEARING_METHODS = NAME_MEMBER_BY_METHOD.keys.freeze
 
@@ -700,6 +709,10 @@ module MCP
               report_subscription_bus_failure(e, "Subscription bus publish failed")
             end
           end
+
+          # `notifications/tasks` is subscription-gated (SEP-2663): clients opt in per task id via `subscriptions/listen`,
+          # so it never broadcasts on legacy streams.
+          return true if method == Methods::NOTIFICATIONS_TASKS
 
           notification = {
             jsonrpc: "2.0",
@@ -1588,6 +1601,26 @@ module MCP
             )
           end
 
+          if (problem = task_ids_problem(filter))
+            return json_rpc_error_response(
+              status: 400,
+              code: JsonRpcHandler::ErrorCode::INVALID_PARAMS,
+              message: "Invalid params: subscriptions/listen #{problem}",
+              id: request_id,
+            )
+          end
+
+          # Requesting task status notifications requires the tasks extension in the request's client capabilities (SEP-2663 MUST).
+          if filter[:taskIds] && !Tasks.declared_by_client?(envelope.client_capabilities)
+            return json_rpc_error_response(
+              status: 400,
+              code: ErrorCodes::MISSING_REQUIRED_CLIENT_CAPABILITY,
+              message: "Missing required client capability",
+              data: { requiredCapabilities: Tasks.required_capabilities },
+              id: request_id,
+            )
+          end
+
           # Best-effort cap check before committing to the SSE response; the registration inside
           # `listen_sse_body` re-checks atomically for the race between two concurrent listens
           # crossing the cap together.
@@ -1711,15 +1744,16 @@ module MCP
             # delivery looks each notification's URI up in constant time, so neither the matching cost nor the lock hold grows with
             # the number of URIs a stream named. The entry does not keep the Array the acknowledgement echoes; that one lives only as long as
             # the host keeps this response body.
-            entry_filter = honored.reject { |name, _value| name == :resourceSubscriptions }
+            entry_filter = honored.reject { |name, _value| name == :resourceSubscriptions || name == :taskIds }
             resource_uris = Set.new(honored[:resourceSubscriptions] || []).freeze
+            task_ids = Set.new(honored[:taskIds] || []).freeze
 
             @mutex.synchronize do
               unless @max_listen_subscriptions && @listen_subscriptions.size >= @max_listen_subscriptions
                 # The expiry of the token that authenticated the listen request is kept with the stream
                 # so the keepalive loop and the delivery path can close the stream once that token expires.
                 subscription = {
-                  request_id: request_id, stream: stream, filter: entry_filter, resource_uris: resource_uris, active: false,
+                  request_id: request_id, stream: stream, filter: entry_filter, resource_uris: resource_uris, task_ids: task_ids, active: false,
                   write_mutex: Mutex.new, keepalive_wakeup: ConditionVariable.new,
                   expires_at: stream_token_expiry(auth_info),
                 }
@@ -1870,6 +1904,14 @@ module MCP
             honored[:resourceSubscriptions] = uris unless uris.empty?
           end
 
+          # `notifications/tasks` per task id (SEP-2663), honored only when the server declares the tasks extension,
+          # and only for the tasks of the principal that listens: the notification carries the task's result.
+          task_ids = filter[:taskIds]
+          if capabilities.dig(:extensions, Tasks::EXTENSION_ID) && task_ids.is_a?(Array) && !task_ids.empty?
+            owned = @server.owned_task_ids(task_ids, auth_info: auth_info)
+            honored[:taskIds] = owned unless owned.empty?
+          end
+
           honored
         end
 
@@ -1895,6 +1937,20 @@ module MCP
           return if distinct.sum(&:bytesize) <= @max_resource_subscription_bytes
 
           "`resourceSubscriptions` exceeds #{@max_resource_subscription_bytes} bytes"
+        end
+
+        # Checks a listen filter's `taskIds` (SEP-2663) the way `resource_subscriptions_problem` checks `resourceSubscriptions`:
+        # an array of strings, of at most `MAX_TASK_ID_SUBSCRIPTIONS` distinct ids. Returns the problem to report or `nil`.
+        def task_ids_problem(filter)
+          return unless filter.key?(:taskIds)
+
+          task_ids = filter[:taskIds]
+          unless task_ids.is_a?(Array) && task_ids.all? { |task_id| task_id.is_a?(String) }
+            return "`taskIds` must be an array of strings"
+          end
+          return if task_ids.uniq.size <= MAX_TASK_ID_SUBSCRIPTIONS
+
+          "`taskIds` exceeds #{MAX_TASK_ID_SUBSCRIPTIONS} ids"
         end
 
         # Reads a nested capability flag tolerating both symbol and string keys, since user-supplied capability hashes arrive
@@ -1944,6 +2000,8 @@ module MCP
             deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_RESOURCES_LIST_CHANGED, nil)
           when Subscriptions::ResourceUpdated
             deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_RESOURCES_UPDATED, { uri: event.uri })
+          when Subscriptions::TaskStatusChanged
+            deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_TASKS, event.task)
           end
         end
 
@@ -1952,7 +2010,9 @@ module MCP
         # (not the requested one) enforces the MUST NOT-send-unrequested-types rule.
         def deliver_to_listen_subscriptions(method, params)
           field = LISTEN_FILTER_FIELDS[method]
-          return if field.nil? && method != Methods::NOTIFICATIONS_RESOURCES_UPDATED
+          if field.nil? && method != Methods::NOTIFICATIONS_RESOURCES_UPDATED && method != Methods::NOTIFICATIONS_TASKS
+            return
+          end
 
           # Only the snapshot of active entries is taken under `@mutex`, one pass over the entries as before;
           # the matching and the stream writes happen outside it, so neither the number of URIs the streams named
@@ -1980,13 +2040,22 @@ module MCP
           end
 
           uri = params.is_a?(Hash) ? params[:uri] || params["uri"] : nil
+          task_id = params.is_a?(Hash) ? params[:taskId] || params["taskId"] : nil
           matched = candidates.select do |_key, subscription|
-            field ? subscription[:filter][field] : subscription[:resource_uris].include?(uri)
+            if field
+              subscription[:filter][field]
+            elsif method == Methods::NOTIFICATIONS_TASKS
+              subscription[:task_ids].include?(task_id)
+            else
+              subscription[:resource_uris].include?(uri)
+            end
           end
 
           matched.each do |subscription_key, subscription|
             meta = { RequestEnvelope::SUBSCRIPTION_ID_META_KEY.to_sym => subscription[:request_id] }
-            notification_params = (params || {}).merge(_meta: meta)
+            # Params that crossed a bus as JSON may carry a `"_meta"` of their own under a String key. Merged with the Symbol key below,
+            # the frame would hold two `_meta` members, which the JSON generator refuses or writes twice.
+            notification_params = (params || {}).reject { |key, _value| key == "_meta" }.merge(_meta: meta)
             notification = { jsonrpc: "2.0", method: method, params: notification_params }
 
             begin

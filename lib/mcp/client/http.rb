@@ -23,6 +23,9 @@ module MCP
       PROTOCOL_VERSION_HEADER = "MCP-Protocol-Version"
       METHOD_HEADER = "Mcp-Method"
       NAME_HEADER = "Mcp-Name"
+      # The SEP-2663 task methods, which `Mcp-Name` names by `params.taskId`.
+      TASK_METHODS = [MCP::Methods::TASKS_GET, MCP::Methods::TASKS_UPDATE, MCP::Methods::TASKS_CANCEL].freeze
+      private_constant :TASK_METHODS
       LAST_EVENT_ID_HEADER = "Last-Event-ID"
 
       # SEP-1699 reconnection tuning: the SSE `retry:` field from the server takes precedence;
@@ -828,6 +831,8 @@ module MCP
       # can route and inspect requests without parsing the body. `Mcp-Name` comes from `params.name`
       # (tools, prompts) or, when absent, `params.uri` (resources). A `resources/read` is named by its `uri`
       # whatever else its `params` carry, since that is the member the server checks the header against.
+      # The SEP-2663 tasks methods are named by `params.taskId` whatever else their `params` carry, which they MUST set
+      # so intermediaries can route polls to the instance holding the task state.
       #
       # https://modelcontextprotocol.io/specification/draft/basic/transports/streamable-http#request-metadata
       def request_metadata_headers(method, params)
@@ -835,8 +840,12 @@ module MCP
 
         metadata_headers = { METHOD_HEADER => method }
         if params.is_a?(Hash)
-          name = params[:name] || params["name"] unless method == MCP::Methods::RESOURCES_READ
-          name = params[:uri] || params["uri"] unless name.is_a?(String)
+          if TASK_METHODS.include?(method)
+            name = params[:taskId] || params["taskId"]
+          else
+            name = params[:name] || params["name"] unless method == MCP::Methods::RESOURCES_READ
+            name = params[:uri] || params["uri"] unless name.is_a?(String)
+          end
           metadata_headers[NAME_HEADER] = encode_header_value(name) if name.is_a?(String)
 
           if method == MCP::Methods::TOOLS_CALL && (declarations = @mcp_param_declarations[params[:name] || params["name"]])

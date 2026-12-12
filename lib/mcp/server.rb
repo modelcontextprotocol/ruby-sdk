@@ -303,6 +303,7 @@ module MCP
       elsif task_store || task_executor
         raise ArgumentError, "task_store/task_executor require task_augmentation to enable the tasks extension"
       end
+      @task_manager&.on_status_change { |task| notify_task_status(task) }
 
       validate_tool_names!(tools.map(&:name_value))
       validate!
@@ -491,6 +492,34 @@ module MCP
       end
 
       @cache_scope = cache_scope
+    end
+
+    # Pushes a `notifications/tasks` status update (SEP-2663) carrying the complete `DetailedTask`.
+    # Delivery is subscription-gated: only transports serving `subscriptions/listen` can honor the contract that
+    # clients subscribe to task notifications, so other transports (e.g. stdio) stay silent and clients poll `tasks/get` instead.
+    def notify_task_status(task)
+      return unless @transport
+      return unless @transport.respond_to?(:serves_subscriptions_listen?) && @transport.serves_subscriptions_listen?
+
+      # String keys, as in `notify_log_message`: Ruby 2.7 reads a last argument whose keys are all Symbols
+      # as the keywords of the transport's `send_notification`, which then refuses them.
+      @transport.send_notification(Methods::NOTIFICATIONS_TASKS, task.to_detailed_hash.transform_keys(&:to_s))
+    rescue => e
+      report_exception(e, { notification: Methods::NOTIFICATIONS_TASKS, task_id: task.task_id })
+    end
+
+    # The task ids of a `subscriptions/listen` filter that the caller may follow: those of tasks that exist and
+    # were created by the principal of the listen request. An id of someone else's task is left out exactly like
+    # an unknown one. Public only so that `StreamableHTTPTransport` can call it.
+    #
+    # @api private
+    # @param task_ids [Array<String>] The `taskIds` of a `subscriptions/listen` request.
+    # @param auth_info [MCP::Server::OAuth::AccessToken, nil] The token that authenticated that request.
+    # @return [Array<String>]
+    def owned_task_ids(task_ids, auth_info: nil)
+      return [] unless @task_manager
+
+      @task_manager.owned_task_ids(task_ids.uniq, owner: task_owner(auth_info))
     end
 
     def notify_tools_list_changed

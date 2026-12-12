@@ -250,6 +250,13 @@ module MCP
       assert_equal({ resultType: "complete" }, result)
     end
 
+    test "status notifications are honored for a task by the server that runs it only" do
+      task_id = @first.handle(tool_call(text: "mine")).dig(:result, :taskId)
+
+      assert_equal [task_id], @first.owned_task_ids([task_id])
+      assert_empty @second.owned_task_ids([task_id])
+    end
+
     test "a task whose record cannot be written is not created, and its place is given back" do
       server = build_server(max_tasks: 1)
       @store.failing = true

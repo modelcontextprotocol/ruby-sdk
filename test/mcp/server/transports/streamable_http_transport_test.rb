@@ -9092,6 +9092,231 @@ module MCP
           refute @transport.instance_variable_get(:@sessions).key?(broken_session_id)
         end
 
+        test "subscriptions/listen honors taskIds for a tasks-serving server and declaring client" do
+          transport = tasks_transport
+          task_id = start_task(transport)
+          io = open_listen_stream(
+            id: "listen-1",
+            notifications: { taskIds: [task_id, task_id, "no-such-task"] },
+            transport: transport,
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+
+          # Only a task that exists is honored, once.
+          ack = sse_events(io)[0]
+          assert_equal({ "taskIds" => [task_id] }, ack.dig("params", "notifications"))
+        ensure
+          transport.close
+        end
+
+        test "subscriptions/listen honors taskIds for the principal that created the task only" do
+          transport = tasks_transport
+          alice = task_principal("alice")
+          bob = task_principal("bob")
+          create = modern_rack_request(
+            modern_body("tools/call", { name: "answer", arguments: {} }, capabilities: TASKS_CLIENT_CAPABILITIES),
+          )
+          create.env[MCP::Server::OAuth::ENV_KEY] = alice
+          task_id = JSON.parse(transport.handle_request(create)[2][0]).dig("result", "taskId")
+
+          streams = { alice => nil, bob => nil, nil => nil }
+          streams.each_key do |principal|
+            listen = modern_rack_request(
+              modern_listen_body(
+                id: "listen-#{principal&.subject || "anonymous"}",
+                params: { notifications: { taskIds: [task_id] } },
+                capabilities: TASKS_CLIENT_CAPABILITIES,
+              ),
+            )
+            listen.env[MCP::Server::OAuth::ENV_KEY] = principal if principal
+            response = transport.handle_request(listen)
+            streams[principal] = StringIO.new
+            response[2].call(streams[principal])
+          end
+
+          @gated_executor.run!
+
+          assert_equal({ "taskIds" => [task_id] }, sse_events(streams[alice])[0].dig("params", "notifications"))
+          assert_equal(["notifications/subscriptions/acknowledged", "notifications/tasks"], sse_events(streams[alice]).map { |event| event["method"] })
+          [bob, nil].each do |other|
+            events = sse_events(streams[other])
+
+            assert_equal({}, events[0].dig("params", "notifications"))
+            assert_equal(1, events.size, "another principal received the task's notification")
+          end
+        ensure
+          transport.close
+        end
+
+        test "subscriptions/listen refuses taskIds that is not an array of strings" do
+          transport = tasks_transport
+
+          [[1, nil, {}], "task-a", nil, [["task-a"]]].each do |task_ids|
+            response = transport.handle_request(modern_rack_request(
+              modern_listen_body(id: "listen-1", params: { notifications: { taskIds: task_ids } }, capabilities: TASKS_CLIENT_CAPABILITIES),
+            ))
+
+            assert_equal(400, response[0], "taskIds: #{task_ids.inspect}")
+            body = JSON.parse(response[2][0])
+            assert_equal(-32602, body.dig("error", "code"))
+            assert_equal("Invalid params: subscriptions/listen `taskIds` must be an array of strings", body.dig("error", "message"))
+          end
+        ensure
+          transport.close
+        end
+
+        test "subscriptions/listen refuses more taskIds than MAX_TASK_ID_SUBSCRIPTIONS" do
+          transport = tasks_transport
+          limit = StreamableHTTPTransport::MAX_TASK_ID_SUBSCRIPTIONS
+          at_limit = Array.new(limit) { |index| "task-#{index}" }
+
+          accepted = transport.handle_request(modern_rack_request(
+            modern_listen_body(id: "listen-1", params: { notifications: { taskIds: at_limit + at_limit } }, capabilities: TASKS_CLIENT_CAPABILITIES),
+          ))
+          refused = transport.handle_request(modern_rack_request(
+            modern_listen_body(id: "listen-2", params: { notifications: { taskIds: at_limit + ["one-more"] } }, capabilities: TASKS_CLIENT_CAPABILITIES),
+          ))
+
+          assert_equal(200, accepted[0])
+          assert_equal(400, refused[0])
+          assert_equal("Invalid params: subscriptions/listen `taskIds` exceeds #{limit} ids", JSON.parse(refused[2][0]).dig("error", "message"))
+        ensure
+          transport.close
+        end
+
+        test "subscriptions/listen omits taskIds when the server does not serve the tasks extension" do
+          io = open_listen_stream(
+            id: "listen-1",
+            notifications: { toolsListChanged: true, taskIds: ["task-a"] },
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+
+          ack = sse_events(io)[0]
+          assert_equal({ "toolsListChanged" => true }, ack.dig("params", "notifications"))
+        end
+
+        test "subscriptions/listen rejects a taskIds filter without the tasks extension declared" do
+          transport = tasks_transport
+          response = transport.handle_request(modern_rack_request(
+            modern_listen_body(id: "listen-1", params: { notifications: { taskIds: ["task-a"] } }),
+          ))
+
+          assert_equal(400, response[0])
+          body = JSON.parse(response[2][0])
+          assert_equal(-32021, body.dig("error", "code"))
+          assert_equal(
+            { "extensions" => { "io.modelcontextprotocol/tasks" => {} } },
+            body.dig("error", "data", "requiredCapabilities"),
+          )
+        ensure
+          transport.close
+        end
+
+        test "notifications/tasks reaches only subscriptions listening for the task id" do
+          transport = tasks_transport
+
+          task_id = start_task(transport)
+          matching = open_listen_stream(
+            id: "listen-match",
+            notifications: { taskIds: [task_id] },
+            transport: transport,
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+          other = open_listen_stream(
+            id: "listen-other",
+            notifications: { taskIds: ["unrelated-task"] },
+            transport: transport,
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+
+          @gated_executor.run!
+
+          matching_events = sse_events(matching)
+          assert_equal(2, matching_events.size)
+          notification = matching_events[1]
+          assert_equal("notifications/tasks", notification["method"])
+          assert_equal(task_id, notification.dig("params", "taskId"))
+          assert_equal("completed", notification.dig("params", "status"))
+          assert_equal("42", notification.dig("params", "result", "content", 0, "text"))
+          assert_equal("listen-match", notification.dig("params", "_meta", "io.modelcontextprotocol/subscriptionId"))
+
+          assert_equal(1, sse_events(other).size)
+        ensure
+          transport.close
+        end
+
+        test "notifications/tasks whose params crossed a bus with a String _meta carries one _meta" do
+          transport = tasks_transport
+          task_id = start_task(transport)
+          stream = open_listen_stream(
+            id: "listen-1",
+            notifications: { taskIds: [task_id] },
+            transport: transport,
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+
+          task = { "taskId" => task_id, "status" => "working", "_meta" => { "from" => "broker" } }
+          transport.instance_variable_get(:@subscription_bus).publish(Subscriptions::TaskStatusChanged.new(task: task))
+
+          frame = stream.string.lines.grep(/\Adata: /).last
+          notification = JSON.parse(frame.sub("data: ", ""))
+          assert_equal("notifications/tasks", notification["method"])
+          assert_equal(1, frame.scan('"_meta"').size)
+          assert_equal({ "io.modelcontextprotocol/subscriptionId" => "listen-1" }, notification.dig("params", "_meta"))
+        ensure
+          transport.close
+        end
+
+        test "notifications/tasks never broadcasts on legacy session streams" do
+          transport = tasks_transport
+
+          # A legacy session with an open GET SSE stream, the legacy broadcast target.
+          init_request = create_rack_request(
+            "POST",
+            "/",
+            { "CONTENT_TYPE" => "application/json" },
+            { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params(protocolVersion: "2025-11-25") }.to_json,
+          )
+          session_id = transport.handle_request(init_request)[1]["mcp-session-id"]
+          get_request = create_rack_request(
+            "GET",
+            "/",
+            { "HTTP_ACCEPT" => "text/event-stream", "HTTP_MCP_SESSION_ID" => session_id },
+            nil,
+          )
+          legacy_io = StringIO.new
+          transport.handle_request(get_request)[2].call(legacy_io)
+
+          start_task(transport)
+          @gated_executor.run!
+
+          assert_empty(sse_events(legacy_io))
+        ensure
+          transport.close
+        end
+
+        test "modern POST validates the Mcp-Name header against params.taskId for tasks methods" do
+          transport = tasks_transport
+          task_id = start_task(transport)
+          @gated_executor.run!
+
+          mismatched = transport.handle_request(modern_rack_request(
+            modern_body("tasks/get", { taskId: task_id }, capabilities: TASKS_CLIENT_CAPABILITIES),
+            headers: { "HTTP_MCP_NAME" => "other-task" },
+          ))
+          assert_equal(400, mismatched[0])
+          assert_equal(-32020, JSON.parse(mismatched[2][0]).dig("error", "code"))
+
+          matching = transport.handle_request(modern_rack_request(
+            modern_body("tasks/get", { taskId: task_id }, capabilities: TASKS_CLIENT_CAPABILITIES),
+            headers: { "HTTP_MCP_NAME" => task_id },
+          ))
+          assert_equal(200, matching[0])
+          assert_equal("completed", JSON.parse(matching[2][0]).dig("result", "status"))
+        ensure
+          transport.close
+        end
+
         test "subscriptions/listen closes gracefully with a SubscriptionsListenResult on transport close" do
           io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true })
 
@@ -10053,6 +10278,58 @@ module MCP
         end
 
         # Builds a POST request routed to the modern path via the `MCP-Protocol-Version` header.
+        # Client capabilities declaring the SEP-2663 tasks extension.
+        TASKS_CLIENT_CAPABILITIES = { extensions: { MCP::Tasks::EXTENSION_ID => {} } }.freeze
+
+        # Runs each task work block on demand so tests control when the task
+        # finishes (and when its `notifications/tasks` fires).
+        class GatedExecutor < Server::TaskExecutor
+          def initialize
+            super
+            @blocks = Queue.new
+          end
+
+          def execute(&block)
+            @blocks << block
+          end
+
+          def run!
+            @blocks.pop.call until @blocks.empty?
+          end
+        end
+
+        # A transport whose server answers every `tools/call` with a task
+        # (SEP-2663), executing the work through `@gated_executor`.
+        def tasks_transport
+          tool = Tool.define(name: "answer") do |**|
+            Tool::Response.new([{ type: "text", text: "42" }])
+          end
+          @gated_executor = GatedExecutor.new
+          server = Server.new(
+            name: "tasks_test",
+            tools: [tool],
+            task_augmentation: ->(_request) { true },
+            task_executor: @gated_executor,
+          )
+          StreamableHTTPTransport.new(server)
+        end
+
+        def task_principal(subject)
+          MCP::Server::OAuth::AccessToken.new(token: "token-of-#{subject}", client_id: "app", subject: subject, issuer: "https://as.example")
+        end
+
+        # Issues a task-augmented `tools/call` on the modern path and returns
+        # the created `taskId` (the work stays queued in `@gated_executor`).
+        def start_task(transport)
+          response = transport.handle_request(modern_rack_request(
+            modern_body("tools/call", { name: "answer", arguments: {} }, capabilities: TASKS_CLIENT_CAPABILITIES),
+          ))
+          assert_equal(200, response[0])
+          body = JSON.parse(response[2][0])
+          assert_equal("task", body.dig("result", "resultType"))
+          body.dig("result", "taskId")
+        end
+
         # Mirrors what a conforming modern client sends: `Mcp-Method` is required on every modern POST
         # and `Mcp-Name` on a name-bearing method whose body carries a target name, so both default to
         # the body's values. Pass `method_header: nil` / `name_header: nil` to omit one
@@ -10069,7 +10346,7 @@ module MCP
           derived_method = method_header == :from_body ? parsed&.dig("method") : method_header
           derived_name = if name_header == :from_body
             if StreamableHTTPTransport::NAME_BEARING_METHODS.include?(parsed&.dig("method"))
-              parsed.dig("params", "name") || parsed.dig("params", "uri")
+              parsed.dig("params", "name") || parsed.dig("params", "uri") || parsed.dig("params", "taskId")
             end
           else
             name_header
@@ -10097,7 +10374,7 @@ module MCP
           }.to_json
         end
 
-        def modern_listen_body(id:, params:)
+        def modern_listen_body(id:, params:, capabilities: {})
           {
             jsonrpc: "2.0",
             method: "subscriptions/listen",
@@ -10106,7 +10383,7 @@ module MCP
               _meta: {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientInfo": { name: "modern_client", version: "2.0" },
-                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientCapabilities": capabilities,
               },
             ),
           }.to_json
@@ -10114,9 +10391,9 @@ module MCP
 
         # Opens a `subscriptions/listen` stream on the modern path and returns the StringIO
         # backing the SSE stream (already carrying the acknowledgement event).
-        def open_listen_stream(id:, notifications:, transport: @transport)
+        def open_listen_stream(id:, notifications:, transport: @transport, capabilities: {})
           response = transport.handle_request(modern_rack_request(
-            modern_listen_body(id: id, params: { notifications: notifications }),
+            modern_listen_body(id: id, params: { notifications: notifications }, capabilities: capabilities),
           ))
 
           assert_equal(200, response[0])

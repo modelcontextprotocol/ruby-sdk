@@ -32,6 +32,8 @@ module MCP
     ensure_capability_does_not_raise_for Methods::TASKS_GET
     ensure_capability_does_not_raise_for Methods::TASKS_UPDATE
     ensure_capability_does_not_raise_for Methods::TASKS_CANCEL
+    # Subscription-gated at the transport (`subscriptions/listen` taskIds filter).
+    ensure_capability_does_not_raise_for Methods::NOTIFICATIONS_TASKS
 
     ensure_capability_raises_error_for Methods::PROMPTS_LIST, required_capability_name: "prompts"
     ensure_capability_raises_error_for Methods::PROMPTS_GET, required_capability_name: "prompts"

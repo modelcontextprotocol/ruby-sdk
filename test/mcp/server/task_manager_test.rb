@@ -289,6 +289,86 @@ module MCP
         assert_empty @manager.instance_variable_get(:@works)
       end
 
+      test "owned_task_ids keeps the ids of tasks that exist and belong to the owner" do
+        alice = ["https://as.example", "alice", "app"]
+        mine = @manager.create_task(method: Methods::TOOLS_CALL, owner: alice) { |_task| { content: [] } }
+        other = @manager.create_task(method: Methods::TOOLS_CALL, owner: ["https://as.example", "bob", "app"]) { |_task| { content: [] } }
+        anonymous = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        ids = [mine.task_id, other.task_id, anonymous.task_id, "no-such-task", 7]
+
+        assert_equal [mine.task_id], @manager.owned_task_ids(ids, owner: alice)
+        assert_equal [anonymous.task_id], @manager.owned_task_ids(ids)
+      end
+
+      test "a status change is still recorded when the callback and the reporter raise" do
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(_exception, _context) { raise "reporter is down" },
+        )
+        manager.on_status_change { |_task| raise "subscriber is gone" }
+
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        assert_equal Task::STATUS_COMPLETED, task.status
+      end
+
+      test "a running task that expires emits its cancellation" do
+        changes = []
+        executor = Class.new(TaskExecutor) { def execute(&block); end }.new
+        manager = TaskManager.new(executor: executor, ttl_ms: 5)
+        manager.on_status_change { |changed| changes << [changed.task_id, changed.status] }
+        stale = manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+        sleep 0.05
+
+        assert_raises(TaskManager::TaskNotFound) { manager.get_task(task_id: stale.task_id) }
+
+        assert_equal [[stale.task_id, Task::STATUS_CANCELLED]], changes
+      end
+
+      test "expired tasks are all stopped and forgotten before the first is announced" do
+        executor = Class.new(TaskExecutor) { def execute(&block); end }.new
+        manager = TaskManager.new(executor: executor, ttl_ms: 5)
+        stale = Array.new(3) { manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } } }
+        seen = []
+        manager.on_status_change do |_task|
+          seen << [stale.map(&:cancelled?), manager.instance_variable_get(:@works).size]
+          raise NotImplementedError, "the subscriber is broken"
+        end
+        sleep 0.05
+
+        assert_raises(TaskManager::TaskNotFound) { manager.get_task(task_id: stale.first.task_id) }
+
+        # Each announcement, the first included, sees all three already stopped and no work block left,
+        # and a callback that raises does not keep the others from being announced.
+        assert_equal [[[true, true, true], 0]] * 3, seen
+      end
+
+      test "a task whose work could not be scheduled is announced as failed" do
+        executor = Class.new(TaskExecutor) do
+          def execute(&block)
+            raise ThreadError, "can't create Thread"
+          end
+        end.new
+        manager = TaskManager.new(executor: executor)
+        changes = []
+        manager.on_status_change { |changed| changes << changed.status }
+
+        manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        assert_equal [Task::STATUS_FAILED], changes
+        assert_empty manager.instance_variable_get(:@works)
+      end
+
+      test "a cancellation that loses to a completion emits no second status change" do
+        changes = []
+        @manager.on_status_change { |changed| changes << changed.status }
+        task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| { content: [] } }
+
+        @manager.cancel_task(task_id: task.task_id)
+
+        assert_equal [Task::STATUS_COMPLETED], changes
+      end
+
       test "a task is found by its owner only" do
         alice = ["https://as.example", "alice", "app"]
         bob = ["https://as.example", "bob", "app"]
@@ -463,6 +543,54 @@ module MCP
         assert_raises(TaskManager::TaskNotFound) do
           @manager.update_task(task_id: "missing", input_responses: {})
         end
+      end
+
+      test "on_status_change fires for park, resume, and completion" do
+        statuses = []
+        @manager.on_status_change { |task| statuses << task.status }
+
+        task = @manager.create_task(method: Methods::TOOLS_CALL) do |t|
+          if t.input_responses_snapshot
+            { content: [] }
+          else
+            t.await_input!("who" => { method: "elicitation/create" })
+            TaskManager::AWAITING_INPUT
+          end
+        end
+
+        @manager.update_task(task_id: task.task_id, input_responses: { "who" => { action: "accept" } })
+
+        assert_equal [Task::STATUS_INPUT_REQUIRED, Task::STATUS_WORKING, Task::STATUS_COMPLETED], statuses
+      end
+
+      test "on_status_change fires on cancellation and failure" do
+        statuses = []
+        @manager.on_status_change { |task| statuses << task.status }
+
+        @manager.create_task(method: Methods::TOOLS_CALL) { |_t| raise "boom" }
+
+        parked = @manager.create_task(method: Methods::TOOLS_CALL) do |t|
+          t.await_input!("k" => { method: "elicitation/create" })
+          TaskManager::AWAITING_INPUT
+        end
+        @manager.cancel_task(task_id: parked.task_id)
+
+        assert_equal [Task::STATUS_FAILED, Task::STATUS_INPUT_REQUIRED, Task::STATUS_CANCELLED], statuses
+      end
+
+      test "an on_status_change callback that raises is reported and does not break the task" do
+        reported = []
+        manager = TaskManager.new(
+          executor: TaskExecutor::Synchronous.new,
+          exception_reporter: ->(exception, context) { reported << [exception, context] },
+        )
+        manager.on_status_change { |_task| raise "listener boom" }
+
+        task = manager.create_task(method: Methods::TOOLS_CALL) { |_t| { content: [] } }
+
+        assert_equal Task::STATUS_COMPLETED, task.status
+        assert_equal 1, reported.size
+        assert_equal "listener boom", reported.first.first.message
       end
 
       test "cancel_task flips cooperative flag and transitions cancelled with async executor" do

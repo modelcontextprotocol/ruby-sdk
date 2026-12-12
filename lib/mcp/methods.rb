@@ -66,6 +66,9 @@ module MCP
     NOTIFICATIONS_PROGRESS = "notifications/progress"
     NOTIFICATIONS_CANCELLED = "notifications/cancelled"
     NOTIFICATIONS_ELICITATION_COMPLETE = "notifications/elicitation/complete"
+    # Task status change notification (SEP-2663): params carry the complete `DetailedTask`.
+    # Subscription-gated - delivered only on `subscriptions/listen` streams whose honored filter includes the task id, never broadcast.
+    NOTIFICATIONS_TASKS = "notifications/tasks"
     # First message on a `subscriptions/listen` stream (SEP-2575): reports the subset
     # of requested notification types the server agreed to honor.
     NOTIFICATIONS_SUBSCRIPTIONS_ACKNOWLEDGED = "notifications/subscriptions/acknowledged"
@@ -118,7 +121,7 @@ module MCP
           require_capability!(method, capabilities, :elicitation)
         when INITIALIZE, PING, SERVER_DISCOVER, NOTIFICATIONS_INITIALIZED, NOTIFICATIONS_ROOTS_LIST_CHANGED,
              NOTIFICATIONS_PROGRESS, NOTIFICATIONS_CANCELLED, NOTIFICATIONS_ELICITATION_COMPLETE,
-             TASKS_GET, TASKS_UPDATE, TASKS_CANCEL
+             TASKS_GET, TASKS_UPDATE, TASKS_CANCEL, NOTIFICATIONS_TASKS
           # No specific capability required. The tasks methods (SEP-2663) are gated by handler registration instead:
           # a server without task support never registers them, so they answer `-32601` like any unknown method.
         end
