@@ -769,6 +769,8 @@ module MCP
     private
 
     def validate!(tools: @tools, prompts: @prompts)
+      raise ArgumentError, "A tool must have a name to be registered. Pass `name:` or use `tool_name` to assign one." if tools.key?(nil)
+
       validate_skills_capabilities!(@capabilities)
 
       # NOTE: The draft protocol version is the next version after 2025-11-25.
