@@ -110,6 +110,13 @@ module MCP
       assert_equal "test_argument", prompt.arguments.first.name
     end
 
+    test "has no name when neither a name nor a constant gives it one" do
+      prompt = Prompt.define(description: "a mock prompt for testing") {}
+
+      assert_nil prompt.name_value
+      refute prompt.to_h.key?(:name)
+    end
+
     test ".define allows definition of simple prompts with a block" do
       prompt = Prompt.define(
         name: "mock_prompt",
