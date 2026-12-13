@@ -1519,7 +1519,7 @@ module MCP
         def mcp_param_header_mismatch(tool, params, request)
           return unless params.is_a?(Hash)
 
-          scan = McpParamHeaders.scan(tool.input_schema.to_h)
+          scan = tool.input_schema.mcp_param_headers
           return unless scan[:valid] && !scan[:declarations].empty?
 
           arguments = params[:arguments] || {}

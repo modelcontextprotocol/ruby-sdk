@@ -256,6 +256,62 @@ module MCP
         schema = InputSchema.new(properties: { foo: { type: "string" } }, required: ["foo"])
         assert_nil(schema.validate_arguments(foo: :bar))
       end
+
+      test "mcp_param_headers reports what McpParamHeaders.scan finds in the schema" do
+        schema = InputSchema.new(
+          properties: {
+            region: { type: "string", "x-mcp-header": "Region" },
+            options: { type: "object", properties: { zone: { type: "string", "x-mcp-header": "Zone" } } },
+          },
+        )
+
+        assert_equal McpParamHeaders.scan(schema.to_h), schema.mcp_param_headers
+        assert_equal(
+          [
+            { path: ["region"], header_name: "Region", type: "string" },
+            { path: ["options", "zone"], header_name: "Zone", type: "string" },
+          ],
+          schema.mcp_param_headers[:declarations],
+        )
+      end
+
+      test "mcp_param_headers reports no declarations for a schema without x-mcp-header" do
+        assert_equal({ valid: true, declarations: [] }, InputSchema.new.mcp_param_headers)
+      end
+
+      test "mcp_param_headers reports the fault of an invalid declaration" do
+        schema = InputSchema.new(
+          properties: {
+            a: { type: "string", "x-mcp-header": "Same" },
+            b: { type: "string", "x-mcp-header": "same" },
+          },
+        )
+
+        assert_equal McpParamHeaders.scan(schema.to_h), schema.mcp_param_headers
+        refute schema.mcp_param_headers[:valid]
+      end
+
+      test "mcp_param_headers scans the schema once and shares a frozen result" do
+        schema = InputSchema.new(properties: { region: { type: "string", "x-mcp-header": "Region" } })
+        expected = McpParamHeaders.scan(schema.to_h)
+        McpParamHeaders.expects(:scan).once.returns(expected)
+
+        scan = schema.mcp_param_headers
+
+        assert_same scan, schema.mcp_param_headers
+        assert_predicate scan, :frozen?
+        assert_predicate scan[:declarations], :frozen?
+        assert_predicate scan[:declarations].first, :frozen?
+        assert_predicate scan[:declarations].first[:path], :frozen?
+      end
+
+      test "mcp_param_headers of a frozen schema is scanned on each read" do
+        schema = InputSchema.new(properties: { region: { type: "string", "x-mcp-header": "Region" } }).freeze
+
+        assert_equal [{ path: ["region"], header_name: "Region", type: "string" }], schema.mcp_param_headers[:declarations]
+        assert_equal schema.mcp_param_headers, schema.mcp_param_headers
+        refute_same schema.mcp_param_headers, schema.mcp_param_headers
+      end
     end
   end
 end

@@ -166,6 +166,29 @@ module MCP
           assert_equal "one", result_text(response)
         end
 
+        test "the input schema of a tool is scanned once, however many calls are checked against it" do
+          scan = McpParamHeaders.scan(@server.tools["regional"].input_schema.to_h)
+          McpParamHeaders.expects(:scan).once.returns(scan)
+
+          agreeing = call_tool({ region: "us-west1" }, { "HTTP_MCP_PARAM_REGION" => "us-west1" })
+          disagreeing = call_tool({ region: "us-west1" }, { "HTTP_MCP_PARAM_REGION" => "us-east1" })
+          nested = call_tool({ options: { zone: "b" } }, { "HTTP_MCP_PARAM_ZONE" => "b" })
+
+          assert_equal '["us-west1", nil, nil, nil]', result_text(agreeing)
+          assert_header_mismatch disagreeing, "Mcp-Param-Region header does not match the `region` argument"
+          assert_equal '[nil, nil, nil, "b"]', result_text(nested)
+        end
+
+        test "a tool whose input schema is replaced is checked on the new schema" do
+          tool = @server.tools["regional"]
+          call_tool({ region: "us-west1" }, { "HTTP_MCP_PARAM_REGION" => "us-west1" })
+
+          tool.input_schema(properties: { region: { type: "string", "x-mcp-header": "Area" } })
+          response = call_tool({ region: "us-west1" }, { "HTTP_MCP_PARAM_REGION" => "us-west1" })
+
+          assert_header_mismatch response, "Mcp-Param-Area header is missing but the request body carries a `region` argument"
+        end
+
         test "an unknown tool is left to the dispatcher" do
           response = call_tool({ region: "x" }, { "HTTP_MCP_PARAM_REGION" => "y" }, name: "nope")
 
