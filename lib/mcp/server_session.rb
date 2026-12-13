@@ -155,15 +155,7 @@ module MCP
     # Sends `notifications/cancelled` to the peer for a previously-issued request.
     # Also unblocks any transport-level `send_request` waiting on a response for `request_id`.
     def cancel_request(request_id:, reason: nil)
-      params = { requestId: request_id }
-      params[:reason] = reason if reason
-      send_to_transport(Methods::NOTIFICATIONS_CANCELLED, params)
-
-      if @transport.respond_to?(:cancel_pending_request)
-        @transport.cancel_pending_request(request_id, reason: reason)
-      end
-    rescue => e
-      MCP.configuration.exception_reporter.call(e, { notification: "cancelled", request_id: request_id })
+      send_peer_cancellation(nested_request_id: request_id, reason: reason)
     end
 
     # Accepts the request either as a positional Hash or as bare keyword arguments (`session.handle(jsonrpc: "2.0", ...)`),
@@ -314,7 +306,13 @@ module MCP
     def send_peer_cancellation(nested_request_id:, related_request_id: nil, reason: nil)
       params = { requestId: nested_request_id }
       params[:reason] = reason if reason
-      send_to_transport(Methods::NOTIFICATIONS_CANCELLED, params, related_request_id: related_request_id)
+
+      # A notification that cannot be sent must not keep the local `send_request` waiting until its timeout.
+      begin
+        send_to_transport(Methods::NOTIFICATIONS_CANCELLED, params, related_request_id: related_request_id)
+      rescue => e
+        MCP.configuration.exception_reporter.call(e, { notification: "cancelled", request_id: nested_request_id })
+      end
 
       if @transport.respond_to?(:cancel_pending_request)
         @transport.cancel_pending_request(nested_request_id, reason: reason)

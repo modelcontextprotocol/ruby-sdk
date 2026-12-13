@@ -445,6 +445,21 @@ module MCP
       assert_nil @session.lookup_in_flight("init-1")
     end
 
+    test "a cancellation notification that cannot be sent is reported and still cancels the pending request" do
+      reported = []
+      MCP.configuration.stubs(:exception_reporter).returns(->(error, context) { reported << [error.message, context] })
+      @mock_transport.define_singleton_method(:send_notification) { |*| raise IOError, "closed" }
+
+      @session.cancel_request(request_id: "direct")
+      @session.send_peer_cancellation(nested_request_id: "nested", related_request_id: "parent")
+
+      assert_equal ["direct", "nested"], @mock_transport.cancelled_request_ids
+      assert_equal [
+        ["closed", { notification: "cancelled", request_id: "direct" }],
+        ["closed", { notification: "cancelled", request_id: "nested" }],
+      ], reported
+    end
+
     test "ServerSession#cancel_request sends notification and cancels pending" do
       @session.cancel_request(request_id: "req-9", reason: "timeout")
 

@@ -3747,6 +3747,48 @@ module MCP
           assert_kind_of MCP::CancelledError, error
         end
 
+        test "send_request with parent_cancellation unblocks when the cancellation cannot be sent to the client" do
+          init_request = create_rack_request(
+            "POST",
+            "/",
+            { "CONTENT_TYPE" => "application/json" },
+            { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params }.to_json,
+          )
+          init_response = @transport.handle_request(init_request)
+          session_id = init_response[1]["mcp-session-id"]
+
+          io = StringIO.new
+          get_request = create_rack_request("GET", "/", { "HTTP_MCP_SESSION_ID" => session_id })
+          response = @transport.handle_request(get_request)
+          response[2].call(io) if response[2].is_a?(Proc)
+
+          sleep(0.1)
+
+          cancellation = MCP::Cancellation.new(request_id: "parent-1")
+          server_session = @transport.instance_variable_get(:@sessions)[session_id][:server_session]
+
+          result_queue = Queue.new
+          Thread.new do
+            @transport.send_request(
+              "sampling/createMessage",
+              { messages: [] },
+              session_id: session_id,
+              parent_cancellation: cancellation,
+              server_session: server_session,
+              timeout: 2,
+            )
+          rescue => e
+            result_queue.push(e)
+          end
+
+          sleep(0.1)
+          # Parsing a request body keeps an invalid byte in a client's reason, and generating JSON from it raises.
+          cancellation.cancel(reason: "stopped \xFF")
+
+          error = result_queue.pop
+          assert_kind_of MCP::CancelledError, error
+        end
+
         test "send_request deregisters on_cancel hook after completion so late parent cancel is a no-op" do
           init_request = create_rack_request(
             "POST",
