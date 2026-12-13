@@ -5460,6 +5460,57 @@ module MCP
       refute Apps.client_supports?(server.client_capabilities)
     end
 
+    test "an MCP Apps HTML resource is listed and served with its _meta.ui without a read handler" do
+      capabilities = Server::Capabilities.new
+      capabilities.support_resources
+      capabilities.support_extensions(Apps.capability)
+      template = Apps.html_resource(
+        uri: "ui://weather-server/dashboard",
+        name: "weather_dashboard",
+        html: "<!DOCTYPE html><html><body>Weather</body></html>",
+        csp: { connect_domains: ["https://api.example.com"] },
+        permissions: [:geolocation],
+        prefers_border: true,
+      )
+      server = Server.new(name: "apps_test", capabilities: capabilities, resources: [template])
+      ui_meta = {
+        ui: {
+          csp: { connectDomains: ["https://api.example.com"] },
+          permissions: { geolocation: {} },
+          prefersBorder: true,
+        },
+      }
+
+      listed = server.handle({ jsonrpc: "2.0", method: "resources/list", id: 1 })
+      read = server.handle({
+        jsonrpc: "2.0",
+        method: "resources/read",
+        id: 2,
+        params: { uri: "ui://weather-server/dashboard" },
+      })
+
+      assert_equal(
+        [{ uri: "ui://weather-server/dashboard", name: "weather_dashboard", mimeType: Apps::RESOURCE_MIME_TYPE, _meta: ui_meta }],
+        listed.dig(:result, :resources),
+      )
+      assert_equal(
+        [
+          {
+            uri: "ui://weather-server/dashboard",
+            mimeType: Apps::RESOURCE_MIME_TYPE,
+            text: "<!DOCTYPE html><html><body>Weather</body></html>",
+            _meta: ui_meta,
+          },
+        ],
+        read.dig(:result, :contents),
+      )
+      # The wire form is what a host parses: camelCase members and empty permission objects.
+      assert_equal(
+        { "ui" => { "csp" => { "connectDomains" => ["https://api.example.com"] }, "permissions" => { "geolocation" => {} }, "prefersBorder" => true } },
+        JSON.parse(JSON.generate(read)).dig("result", "contents", 0, "_meta"),
+      )
+    end
+
     # SEP-2322 makes `resultType` REQUIRED on every result of a 2026-07-28 server;
     # `"complete"` is the standard shape, and legacy results stay unstamped.
     test "modern results carry resultType complete" do
