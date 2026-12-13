@@ -256,6 +256,81 @@ module MCP
       assert_equal(1, update_count)
     end
 
+    def test_wait_task_stops_answering_a_task_that_asks_under_a_new_key_at_every_poll
+      polls = 0
+      updates = 0
+      test = self
+      transport = Object.new
+      transport.define_singleton_method(:send_request) do |request:, **|
+        if request[:method] == "tasks/update"
+          updates += 1
+          test.send(:response_with, { "resultType" => "complete" })
+        else
+          polls += 1
+          # Without a cap the wait would never end, so the transport ends it past the poll the cap allows.
+          raise "The task was polled after the cap on rounds" if polls > 4
+
+          input_requests = { "key-#{polls}" => { "method" => "roots/list", "params" => {} } }
+          test.send(:response_with, test.send(:task_result, "input_required", "inputRequests" => input_requests))
+        end
+      end
+
+      asked = 0
+      client = Client.new(transport: transport, input_required_max_rounds: 3)
+      client.on_roots do
+        asked += 1
+        { "roots" => [] }
+      end
+
+      error = assert_raises(Client::TaskInputRequiredError) { client.wait_task(task_id: TASK_ID) }
+
+      assert_match(/after 3 rounds/, error.message)
+      assert_equal({ "key-4" => { "method" => "roots/list", "params" => {} } }, error.input_requests)
+      assert_equal(3, asked)
+      assert_equal(3, updates)
+    end
+
+    def test_wait_task_returns_a_task_that_ends_after_the_last_round_the_cap_allows
+      ask = ->(key) { { key => { "method" => "roots/list", "params" => {} } } }
+      transport = mock
+      transport.stubs(:send_request).returns(
+        response_with(task_result("input_required", "inputRequests" => ask.call("first"))),
+        response_with({ "resultType" => "complete" }),
+        response_with(task_result("working", "pollIntervalMs" => 1)),
+        # The key answered before is still listed, which is not another round.
+        response_with(task_result("input_required", "inputRequests" => ask.call("first").merge(ask.call("second")))),
+        response_with({ "resultType" => "complete" }),
+        response_with(task_result("completed", "result" => {})),
+      )
+
+      asked = 0
+      client = Client.new(transport: transport, input_required_max_rounds: 2)
+      client.on_roots do
+        asked += 1
+        { "roots" => [] }
+      end
+
+      task = client.wait_task(task_id: TASK_ID)
+
+      assert_equal("completed", task["status"])
+      assert_equal(2, asked)
+    end
+
+    def test_wait_task_asks_no_handler_when_the_cap_on_rounds_is_zero
+      input_requests = { "who" => { "method" => "elicitation/create", "params" => {} } }
+      transport = mock
+      transport.expects(:send_request).returns(
+        response_with(task_result("input_required", "inputRequests" => input_requests)),
+      ).once
+
+      client = Client.new(transport: transport, input_required_max_rounds: 0)
+      client.on_elicitation { flunk("No handler should run with a cap of zero") }
+
+      error = assert_raises(Client::TaskInputRequiredError) { client.wait_task(task_id: TASK_ID) }
+
+      assert_equal(input_requests, error.input_requests)
+    end
+
     def test_wait_task_raises_for_kinds_without_a_handler
       input_requests = { "s1" => { "method" => "sampling/createMessage", "params" => {} } }
       transport = mock

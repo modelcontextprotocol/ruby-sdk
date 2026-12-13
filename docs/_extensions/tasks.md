@@ -212,6 +212,8 @@ or `MCP::Client::TaskTimeoutError` once `timeout:` seconds have passed, which it
 It answers `input_required` tasks with the handlers registered through `on_elicitation`, `on_sampling` and `on_roots`,
 polling again at once after an answer,
 and raises `MCP::Client::TaskInputRequiredError` when no handler matches, leaving `update_task` to the caller.
+It raises the same error when a task asks for input after `input_required_max_rounds` rounds of answers,
+the cap that `MCP::Client.new` takes for [multi round-trip requests](/client/mrtr/).
 
 ## Not implemented yet
 

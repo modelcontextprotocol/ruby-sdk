@@ -817,10 +817,12 @@ module MCP
     # @raise [TaskCancelledError] When the task reaches `cancelled`.
     # @raise [TaskTimeoutError] When `timeout` seconds pass first.
     # @raise [TaskInputRequiredError] When the task reaches `input_required`
-    #   and an outstanding request has no configured handler.
+    #   and an outstanding request has no configured handler, or when the task asks for input
+    #   after `input_required_max_rounds` rounds of answers.
     def wait_task(task_id:, meta: nil, cancellation: nil, timeout: nil)
       deadline = timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
       answered_keys = Set.new
+      input_rounds = 0
 
       loop do
         task = get_task(task_id: task_id, meta: meta, cancellation: cancellation)
@@ -833,7 +835,10 @@ module MCP
         when "cancelled"
           raise TaskCancelledError.new("Task #{task_id} was cancelled", task: task)
         when "input_required"
-          answered = answer_task_input_requests(task_id, task, answered_keys, meta: meta, cancellation: cancellation)
+          answered = answer_task_input_requests(
+            task_id, task, answered_keys, rounds: input_rounds, meta: meta, cancellation: cancellation
+          )
+          input_rounds += 1 if answered
         end
 
         interval_ms = task["pollIntervalMs"]
@@ -1119,10 +1124,20 @@ module MCP
     # and delivers the answers via `tasks/update`. Returns `true` when an update was sent, `false` when every outstanding key
     # was already answered (the update is eventually consistent, so the resumed status may lag behind the poll).
     # A kind without a handler raises `TaskInputRequiredError` for manual driving.
-    def answer_task_input_requests(task_id, task, answered_keys, meta:, cancellation:)
+    def answer_task_input_requests(task_id, task, answered_keys, rounds:, meta:, cancellation:)
       input_requests = task["inputRequests"] || {}
       outstanding = input_requests.reject { |key, _entry| answered_keys.include?(key) }
       return false if outstanding.empty?
+
+      # A server names the keys, so one that asks under a new key at every poll would otherwise have the handlers
+      # called for as long as the task lasts, with no wait in between.
+      if rounds >= @input_required_max_rounds
+        raise TaskInputRequiredError.new(
+          "Task #{task_id} still asked for input after #{@input_required_max_rounds} rounds of answers; " \
+            "respond manually via `update_task` (SEP-2663).",
+          task: task,
+        )
+      end
 
       responses = outstanding.each_with_object({}) do |(key, entry), acc|
         entry_method = entry.is_a?(Hash) ? entry["method"] || entry[:method] : nil
