@@ -22,6 +22,21 @@ module MCP
       end
     end
 
+    test "ensure_capability! reads String keys at both levels" do
+      capabilities = { "resources" => { "subscribe" => true } }
+
+      assert_nothing_raised { Methods.ensure_capability!(Methods::RESOURCES_SUBSCRIBE, capabilities) }
+    end
+
+    test "ensure_capability! does not let a String key override a Symbol key set to false" do
+      capabilities = { resources: { subscribe: false, "subscribe" => true } }
+
+      error = assert_raises(Methods::MissingRequiredCapabilityError) do
+        Methods.ensure_capability!(Methods::RESOURCES_SUBSCRIBE, capabilities)
+      end
+      assert_equal("resources.subscribe", error.capability)
+    end
+
     # Server methods and notifications
     ensure_capability_does_not_raise_for Methods::INITIALIZE
     # `server/discover` (SEP-2575) must respond regardless of declared capabilities.
