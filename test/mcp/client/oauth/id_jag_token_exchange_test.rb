@@ -140,6 +140,63 @@ module MCP
 
           error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
           assert_match(/did not issue an ID-JAG/, error.message)
+          assert_includes(error.message, 'got "urn:ietf:params:oauth:token-type:access_token"')
+        end
+
+        def test_request_names_what_is_not_a_registered_token_type_by_its_class
+          prefix = "urn:ietf:params:oauth:token-type:"
+          string = "a value of class String, withheld"
+          {
+            { "access_token" => "marker-nested-assertion" } => "a value of class Hash, withheld",
+            ["marker-listed-assertion"] => "a value of class Array, withheld",
+            "marker-misplaced-assertion" => string,
+            "urn:marker-assertion-after-another-prefix" => string,
+            "#{prefix}marker" => string,
+            "#{prefix}jwt.marker" => string,
+            "#{prefix}jwt\nmarker" => string,
+            "URN:IETF:PARAMS:OAUTH:TOKEN-TYPE:JWT-MARKER" => string,
+            prefix => string,
+            nil => "none",
+          }.each do |issued_token_type, reported|
+            stub_request(:post, @token_endpoint).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(access_token: "ordinary-token", issued_token_type: issued_token_type),
+            )
+
+            error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+            assert_includes(error.message, "got #{reported})")
+            refute_includes(error.message.downcase, "marker")
+          end
+        end
+
+        def test_request_names_a_token_type_that_is_not_valid_utf8_by_its_class
+          # `JSON.parse` lets such a String through, and it must not turn the report into another error.
+          stub_request(:post, @token_endpoint).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: "{\"access_token\":\"ordinary-token\",\"issued_token_type\":\"urn:ietf:params:oauth:token-type:jwt\xFF\"}".b,
+          )
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+          assert_includes(error.message, "got a value of class String, withheld)")
+        end
+
+        def test_request_reports_each_registered_token_type
+          ["access_token", "refresh_token", "id_token", "saml1", "saml2", "jwt"].each do |name|
+            issued_token_type = "urn:ietf:params:oauth:token-type:#{name}"
+            stub_request(:post, @token_endpoint).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(access_token: "ordinary-token", issued_token_type: issued_token_type),
+            )
+
+            error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+            assert_includes(error.message, "got #{issued_token_type.inspect})")
+          end
         end
 
         def test_request_rejects_missing_access_token
