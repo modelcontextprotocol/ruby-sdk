@@ -64,6 +64,45 @@ server = MCP::Server.new(
 )
 ```
 
+### Binding the state to the caller
+
+A sealed state is also bound to the principal it was issued to, which the specification asks for so that a state cannot be presented by
+another caller. By default the principal is the client, issuer and subject of the verified access token (`server_context.auth_info`,
+see [Authorization](/server/authorization/)), the same members that own a [task](/extensions/tasks/). A request without an access token binds
+no principal.
+
+A state sealed for one principal is rejected with "Invalid or expired requestState" when another principal, or a caller without one,
+presents it, and a state sealed without a principal is rejected when a caller with one presents it.
+
+{: .important }
+> Tokens sealed by a release without this binding carry no principal. On a server that verifies access tokens, a process running this release
+> rejects them, so during a rolling deploy a round sealed by an old process and retried on a new one fails with "Invalid or expired requestState"
+> for as long as old and new processes run side by side, and for up to one `ttl:` (300 seconds by default) after the last old process stops.
+> The client has to start the call again each time. Processes that bind and processes that do not (`bind_principal: nil`) reject each other's
+> tokens too, so turning the binding on in a second deploy has the same window. To keep the window to one `ttl:`, replace all processes at once,
+> or deploy everywhere a `bind_principal:` that returns `nil` until a fixed time after the deploy completes and the principal from then on,
+> so every process starts binding at the same moment.
+
+A server that authenticates its callers some other way (an API key checked in Rack middleware, a tenant resolved per request) passes
+`bind_principal:`, a callable that receives `auth_info:` and `server_context:` (the context the server was built with) and returns a String
+that names the caller, or `nil` for a caller without one:
+
+```ruby
+security = MCP::Server::RequestStateSecurity.new(
+  key: ENV.fetch("MCP_REQUEST_STATE_KEY"),
+  bind_principal: ->(server_context:, **) { server_context[:user_id]&.to_s },
+)
+
+server = MCP::Server.new(name: "my_server", server_context: { user_id: current_user.id }, request_state_security: security)
+```
+
+The principal is stored as a salted digest, never as the String itself. A callable that raises, or returns anything other than a String or
+`nil`, fails the request closed and is passed to the exception reporter. `bind_principal: nil` turns the binding off.
+
+{: .important }
+> The binding narrows who can resume a call; it does not make a state single-use. A handler that must act at most once on a state
+> (a one-time redemption, say) has to enforce that itself, as the specification requires.
+
 ## `resultType` Stamping
 
 SEP-2322 also makes `resultType` a required member of every result a 2026-07-28 server returns. The server stamps `resultType: "complete"`
