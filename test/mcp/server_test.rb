@@ -2929,6 +2929,29 @@ module MCP
       assert_equal [{ mimeType: "image/png", src: "https://example.com" }], response[:result][:serverInfo][:icons]
     end
 
+    test "initialize reports server info changed after an earlier discovery" do
+      server = Server.new(name: "original", title: "Original", version: "1")
+      server.handle({ jsonrpc: "2.0", method: "server/discover", id: 1 })
+
+      server.name = "updated"
+      server.title = nil
+      server.version = "2"
+      server.icons = [{ src: "https://example.com/icon.png" }]
+      response = server.handle({ jsonrpc: "2.0", method: "initialize", id: 2, params: initialize_params })
+
+      assert_equal({ name: "updated", version: "2", icons: [{ src: "https://example.com/icon.png" }] }, response.dig(:result, :serverInfo))
+    end
+
+    test "initialize reports server info changed after construction with a pinned protocol version" do
+      # Validation against a pinned version reads the server info while the server is constructed.
+      server = Server.new(name: "original", version: "1", configuration: Configuration.new(protocol_version: "2025-06-18"))
+
+      server.version = "2"
+      response = server.handle({ jsonrpc: "2.0", method: "initialize", id: 1, params: initialize_params })
+
+      assert_equal "2", response.dig(:result, :serverInfo, :version)
+    end
+
     test "server icons given as Hashes are validated when built or assigned" do
       expected_message = 'icons[0]: The value of sizes must be an Array of Strings such as ["48x48"] or ["any"] (got String).'
 
