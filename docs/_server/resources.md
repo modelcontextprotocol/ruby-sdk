@@ -116,6 +116,8 @@ the default `resources/read` handling, including the automatic routing to class-
 To make the resource *list* depend on the request, register a `resources_list_handler`. The block returns the resource collection to serve,
 so the visible resources can vary by the authenticated principal or the granted scope. The framework paginates the returned array
 and stamps the same cache hints it applies to the constructor-provided resources, so the block returns only the array.
+Since that list can depend on the caller, it is never marked `cacheScope: "public"`:
+where the `cache_scope` of the server would make it so, the result says `"private"` (see [List Result Caching](/server/pagination/#list-result-caching)).
 A block that declares `server_context:` receives it:
 
 ```ruby

@@ -1649,6 +1649,44 @@ module MCP
       assert_equal(60_000, response[:result][:ttlMs])
     end
 
+    test "#resources_list_handler answers per caller, so its result is never marked for shared caches" do
+      shared = Resource.new(uri: "https://shared.invalid", name: "shared", mime_type: "text/plain")
+      owned = Resource.new(uri: "https://owned.invalid", name: "owned", mime_type: "text/plain")
+      template = ResourceTemplate.new(uri_template: "https://shared.invalid/{path}", name: "shared_template")
+      server = Server.new(
+        name: @server_name,
+        resources: [shared],
+        resource_templates: [template],
+        page_size: 1,
+        ttl_ms: 60_000,
+        cache_scope: "public",
+      )
+
+      # The constructor-provided resources are the same for every caller and keep the scope the server was configured with.
+      assert_equal("public", server.handle({ jsonrpc: "2.0", method: "resources/list", id: 1 }).dig(:result, :cacheScope))
+
+      server.resources_list_handler do |_params, server_context:|
+        server_context[:authenticated] ? [shared, owned] : [shared]
+      end
+      server.server_context = { authenticated: true }
+
+      [
+        [{ jsonrpc: "2.0", method: "resources/list", id: 1 }, "shared"],
+        [{ jsonrpc: "2.0", method: "resources/list", id: 2, params: { cursor: "1" } }, "owned"],
+        [modern_request("resources/list", {}), "shared"],
+        [modern_request("resources/list", { cursor: "1" }), "owned"],
+      ].each do |request, listed|
+        result = server.handle(request)[:result]
+
+        assert_equal([listed], result[:resources].map { |resource| resource[:name] })
+        assert_equal("private", result[:cacheScope], "the page listing #{listed}")
+        assert_equal(60_000, result[:ttlMs])
+      end
+
+      # The handler covers the list only: the resource templates keep the scope the server was configured with.
+      assert_equal("public", server.handle({ jsonrpc: "2.0", method: "resources/templates/list", id: 3 }).dig(:result, :cacheScope))
+    end
+
     test "#resources_list_handler serves a server with no constructor-provided resources" do
       only = Resource.new(uri: "https://only.invalid", name: "only", mime_type: "text/plain")
       server = Server.new(name: @server_name, resources: [])
@@ -5198,6 +5236,33 @@ module MCP
       assert_equal(["first_tool"], response[:result][:tools].map { |tool| tool[:name] })
       assert_equal("1", response[:result][:nextCursor])
       assert_equal(60_000, response[:result][:ttlMs])
+    end
+
+    test "#tools_list_handler answers per caller, so its result is never marked for shared caches" do
+      public_tool = Tool.define(name: "public_tool", title: "Public", description: "Public")
+      admin_tool = Tool.define(name: "admin_tool", title: "Admin", description: "Admin")
+      server = Server.new(name: "tools_list_handler_test", tools: [public_tool], page_size: 1, ttl_ms: 60_000, cache_scope: "public")
+
+      # The registered tools are the same for every caller and keep the scope the server was configured with.
+      assert_equal("public", server.handle({ jsonrpc: "2.0", method: "tools/list", id: 1 }).dig(:result, :cacheScope))
+
+      server.tools_list_handler do |_params, server_context:|
+        server_context[:admin] ? [public_tool, admin_tool] : [public_tool]
+      end
+      server.server_context = { admin: true }
+
+      [
+        [{ jsonrpc: "2.0", method: "tools/list", id: 1 }, "public_tool"],
+        [{ jsonrpc: "2.0", method: "tools/list", id: 2, params: { cursor: "1" } }, "admin_tool"],
+        [modern_request("tools/list", {}), "public_tool"],
+        [modern_request("tools/list", { cursor: "1" }), "admin_tool"],
+      ].each do |request, listed|
+        result = server.handle(request)[:result]
+
+        assert_equal([listed], result[:tools].map { |tool| tool[:name] })
+        assert_equal("private", result[:cacheScope], "the page listing #{listed}")
+        assert_equal(60_000, result[:ttlMs])
+      end
     end
 
     test "#tools_list_handler refuses a tools/call for a registered tool it leaves out" do
