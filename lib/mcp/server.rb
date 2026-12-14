@@ -191,6 +191,11 @@ module MCP
     READ_RESULT_KEYS = { "contents" => :contents, "ttlMs" => :ttlMs, "cacheScope" => :cacheScope }.freeze
     private_constant :READ_RESULT_KEYS
 
+    # What a `resources/read` answered that was built for the request: by a `resources_read_handler`, or by
+    # the `contents` of a class-based resource or template that takes `server_context:`. See `build_read_resource_result`.
+    RequestBuiltContents = Struct.new(:contents)
+    private_constant :RequestBuiltContents
+
     attr_accessor :description, :name, :title, :version, :website_url, :instructions, :server_context, :configuration, :transport, :logging_message_notification
     attr_reader :tools, :prompts, :icons, :resources, :resource_templates, :page_size, :client_capabilities, :ttl_ms, :cache_scope, :request_state_security, :capabilities, :task_manager
     # The skills registered with `skills:` as a frozen Array (an empty one when only `skills_handlers` configured
@@ -645,6 +650,8 @@ module MCP
     # Sets a custom handler for `resources/read` requests.
     # The block receives the parsed request params and should return resource
     # contents. The return value is set as the `contents` field of the response.
+    # Since the contents can depend on the caller, the result is never marked `cacheScope: "public"` by the `cache_scope`
+    # of the server alone: it says `"private"` unless the block returns a full result Hash that states `cacheScope`.
     #
     # @yield [params] The request params containing `:uri`.
     # @yieldreturn [Array<Hash>, Hash] Resource contents.
@@ -2374,9 +2381,10 @@ module MCP
       raise ResourceNotFoundError.new(uri, request)
     end
 
+    # A `contents` that takes `server_context:` can answer per caller, which is noted for the cache scope of the result.
     def call_resource_contents(resource, server_context)
       if accepts_server_context?(resource.method(:contents))
-        resource.contents(server_context: server_context)
+        RequestBuiltContents.new(resource.contents(server_context: server_context))
       else
         resource.contents
       end
@@ -2384,13 +2392,15 @@ module MCP
 
     def call_template_contents(template, params, server_context)
       if accepts_server_context?(template.method(:contents))
-        template.contents(**params, server_context: server_context)
+        RequestBuiltContents.new(template.contents(**params, server_context: server_context))
       else
         template.contents(**params)
       end
     end
 
     def normalize_resource_contents(result)
+      return RequestBuiltContents.new(normalize_resource_contents(result.contents)) if result.is_a?(RequestBuiltContents)
+
       contents = result.is_a?(Array) ? result : [result]
       contents.map(&:to_h)
     end
@@ -2409,14 +2419,24 @@ module MCP
     # Builds the `resources/read` result. The documented handler contract is "return value becomes `contents`";
     # a Hash with a `contents` key is also accepted as a full result so a handler can override the server-level
     # `ttlMs`/`cacheScope` cache hints per result (SEP-2549).
+    #
+    # Contents built for the request may differ by caller, so they are never marked `cacheScope: "public"` by
+    # the `cache_scope` of the server alone: the result says `"private"` unless the handler states a scope itself
+    # in such a full result. SEP-2549 gives `"private"` to results that vary per user.
     def build_read_resource_result(handler_result)
+      request_built = handler_result.is_a?(RequestBuiltContents)
+      handler_result = handler_result.contents if request_built
+
       result = if handler_result.is_a?(Hash) && (handler_result.key?(:contents) || handler_result.key?("contents"))
         handler_result.transform_keys { |key| READ_RESULT_KEYS.fetch(key, key) }
       else
         { contents: handler_result }
       end
 
-      apply_cache_metadata(result)
+      stamped = apply_cache_metadata(result)
+      return stamped unless request_built && !result.key?(:cacheScope) && stamped[:cacheScope] == "public"
+
+      stamped.merge(cacheScope: "private")
     end
 
     # Adds the SEP-2549 cache hints (`ttlMs`, `cacheScope`) to a result. Emission is opt-in: nothing is added
@@ -2465,7 +2485,7 @@ module MCP
         return read_resource(request, instrumentation_data: instrumentation_data, server_context: server_context)
       end
 
-      dispatch_optional_context_handler(
+      result = dispatch_optional_context_handler(
         handler,
         request,
         session: session,
@@ -2474,6 +2494,8 @@ module MCP
         envelope: envelope,
         auth_info: auth_info,
       )
+
+      result.is_a?(InputRequiredResult) ? result : RequestBuiltContents.new(result)
     end
 
     # Opt-in `server_context:` dispatch for block-based handlers registered via `resources_read_handler`,

@@ -45,6 +45,8 @@ server = MCP::Server.new(
 class-based resource, its `contents` method is called. `contents` may return an array of
 `MCP::Resource::TextContents` / `MCP::Resource::BlobContents` objects (or plain hashes), or a single one.
 Like tools, `contents` can opt in to a [`server_context:`](/server/server-context/) keyword argument to receive per-request context.
+A `contents` that takes `server_context:` (or `**`) can depend on the caller, so its result is never marked `cacheScope: "public"`.
+One that takes neither keeps the scope of the server (see [List Result Caching](/server/pagination/#list-result-caching)).
 
 When class-based resources or resource templates are registered and a `resources/read` request
 does not match any of them, the server responds with the standard JSON-RPC Invalid Params error

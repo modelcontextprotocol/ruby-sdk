@@ -72,6 +72,11 @@ server.resources_read_handler do |params|
 end
 ```
 
+Contents built for the request can depend on the caller: those a `resources_read_handler` returns, and those of a class-based resource
+or resource template whose `contents` takes `server_context:` (or `**`). With `cache_scope: "public"` such a result says `"private"`
+(SEP-2549 gives that scope to results that vary per user), unless the handler states `cacheScope` in a full result hash.
+A class-based resource or template whose `contents` takes neither keeps the scope of the server.
+
 ## Client Side
 
 Iterating pages, fetching whole collections with the `max_pages` guard, and reading the cache hints
