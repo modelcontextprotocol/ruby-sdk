@@ -9393,6 +9393,104 @@ module MCP
           transport.close
         end
 
+        # Keeps the records of tasks for the workers of one test.
+        class TaskRecords
+          def initialize
+            @records = {}
+          end
+
+          def write(task_id, record, expires_in:)
+            @records[task_id] = record
+          end
+
+          def read(task_id)
+            @records[task_id]
+          end
+
+          def delete(task_id)
+            @records.delete(task_id)
+          end
+        end
+
+        test "notifications/tasks of a task another worker runs reaches a listen stream over the subscription bus" do
+          bus = SubscriptionBus.new
+          store = TaskRecords.new
+          running = tasks_transport(subscription_bus: bus, task_store: store)
+          executor = @gated_executor
+          listening = tasks_transport(subscription_bus: bus, task_store: store)
+
+          task_id = start_task(running)
+          stream = open_listen_stream(
+            id: "listen-1",
+            notifications: { taskIds: [task_id] },
+            transport: listening,
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+          assert_equal({ "taskIds" => [task_id] }, sse_events(stream)[0].dig("params", "notifications"))
+
+          executor.run!
+
+          events = sse_events(stream)
+          assert_equal(2, events.size)
+          assert_equal("notifications/tasks", events[1]["method"])
+          assert_equal(task_id, events[1].dig("params", "taskId"))
+          assert_equal("completed", events[1].dig("params", "status"))
+          assert_equal("42", events[1].dig("params", "result", "content", 0, "text"))
+          assert_equal("listen-1", events[1].dig("params", "_meta", "io.modelcontextprotocol/subscriptionId"))
+        ensure
+          running&.close
+          listening&.close
+        end
+
+        test "a task another worker runs is followed by its owner only" do
+          bus = SubscriptionBus.new
+          store = TaskRecords.new
+          running = tasks_transport(subscription_bus: bus, task_store: store)
+          executor = @gated_executor
+          listening = tasks_transport(subscription_bus: bus, task_store: store)
+          response = running.handle_request(modern_rack_request(
+            modern_body("tools/call", { name: "answer", arguments: {} }, capabilities: TASKS_CLIENT_CAPABILITIES),
+          ).tap { |request| request.env[MCP::Server::OAuth::ENV_KEY] = task_principal("alice") })
+          task_id = JSON.parse(response[2][0]).dig("result", "taskId")
+
+          listen = lambda do |subject|
+            request = modern_rack_request(
+              modern_listen_body(id: "listen-" + subject, params: { notifications: { taskIds: [task_id] } }, capabilities: TASKS_CLIENT_CAPABILITIES),
+            )
+            request.env[MCP::Server::OAuth::ENV_KEY] = task_principal(subject)
+            StringIO.new.tap { |io| listening.handle_request(request)[2].call(io) }
+          end
+          of_bob = listen.call("bob")
+          of_alice = listen.call("alice")
+
+          executor.run!
+
+          assert_equal(["notifications/subscriptions/acknowledged"], sse_events(of_bob).map { |event| event["method"] })
+          assert_equal(["notifications/subscriptions/acknowledged", "notifications/tasks"], sse_events(of_alice).map { |event| event["method"] })
+        ensure
+          running&.close
+          listening&.close
+        end
+
+        test "a task another worker runs is not followed without a bus the host passed" do
+          store = TaskRecords.new
+          running = tasks_transport(task_store: store)
+          listening = tasks_transport(task_store: store)
+
+          task_id = start_task(running)
+          stream = open_listen_stream(
+            id: "listen-1",
+            notifications: { taskIds: [task_id] },
+            transport: listening,
+            capabilities: TASKS_CLIENT_CAPABILITIES,
+          )
+
+          refute(sse_events(stream)[0].dig("params", "notifications").key?("taskIds"))
+        ensure
+          running&.close
+          listening&.close
+        end
+
         test "notifications/tasks never broadcasts on legacy session streams" do
           transport = tasks_transport
 
@@ -10426,7 +10524,7 @@ module MCP
 
         # A transport whose server answers every `tools/call` with a task
         # (SEP-2663), executing the work through `@gated_executor`.
-        def tasks_transport
+        def tasks_transport(task_store: nil, **transport_options)
           tool = Tool.define(name: "answer") do |**|
             Tool::Response.new([{ type: "text", text: "42" }])
           end
@@ -10436,8 +10534,9 @@ module MCP
             tools: [tool],
             task_augmentation: ->(_request) { true },
             task_executor: @gated_executor,
+            task_store: task_store,
           )
-          StreamableHTTPTransport.new(server)
+          StreamableHTTPTransport.new(server, **transport_options)
         end
 
         def task_principal(subject)

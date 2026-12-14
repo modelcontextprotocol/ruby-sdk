@@ -74,5 +74,28 @@ module MCP
         assert_raises(ArgumentError) { Subscriptions::TaskStatusChanged.new(task: task) }
       end
     end
+
+    test "a task request names its task and the owner it was checked against" do
+      owner = ["https://as.example", "alice", nil]
+      cancel = Subscriptions::TaskCancelRequested.new(task_id: "task-1", owner: owner)
+      input = Subscriptions::TaskInputSupplied.new(task_id: "task-1", owner: nil, input_responses: { "who" => {} })
+
+      assert_kind_of Subscriptions::TaskRequest, cancel
+      assert_kind_of Subscriptions::TaskRequest, input
+      assert_equal owner, cancel.owner
+      assert_predicate cancel.owner, :frozen?
+      assert_equal({ "who" => {} }, input.input_responses)
+      assert_equal cancel, Subscriptions::TaskCancelRequested.new(task_id: "task-1", owner: owner.dup)
+      refute_equal cancel, Subscriptions::TaskCancelRequested.new(task_id: "task-1", owner: nil)
+      refute_equal cancel, Subscriptions::TaskInputSupplied.new(task_id: "task-1", owner: owner, input_responses: {})
+    end
+
+    test "a task request refuses an owner or a task id it could not be checked against" do
+      assert_raises(ArgumentError) { Subscriptions::TaskCancelRequested.new(task_id: nil, owner: nil) }
+      [Object.new, "alice", ["alice", 1]].each do |owner|
+        assert_raises(ArgumentError) { Subscriptions::TaskCancelRequested.new(task_id: "task-1", owner: owner) }
+      end
+      assert_raises(ArgumentError) { Subscriptions::TaskInputSupplied.new(task_id: "task-1", owner: nil, input_responses: "answers") }
+    end
   end
 end

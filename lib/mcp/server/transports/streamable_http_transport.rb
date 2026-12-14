@@ -382,6 +382,9 @@ module MCP
 
           @stream_request_notifications = stream_request_notifications
 
+          # Only a bus the host passed in reaches another process, so only then is a request for a task
+          # that another process runs handed over to it.
+          @forwards_task_requests = !subscription_bus.nil?
           @subscription_bus = subscription_bus || SubscriptionBus.new
           unless @subscription_bus.respond_to?(:publish) && @subscription_bus.respond_to?(:subscribe)
             raise ArgumentError, "subscription_bus must respond to publish and subscribe"
@@ -705,6 +708,24 @@ module MCP
               session[:server_session] if session[:get_sse_stream]
             end
           end
+        end
+
+        # Whether a request for a task that another process runs can be handed to that process.
+        #
+        # @api private
+        def forwards_task_requests?
+          @forwards_task_requests
+        end
+
+        # Hands `event`, a `MCP::Subscriptions::TaskRequest`, to the process that runs its task, and says whether
+        # it was published. What `publish` raises is left to the caller, which knows what the request needs.
+        #
+        # @api private
+        def forward_task_request(event)
+          return false unless @forwards_task_requests
+
+          @subscription_bus.publish(event)
+          true
         end
 
         def send_notification(method, params = nil, session_id: nil, related_request_id: nil)
@@ -2019,6 +2040,9 @@ module MCP
             deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_RESOURCES_UPDATED, { uri: event.uri })
           when Subscriptions::TaskStatusChanged
             deliver_to_listen_subscriptions(Methods::NOTIFICATIONS_TASKS, event.task)
+          when Subscriptions::TaskRequest
+            # Every process receives the request; the server acts on it only for a task it runs.
+            @server.handle_task_request(event)
           end
         end
 
