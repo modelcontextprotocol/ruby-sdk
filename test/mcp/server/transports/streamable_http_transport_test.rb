@@ -8108,6 +8108,90 @@ module MCP
           assert_includes body.dig("error", "message"), "legacy lifecycle"
         end
 
+        test "a stateless transport serves a modern request that carries an Mcp-Session-Id, ignoring the header" do
+          # No session exists in this mode, so the header names nothing, for example a stale id from a client
+          # that talked to an older revision before.
+          transport = StreamableHTTPTransport.new(@server, stateless: true)
+          body = modern_body("tools/list", {})
+          plain = transport.handle_request(modern_rack_request(body))
+
+          response = transport.handle_request(modern_rack_request(body, headers: { "HTTP_MCP_SESSION_ID" => "stale-session" }))
+
+          assert_equal 200, response[0]
+          assert_equal plain[2], response[2]
+          assert_equal "complete", JSON.parse(response[2][0]).dig("result", "resultType")
+          assert_empty(response[1].keys.grep(/session/i))
+        ensure
+          transport.close
+        end
+
+        test "a stateless transport applies the modern checks to a request that carries an Mcp-Session-Id" do
+          transport = StreamableHTTPTransport.new(@server, stateless: true)
+          stale = { "HTTP_MCP_SESSION_ID" => "stale-session" }
+          notification = {
+            jsonrpc: "2.0",
+            method: "notifications/cancelled",
+            params: {
+              requestId: 1,
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": { name: "modern_client", version: "2.0" },
+                "io.modelcontextprotocol/clientCapabilities": {},
+              },
+            },
+          }.to_json
+
+          mismatched = transport.handle_request(modern_rack_request(modern_body("tools/list", {}), headers: stale, method_header: "prompts/list"))
+          notified = transport.handle_request(modern_rack_request(notification, headers: stale))
+          discovered = transport.handle_request(modern_rack_request(modern_body("server/discover", {}), headers: stale))
+
+          assert_equal 400, mismatched[0]
+          assert_equal(-32020, JSON.parse(mismatched[2][0]).dig("error", "code"))
+          assert_equal 202, notified[0]
+          assert_equal 200, discovered[0]
+          assert_includes JSON.parse(discovered[2][0]).dig("result", "supportedVersions"), "2026-07-28"
+          [mismatched, notified, discovered].each { |response| assert_empty(response[1].keys.grep(/session/i)) }
+        ensure
+          transport.close
+        end
+
+        test "a stateless transport keeps other bodies with an Mcp-Session-Id on the legacy path" do
+          transport = StreamableHTTPTransport.new(@server, stateless: true)
+          headers = { "CONTENT_TYPE" => "application/json", "HTTP_MCP_SESSION_ID" => "stale-session", "HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28" }
+          initialize_body = {
+            jsonrpc: "2.0",
+            method: "initialize",
+            id: "init",
+            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0" } },
+          }.to_json
+
+          listed = transport.handle_request(create_rack_request("POST", "/", headers, { jsonrpc: "2.0", method: "tools/list", id: "list" }.to_json))
+          initialized = transport.handle_request(create_rack_request("POST", "/", headers, initialize_body))
+          unparsable = transport.handle_request(create_rack_request("POST", "/", headers, "{"))
+
+          assert_equal 200, listed[0]
+          refute(JSON.parse(listed[2][0])["result"].key?("resultType"))
+          assert_equal 200, initialized[0]
+          assert_equal "2025-11-25", JSON.parse(initialized[2][0]).dig("result", "protocolVersion")
+          assert_equal 400, unparsable[0]
+          assert_equal(-32700, JSON.parse(unparsable[2][0]).dig("error", "code"))
+        ensure
+          transport.close
+        end
+
+        test "a stateless transport bounds the body of a modern request that carries an Mcp-Session-Id" do
+          transport = StreamableHTTPTransport.new(@server, stateless: true, max_request_bytes: 64)
+
+          response = transport.handle_request(modern_rack_request(
+            modern_body("ping", { filler: "A" * 200 }),
+            headers: { "HTTP_MCP_SESSION_ID" => "stale-session" },
+          ))
+
+          assert_equal(413, response[0])
+        ensure
+          transport.close
+        end
+
         test "modern POST larger than max_request_bytes returns 413" do
           transport = StreamableHTTPTransport.new(@server, max_request_bytes: 64)
           request = create_rack_request(
