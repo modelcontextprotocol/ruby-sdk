@@ -2,6 +2,7 @@
 
 require "securerandom"
 require_relative "../../json_rpc_handler"
+require_relative "../methods"
 require_relative "task"
 require_relative "task_record"
 require_relative "task_registry"
@@ -94,6 +95,13 @@ module MCP
         # when it reaches a terminal status and when it expires.
         @works = {}
         @works_mutex = Mutex.new
+        @on_status_change = nil
+      end
+
+      # Registers a callback fired after every observable status change (`input_required` park, `working` resume, and the terminal statuses),
+      # receiving the `Task`. The server wires this to `notifications/tasks` delivery (SEP-2663).
+      def on_status_change(&block)
+        @on_status_change = block
       end
 
       # Creates a task, persists it, and schedules `work` on the executor.
@@ -155,6 +163,8 @@ module MCP
         end
         return task unless task.supply_input!(input_responses)
 
+        # Not announced when a cancellation got in between: that one announces the task's last status itself.
+        emit_status_change(task) unless task.terminal?
         work = @works_mutex.synchronize { @works[task.task_id] }
 
         # No block is left when a cancellation or the expiry got in between.
@@ -172,9 +182,19 @@ module MCP
         # SEP-2663 leaves it to the server whether a cancellation takes effect.
         return task if task.is_a?(RemoteTask)
 
-        task.cancel!("The task was cancelled by request.")
+        emit_status_change(task) if task.cancel!("The task was cancelled by request.")
         forget_work(task)
         task
+      end
+
+      # The ids among `task_ids` of tasks that exist and belong to `owner`, which is what a principal may
+      # subscribe to status notifications for. Only the tasks of this process count: the changes of a task
+      # that another process runs are announced there, so a stream here would stay silent.
+      def owned_task_ids(task_ids, owner: nil)
+        task_ids.select do |task_id|
+          task = task_id.is_a?(String) && @store.find(task_id)
+          task && task.owner == owner
+        end
       end
 
       private
@@ -279,12 +299,17 @@ module MCP
       # Expired tasks leave the store whether or not anyone still polls them, before a task is looked up and
       # before one is created, and are discarded here. One that is still running is asked to stop,
       # since nobody can read its outcome any more.
+      #
+      # Every task is stopped and forgotten before the first is announced: announcing writes to the streams
+      # that follow the task, which can be slow, and must not delay the rest.
       def discard(tasks)
-        tasks.each do |task|
-          task.cancel!("The task expired.")
+        stopped = tasks.select do |task|
+          cancelled = task.cancel!("The task expired.")
           delete_record(task)
           forget_work(task)
+          cancelled
         end
+        stopped.each { |task| emit_status_change(task) }
       end
 
       # Takes a place for work that is about to be scheduled. With a `limit`, the place is refused when the limit
@@ -336,8 +361,12 @@ module MCP
       end
 
       def fail_unscheduled(task, exception)
-        report(exception, task) if task.finish(Task::STATUS_FAILED, **failure_of(exception))
+        failed = task.finish(Task::STATUS_FAILED, **failure_of(exception))
         forget_work(task)
+        return unless failed
+
+        report(exception, task)
+        emit_status_change(task)
       end
 
       def forget_work(task)
@@ -348,17 +377,23 @@ module MCP
         return if task.terminal? || work.nil?
 
         result = work.call(task)
-        return if result.equal?(AWAITING_INPUT)
+        if result.equal?(AWAITING_INPUT)
+          emit_status_change(task)
+          return
+        end
 
         # A tool result with `isError: true` is still a `completed` task per SEP-2663; `failed` is reserved
         # for JSON-RPC errors raised during execution.
-        task.finish(Task::STATUS_COMPLETED, result: result)
+        emit_status_change(task) if task.finish(Task::STATUS_COMPLETED, result: result)
       rescue MCP::CancelledError
-        task.cancel!("The task was cancelled by request.")
+        emit_status_change(task) if task.cancel!("The task was cancelled by request.")
       rescue *WORK_ERRORS => e
         # The outcome is recorded before the exception is reported. An exception that loses to a cancellation is not reported:
         # the outcome it would have been was discarded.
-        report(e, task) if task.finish(Task::STATUS_FAILED, **failure_of(e))
+        if task.finish(Task::STATUS_FAILED, **failure_of(e))
+          report(e, task)
+          emit_status_change(task)
+        end
       ensure
         forget_work(task) if task.terminal?
       end
@@ -395,6 +430,14 @@ module MCP
       rescue *WORK_ERRORS
         # A reporter that raises must not take the executor's thread with it; the task already has its outcome.
         nil
+      end
+
+      def emit_status_change(task)
+        return unless @on_status_change
+
+        @on_status_change.call(task)
+      rescue *WORK_ERRORS => e
+        report(e, task)
       end
     end
   end
