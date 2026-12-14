@@ -585,7 +585,8 @@ module MCP
     # Sets a custom handler for the tools visible to a request, letting them depend on request context such as
     # the authenticated principal or granted scope. The block returns the tool collection for the request;
     # the framework paginates it for `tools/list` and stamps the same cache hints it applies to the registered tools,
-    # so the block returns only the array, not the paginated result.
+    # so the block returns only the array, not the paginated result. Since the list can depend on the caller, it is never
+    # marked `cacheScope: "public"`: where the `cache_scope` of the server would make it so, the result says `"private"`.
     # A block that declares a `server_context:` keyword receives an `MCP::ServerContext`. When no handler is set,
     # the registered tools are used unchanged.
     #
@@ -629,7 +630,8 @@ module MCP
     # Sets a custom handler for `resources/list` requests, letting the visible list depend on request context such as
     # the authenticated principal or granted scope. The block returns the resource collection to serve;
     # the framework paginates it and stamps SEP-2549 cache hints exactly as it does for the constructor-provided resources,
-    # so the block returns only the array, not the paginated result.
+    # so the block returns only the array, not the paginated result. Since the list can depend on the caller, it is never
+    # marked `cacheScope: "public"`: where the `cache_scope` of the server would make it so, the result says `"private"`.
     # A block that declares a `server_context:` keyword receives an `MCP::ServerContext`. When no handler is set,
     # the constructor-provided `resources` array is served unchanged.
     #
@@ -1619,7 +1621,7 @@ module MCP
 
       page = paginate(tools, cursor: cursor_from(request), page_size: @page_size, request: request, &:to_h)
 
-      apply_cache_metadata({ tools: page[:items], nextCursor: page[:next_cursor] }.compact)
+      apply_handler_cache_metadata({ tools: page[:items], nextCursor: page[:next_cursor] }.compact, @tools_list_handler)
     end
 
     # Calls the `tools_list_handler` block, forwarding `server_context:` only when the block opts in
@@ -2083,7 +2085,7 @@ module MCP
 
       page = paginate(resources, cursor: cursor_from(request), page_size: @page_size, request: request, &:to_h)
 
-      apply_cache_metadata({ resources: page[:items], nextCursor: page[:next_cursor] }.compact)
+      apply_handler_cache_metadata({ resources: page[:items], nextCursor: page[:next_cursor] }.compact, @resources_list_handler)
     end
 
     # The `SKILL.md` of every registered skill as a resource entry, with `name` and `description` taken from
@@ -2121,7 +2123,7 @@ module MCP
 
       page = paginate(skills, cursor: cursor_from(request), page_size: @page_size, request: request, &:to_h)
 
-      apply_skills_cache_metadata({ skills: page[:items], nextCursor: page[:next_cursor] }.compact, @skills_list_handler)
+      apply_handler_cache_metadata({ skills: page[:items], nextCursor: page[:next_cursor] }.compact, @skills_list_handler)
     end
 
     # `skills/get` (SEP-2640): answers for every skill the server serves, listed or not. The URI shape is checked
@@ -2163,16 +2165,7 @@ module MCP
         )
       end
 
-      apply_skills_cache_metadata({ skill: skill.to_h }, @skills_get_handler)
-    end
-
-    # A handler answers per caller and, returning skills, has no result of its own to carry a scope in,
-    # so what it answered is never marked for shared caches, whatever scope the server was configured with.
-    def apply_skills_cache_metadata(result, handler)
-      stamped = apply_cache_metadata(result)
-      return stamped unless handler && stamped[:cacheScope] == "public"
-
-      stamped.merge(cacheScope: "private")
+      apply_handler_cache_metadata({ skill: skill.to_h }, @skills_get_handler)
     end
 
     def invoke_skills_handler(handler, request, server_context)
@@ -2430,6 +2423,17 @@ module MCP
       return result if @ttl_ms.nil? && @cache_scope.nil? && !explicit
 
       { ttlMs: @ttl_ms || 0, cacheScope: @cache_scope || "private" }.merge(result)
+    end
+
+    # The cache hints of a result that `handler`, when set, answered for the request: the `tools_list_handler`,
+    # the `resources_list_handler` and the skills handlers. Such a handler may answer per caller and, returning only
+    # the collection, has no result of its own to carry a scope in, so what it answered is never marked for shared caches,
+    # whatever scope the server was configured with. SEP-2549 gives `"private"` to filtered list results that vary per user.
+    def apply_handler_cache_metadata(result, handler)
+      stamped = apply_cache_metadata(result)
+      return stamped unless handler && stamped[:cacheScope] == "public"
+
+      stamped.merge(cacheScope: "private")
     end
 
     def complete(params, session: nil, related_request_id: nil, cancellation: nil, envelope: nil, auth_info: nil)
