@@ -403,11 +403,11 @@ module MCP
       # Results that are the same for every caller keep the scope the server was configured with.
       assert_equal "public", server.handle(request("tools/list"))[:result][:cacheScope]
 
-      # The reads follow the server unless the read handler says otherwise for what it returns.
+      # A read handler answers per caller as well, unless it says otherwise for what it returns.
       server.resources_read_handler { |_params| [] }
-      assert_equal "public", server.handle(request("resources/read", get_params))[:result][:cacheScope]
-      server.resources_read_handler { |_params| { contents: [], cacheScope: "private" } }
       assert_equal "private", server.handle(request("resources/read", get_params))[:result][:cacheScope]
+      server.resources_read_handler { |_params| { contents: [], cacheScope: "public" } }
+      assert_equal "public", server.handle(request("resources/read", get_params))[:result][:cacheScope]
     end
 
     test "resources/list carries each registered skill's SKILL.md with the frontmatter name and description" do

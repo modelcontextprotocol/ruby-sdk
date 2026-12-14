@@ -5133,6 +5133,103 @@ module MCP
       end
     end
 
+    test "contents a resources_read_handler built are not marked public by the scope of the server" do
+      server = Server.new(name: "ttl_test", cache_scope: "public", ttl_ms: 5000, server_context: { user: "alice" })
+      server.resources_read_handler do |params, server_context:|
+        [{ uri: params[:uri], text: "profile of #{server_context[:user]}" }]
+      end
+
+      result = read_resource_result(server, "user://profile")
+
+      assert_equal "private", result[:cacheScope]
+      assert_equal 5000, result[:ttlMs]
+    end
+
+    test "a resources_read_handler that states a scope in a full result keeps it" do
+      server = Server.new(name: "ttl_test", cache_scope: "public")
+      contents = [{ uri: "file:///x", text: "the same for everyone" }]
+      results = [{ contents: contents, cacheScope: "public" }, { "contents" => contents, "cacheScope" => "public" }, { contents: contents }]
+      server.resources_read_handler { |_params| results.shift }
+
+      assert_equal "public", read_resource_result(server, "file:///x")[:cacheScope]
+      assert_equal "public", read_resource_result(server, "file:///x")[:cacheScope]
+      assert_equal "private", read_resource_result(server, "file:///x")[:cacheScope]
+    end
+
+    test "contents of a class-based resource are marked public only when they take no server_context" do
+      shared = Resource.define(uri: "file:///shared", name: "shared") { Resource::TextContents.new(uri: "file:///shared", mime_type: "text/plain", text: "x") }
+      per_caller = Resource.define(uri: "user://profile", name: "profile") do |server_context:|
+        Resource::TextContents.new(uri: "user://profile", mime_type: "text/plain", text: "profile of #{server_context[:user]}")
+      end
+      shared_template = ResourceTemplate.define(uri_template: "doc://{id}", name: "doc") do |id:|
+        Resource::TextContents.new(uri: "doc://#{id}", mime_type: "text/plain", text: id)
+      end
+      per_caller_template = ResourceTemplate.define(uri_template: "note://{id}", name: "note") do |id:, server_context:|
+        Resource::TextContents.new(uri: "note://#{id}", mime_type: "text/plain", text: "#{id} of #{server_context[:user]}")
+      end
+      server = Server.new(
+        name: "ttl_test",
+        cache_scope: "public",
+        resources: [shared, per_caller],
+        resource_templates: [shared_template, per_caller_template],
+        server_context: { user: "alice" },
+      )
+
+      assert_equal "public", read_resource_result(server, "file:///shared")[:cacheScope]
+      assert_equal "public", read_resource_result(server, "doc://1")[:cacheScope]
+      profile = read_resource_result(server, "user://profile")
+      assert_equal "private", profile[:cacheScope]
+      assert_equal [{ uri: "user://profile", mimeType: "text/plain", text: "profile of alice" }], profile[:contents]
+      assert_equal "private", read_resource_result(server, "note://1")[:cacheScope]
+    end
+
+    test "a full result that states only ttlMs is not marked public either" do
+      server = Server.new(name: "ttl_test", cache_scope: "public", ttl_ms: 5000)
+      server.resources_read_handler { |params| { contents: [{ uri: params[:uri], text: "hi" }], ttlMs: 10 } }
+
+      result = read_resource_result(server, "file:///x")
+
+      assert_equal "private", result[:cacheScope]
+      assert_equal 10, result[:ttlMs]
+    end
+
+    test "a contents that takes any keyword is treated as taking server_context" do
+      resource = Resource.define(uri: "user://profile", name: "profile") do |**options|
+        Resource::TextContents.new(uri: "user://profile", mime_type: "text/plain", text: options.keys.join(","))
+      end
+      server = Server.new(name: "ttl_test", cache_scope: "public", resources: [resource])
+
+      result = read_resource_result(server, "user://profile")
+
+      assert_equal "private", result[:cacheScope]
+      assert_equal [{ uri: "user://profile", mimeType: "text/plain", text: "server_context" }], result[:contents]
+    end
+
+    test "modern resources/read results follow the same rule for contents built for the request" do
+      shared = Resource.define(uri: "file:///shared", name: "shared") do
+        Resource::TextContents.new(uri: "file:///shared", mime_type: "text/plain", text: "x")
+      end
+      registry = Server.new(name: "ttl_test", cache_scope: "public", resources: [shared])
+      handled = Server.new(name: "ttl_test", cache_scope: "public")
+      handled.resources_read_handler { |params| [{ uri: params[:uri], text: "hi" }] }
+
+      assert_equal "public", registry.handle(modern_request(Methods::RESOURCES_READ, { uri: "file:///shared" }))[:result][:cacheScope]
+      result = handled.handle(modern_request(Methods::RESOURCES_READ, { uri: "file:///x" }))[:result]
+      assert_equal "complete", result[:resultType]
+      assert_equal "private", result[:cacheScope]
+      assert_equal [{ uri: "file:///x", text: "hi" }], result[:contents]
+    end
+
+    test "contents built for the request keep the scope of a server that is not public" do
+      server = Server.new(name: "ttl_test", cache_scope: "private")
+      server.resources_read_handler { |params| [{ uri: params[:uri], text: "hi" }] }
+      unconfigured = Server.new(name: "ttl_test")
+      unconfigured.resources_read_handler { |params| [{ uri: params[:uri], text: "hi" }] }
+
+      assert_equal "private", read_resource_result(server, "file:///x")[:cacheScope]
+      refute read_resource_result(unconfigured, "file:///x").key?(:cacheScope)
+    end
+
     test "ttl_ms and cache_scope writers reject invalid values" do
       assert_raises(ArgumentError) { Server.new(name: "ttl_test", ttl_ms: -1) }
       assert_raises(ArgumentError) { Server.new(name: "ttl_test", ttl_ms: 1.5) }
@@ -5726,6 +5823,10 @@ module MCP
     end
 
     private
+
+    def read_resource_result(server, uri)
+      server.handle(read_resource_request(uri))[:result]
+    end
 
     # Builds a request carrying the SEP-2575 modern `_meta` envelope.
     def modern_request(method, params, version: "2026-07-28", capabilities: {})
