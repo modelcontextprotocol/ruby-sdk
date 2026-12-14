@@ -620,6 +620,21 @@ module MCP
 
               return handle_post(request, body_string: body_string)
             end
+
+            # A stateless transport holds no session for the header to name, so it cannot bind the request to
+            # the legacy lifecycle: a body carrying the modern `_meta` envelope is served on the modern path,
+            # the header ignored as the 2026-07-28 revision asks of a server without sessions.
+            # Any other body keeps the legacy path it had, which never looks a session up in this mode.
+            if @stateless && request.env["REQUEST_METHOD"] == "POST"
+              body_string = read_bounded_body(request)
+              return payload_too_large_response if body_string.nil?
+
+              if modern_envelope_body?(body_string)
+                return handle_modern(request, header_version, body_string: body_string)
+              end
+
+              return handle_post(request, body_string: body_string)
+            end
           end
 
           case request.env["REQUEST_METHOD"]
@@ -1141,8 +1156,9 @@ module MCP
 
         # Serves one request of the stateless modern lifecycle (MCP 2026-07-28, SEP-2575):
         # a single POST/JSON exchange with no session. The modern path never consults
-        # `@stateless`, `@sessions`, or `@enable_json_response`, and never issues or accepts
-        # an `Mcp-Session-Id`. GET (the legacy listening stream, replaced by `subscriptions/listen`)
+        # `@sessions` or `@enable_json_response`, and never issues or accepts an `Mcp-Session-Id`;
+        # one that a stateless transport receives is ignored, since it names no session there.
+        # GET (the legacy listening stream, replaced by `subscriptions/listen`)
         # and DELETE (session termination) have no modern meaning.
         def handle_modern(request, header_version, body_string: nil)
           return method_not_allowed_response unless request.env["REQUEST_METHOD"] == "POST"
@@ -1186,7 +1202,8 @@ module MCP
             )
           end
 
-          if extract_session_id(request)
+          # A stateless transport has no session the header could name, so there it is ignored (see `handle_request`).
+          if !@stateless && extract_session_id(request)
             return json_rpc_error_response(
               status: 400,
               code: JsonRpcHandler::ErrorCode::INVALID_REQUEST,
@@ -2751,6 +2768,16 @@ module MCP
           return false unless initialize_request?(body)
 
           !RequestEnvelope.modern?(body[:params])
+        rescue InvalidJsonError
+          false
+        end
+
+        # Whether a POST body carries the modern `_meta` envelope, which is what makes a request one of
+        # the modern lifecycle. Unparsable or non-object bodies do not, and keep the path they had.
+        def modern_envelope_body?(body_string)
+          body = parse_request_body(body_string)
+
+          body.is_a?(Hash) && RequestEnvelope.modern?(body[:params])
         rescue InvalidJsonError
           false
         end
