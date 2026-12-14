@@ -20,8 +20,9 @@ MCP.configure do |config|
 
   config.around_request = ->(data, &request_handler) {
     logger.info("Start: #{data[:method]}")
-    request_handler.call
+    result = request_handler.call
     logger.info("Done: #{data[:method]}, tool: #{data[:tool_name]}")
+    result
   }
 end
 ```
@@ -42,8 +43,9 @@ configuration.exception_reporter = ->(exception, server_context) {
 
 configuration.around_request = ->(data, &request_handler) {
   logger.info("Start: #{data[:method]}")
-  request_handler.call
+  result = request_handler.call
   logger.info("Done: #{data[:method]}, tool: #{data[:tool_name]}")
+  result
 }
 
 server = MCP::Server.new(
@@ -89,7 +91,8 @@ The SDK keeps separate instrumentation data for each request. Both hooks receive
 `add_instrumentation_data` is deprecated. Update the data hash passed to `around_request` instead.
 The helper retains shared-record behavior and is not safe for concurrent calls.
 
-The hook receives a `data` hash and a `request_handler` block. You must call `request_handler.call` to execute the request:
+The hook receives a `data` hash and a `request_handler` block. The hook's return value becomes the request result.
+Call `request_handler.call` to execute the request and return its value after logging.
 
 **Signature:**
 
@@ -115,8 +118,9 @@ around_request = ->(data, &request_handler) { request_handler.call }
 MCP.configure do |config|
   config.around_request = ->(data, &request_handler) {
     logger.info("Start: #{data[:method]}")
-    request_handler.call
+    result = request_handler.call
     logger.info("Done: #{data[:method]}, tool: #{data[:tool_name]}")
+    result
   }
 end
 ```
