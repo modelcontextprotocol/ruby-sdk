@@ -45,6 +45,8 @@ server = MCP::Server.new(
 class-based resource, its `contents` method is called. `contents` may return an array of
 `MCP::Resource::TextContents` / `MCP::Resource::BlobContents` objects (or plain hashes), or a single one.
 Like tools, `contents` can opt in to a [`server_context:`](/server/server-context/) keyword argument to receive per-request context.
+A `contents` that takes `server_context:` (or `**`) can depend on the caller, so its result is never marked `cacheScope: "public"`.
+One that takes neither keeps the scope of the server (see [List Result Caching](/server/pagination/#list-result-caching)).
 
 When class-based resources or resource templates are registered and a `resources/read` request
 does not match any of them, the server responds with the standard JSON-RPC Invalid Params error
@@ -116,6 +118,8 @@ the default `resources/read` handling, including the automatic routing to class-
 To make the resource *list* depend on the request, register a `resources_list_handler`. The block returns the resource collection to serve,
 so the visible resources can vary by the authenticated principal or the granted scope. The framework paginates the returned array
 and stamps the same cache hints it applies to the constructor-provided resources, so the block returns only the array.
+Since that list can depend on the caller, it is never marked `cacheScope: "public"`:
+where the `cache_scope` of the server would make it so, the result says `"private"` (see [List Result Caching](/server/pagination/#list-result-caching)).
 A block that declares `server_context:` receives it:
 
 ```ruby

@@ -63,7 +63,7 @@ tool = MCP::Tool.define(
     read_only_hint: true,
     title: "My Tool"
   }
-) do |args, server_context:|
+) do |server_context:|
   MCP::Tool::Response.new([{ type: "text", text: "OK" }])
 end
 ```
@@ -81,17 +81,22 @@ server.define_tool(
     title: "My Tool",
     read_only_hint: true
   }
-) do |args, server_context:|
-  Tool::Response.new([{ type: "text", text: "OK" }])
+) do |server_context:|
+  MCP::Tool::Response.new([{ type: "text", text: "OK" }])
 end
 ```
 
 The [`server_context`](/server/server-context/) parameter is the `server_context` passed into the server and can be used to pass per request information,
 e.g. around authentication state.
 
+To replace the tools after the server is built, assign an Array to `MCP::Server#tools=`. It indexes them by name and runs the same
+checks as the constructor, duplicate names included, leaving the previous tools in place when one fails.
+
 To make the visible *tools* depend on the request, register a `tools_list_handler`. The block returns the tool collection for the request,
 so the visible tools can vary by the authenticated principal or the granted scope. The framework paginates the returned array
 and stamps the same cache hints it applies to the registered tools, so the block returns only the array.
+Since that list can depend on the caller, it is never marked `cacheScope: "public"`:
+where the `cache_scope` of the server would make it so, the result says `"private"` (see [List Result Caching](/server/pagination/#list-result-caching)).
 A block that declares `server_context:` receives it:
 
 ```ruby
@@ -287,7 +292,7 @@ tool = MCP::Tool.define(
     },
     required: ["mean", "median", "count"]
   }
-) do |args, server_context:|
+) do |numbers:, server_context:|
   # Calculate statistics and validate against schema
   MCP::Tool::Response.new([{ type: "text", text: "Statistics calculated" }])
 end

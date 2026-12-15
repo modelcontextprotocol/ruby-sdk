@@ -64,6 +64,11 @@ server = MCP::Server.new(
 )
 ```
 
+`cache_scope: "public"` tells shared caches that a result is the same for every caller. A list that a handler builds for the request,
+from the `tools_list_handler`, the `resources_list_handler` or the [skills handlers](/extensions/skills/), can depend on the caller,
+so its result says `"private"` on such a server (SEP-2549 gives that scope to filtered list results that vary per user),
+while the registered tools, prompts, resources and resource templates keep `"public"`. Every page of a list gets the same scope.
+
 A `resources_read_handler` can override the hints per result by returning a full result hash instead of bare contents:
 
 ```ruby
@@ -71,6 +76,11 @@ server.resources_read_handler do |params|
   { contents: [{ uri: params[:uri], mimeType: "text/plain", text: "..." }], ttlMs: 5_000 }
 end
 ```
+
+Contents built for the request can depend on the caller: those a `resources_read_handler` returns, and those of a class-based resource
+or resource template whose `contents` takes `server_context:` (or `**`). With `cache_scope: "public"` such a result says `"private"`
+(SEP-2549 gives that scope to results that vary per user), unless the handler states `cacheScope` in a full result hash.
+A class-based resource or template whose `contents` takes neither keeps the scope of the server.
 
 ## Client Side
 

@@ -212,6 +212,9 @@ In stateless mode, each POST is fully self-contained per SEP-2567: no `Mcp-Sessi
 handlers run against an ephemeral per-request session (so client identity never leaks across requests or onto the shared server),
 and repeated `initialize` requests are permitted. Request-scoped notifications such as progress and log messages are skipped
 (there is no stream to deliver them), while server-to-client requests (`sampling/createMessage`, `roots/list`, `elicitation/create`) raise an error.
+A request of the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) that carries an `Mcp-Session-Id` header anyway,
+such as a stale one from a client that talked to an older revision before, is served as if the header were absent:
+there is no session for it to name, and none is echoed.
 
 {: .note }
 > This transport option is distinct from the sessionless [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) of MCP 2026-07-28.
