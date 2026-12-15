@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-16
+
+This release adds the Tasks extension (SEP-2663), which is Beta: given a `task_augmentation:`, a server answers a `tools/call` with
+a task that the client polls, answers and cancels, and a `task_store:` and a `subscription_bus:` let several processes serve it.
+The Changed entries alter what earlier releases accepted or sent under the exceptions described in [VERSIONING.md](VERSIONING.md).
+
+### Added
+
+- Support the core of the Tasks extension (#745)
+- Support the `scp` claim in OAuth token verifiers (#778)
+- Drive task input through `tasks/update` and `input_required` (#781)
+- Push task status notifications and require the routing header of the task methods (#789)
+- Carry task events over the subscription bus (#805)
+
+### Changed
+
+- Index tools and prompts assigned after construction (#782)
+- Require a tool name at registration (#784)
+- Require a prompt name at registration (#786)
+- Never mark a list handler's result for shared caches (#792)
+- Never mark contents built for the request for shared caches by the server's `cache_scope` alone (#806)
+
+### Fixed
+
+- Match HTTP response media types case-insensitively (#771)
+- Preserve string-keyed resource read results (#773)
+- Pass an empty Hash to prompt templates when arguments are absent (#780)
+- Normalize Symbol tool and prompt names (#788)
+- Release pending requests when cancellation delivery fails (#799)
+- Ignore an `Mcp-Session-Id` on modern requests in stateless mode (#808)
+
 ## [1.13.1] - 2026-12-08
 
 This release fixes how the client and the server interoperate with other SDKs: tool calls without arguments, prompt arguments,
