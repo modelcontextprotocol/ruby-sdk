@@ -7,7 +7,7 @@ It is a living document and will evolve as the SDK matures.
 
 The SDK implements the 2025-06-18, 2025-11-25, and 2026-07-28 spec revisions, and passes all scored server
 and client conformance scenarios for each revision's requirement set.
-Optional protocol extensions (such as DPoP, workload identity federation, and the tasks extension)
+Optional protocol extensions (such as DPoP and workload identity federation)
 are not yet implemented; SEP-1730 does not require extensions for any tier.
 
 ## API Stability
@@ -48,4 +48,4 @@ SEP-2322 multi round-trip requests, SEP-2549 cache hints, and SEP-2243 custom he
 the legacy handshake. The few incompatible adjustments the revision required shipped in
 a minor release under the spec-conformance and security exceptions described in [VERSIONING.md](VERSIONING.md).
 Removing legacy-era support is reserved for a future major release.
-The tasks extension (SEP-2663) remains planned ([#391](https://github.com/modelcontextprotocol/ruby-sdk/issues/391)).
+The tasks extension (SEP-2663) is implemented as well, as a Beta extension that may change with its specification.
