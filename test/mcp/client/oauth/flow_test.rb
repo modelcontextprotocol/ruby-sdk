@@ -2480,6 +2480,58 @@ module MCP
           end
         end
 
+        def test_run_surfaces_unreachable_legacy_authorization_server_metadata_instead_of_using_the_default_endpoints
+          # A `5xx`, a `429` or a request that never reached the origin says nothing about whether it publishes
+          # authorization server metadata, so the flow stops instead of sending the user and the token request
+          # to the spec's default endpoints, which a server that publishes its own may not serve.
+          stub_prm_not_found
+          stub_request(:get, "https://srv.example.com/.well-known/openid-configuration").to_return(status: 404)
+          stub_request(:post, "https://srv.example.com/register").to_return(
+            status: 201,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(client_id: "legacy-client"),
+          )
+
+          [
+            ->(request) { request.to_return(status: 503) },
+            ->(request) { request.to_return(status: 429) },
+            ->(request) { request.to_raise(Faraday::ConnectionFailed.new("connection refused")) },
+          ].each do |answer|
+            answer.call(stub_request(:get, "https://srv.example.com/.well-known/oauth-authorization-server"))
+            holder = {}
+
+            assert_raises(Flow::MetadataUnreachableError) do
+              Flow.new(provider: build_legacy_discovery_provider(holder)).run!(server_url: @server_url)
+            end
+
+            assert_nil(holder[:authorization_url])
+            assert_not_requested(:post, "https://srv.example.com/register")
+            assert_not_requested(:post, "https://srv.example.com/token")
+          end
+        end
+
+        def test_run_refuses_a_legacy_authorization_server_metadata_body_over_the_cap
+          stub_prm_not_found
+          stub_request(:get, "https://srv.example.com/.well-known/oauth-authorization-server").to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: over_cap_body,
+          )
+          stub_request(:get, "https://srv.example.com/.well-known/openid-configuration").to_return(status: 404)
+          stub_request(:post, "https://srv.example.com/register").to_return(
+            status: 201,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(client_id: "legacy-client"),
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: build_legacy_discovery_provider({})).run!(server_url: @server_url)
+          end
+
+          assert_match(/exceeds \d+ bytes/, error.message)
+          assert_not_requested(:post, "https://srv.example.com/register")
+        end
+
         def test_run_client_credentials_without_prm_uses_the_legacy_authorization_base
           # A PRM-less server takes the legacy path for this grant too: metadata at the origin, no advertised scopes,
           # so the provider's own scope is used and the tokens are bound to the origin.
