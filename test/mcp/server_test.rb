@@ -2189,6 +2189,26 @@ module MCP
       assert_equal "item 7", response[:result][:contents].first[:text]
     end
 
+    test "serves the methods of capabilities declared with String keys" do
+      capabilities = JSON.parse('{"tools":{},"prompts":{},"resources":{"subscribe":true},"logging":{}}')
+      server = Server.new(name: "test_server", tools: [@tool_with_no_args], capabilities: capabilities)
+
+      response = server.handle({ jsonrpc: "2.0", method: "initialize", id: 1, params: initialize_params })
+      assert_equal capabilities, response.dig(:result, :capabilities)
+
+      {
+        "tools/list" => {},
+        "tools/call" => { name: "tool_with_no_args", arguments: {} },
+        "prompts/list" => {},
+        "resources/list" => {},
+        "resources/subscribe" => { uri: "https://test_resource.invalid" },
+        "logging/setLevel" => { level: "info" },
+      }.each do |method, params|
+        response = server.handle({ jsonrpc: "2.0", method: method, id: 2, params: params })
+        assert_nil response[:error], "#{method} is refused although its capability is declared"
+      end
+    end
+
     test "#configure_logging_level returns empty hash on success" do
       response = @server.handle(
         {

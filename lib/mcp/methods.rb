@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "client_capabilities"
+
 module MCP
   module Methods
     INITIALIZE = "initialize"
@@ -131,7 +133,7 @@ module MCP
 
       def require_capability!(method, capabilities, *keys)
         name = keys.join(".") # :resources, :subscribe -> "resources.subscribe"
-        has_capability = capabilities.dig(*keys)
+        has_capability = keys.reduce(capabilities) { |members, key| ClientCapabilities.value(members, key) }
         return if has_capability
 
         raise MissingRequiredCapabilityError.new(method, name)

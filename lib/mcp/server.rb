@@ -1612,7 +1612,7 @@ module MCP
     end
 
     def configure_logging_level(request, session: nil)
-      if capabilities[:logging].nil?
+      if capability_member(capabilities, :logging).nil?
         raise RequestHandlerError.new("Server does not support logging", request, error_type: :internal_error)
       end
 
