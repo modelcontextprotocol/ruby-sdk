@@ -54,6 +54,30 @@ module MCP
           end
         end
 
+        def test_request_refuses_a_token_endpoint_that_is_not_https_before_sending_the_id_token
+          @token_endpoint = "http://idp.example.com/token"
+          stub_request(:post, @token_endpoint).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(access_token: "id-jag-assertion", issued_token_type: "urn:ietf:params:oauth:token-type:id-jag"),
+          )
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+          assert_match(/not over HTTPS/, error.message)
+          assert_not_requested(:post, @token_endpoint)
+        end
+
+        def test_request_allows_http_on_a_loopback_token_endpoint
+          @token_endpoint = "http://127.0.0.1:8080/token"
+          stub_request(:post, @token_endpoint).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(access_token: "id-jag-assertion", issued_token_type: "urn:ietf:params:oauth:token-type:id-jag"),
+          )
+
+          assert_equal("id-jag-assertion", request_exchange)
+        end
+
         def test_request_rejects_response_without_id_jag_token_type
           # A plain access token is not an ID-JAG; presenting it as a
           # jwt-bearer assertion would fail confusingly downstream.

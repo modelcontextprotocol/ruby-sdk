@@ -31,7 +31,16 @@ module MCP
           # @param audience [String] The MCP authorization server's issuer identifier.
           # @param resource [String] The canonical MCP server URL (RFC 8707).
           # @param http_client [Object, nil] Faraday-compatible client; built lazily by default.
+          # @raise [ExchangeError] If `token_endpoint` is not `https` (or `http` on a loopback address), before anything is sent,
+          #   or if the exchange fails or does not return an ID-JAG.
           def request(token_endpoint:, id_token:, client_id:, audience:, resource:, http_client: nil)
+            # The ID token is sent as the subject token, so the endpoint is held to the MCP authorization
+            # Communication Security rule that `Discovery.secure_url?` applies to the SDK's other OAuth endpoints.
+            unless Discovery.secure_url?(token_endpoint)
+              raise ExchangeError,
+                "Token exchange endpoint #{token_endpoint.inspect} is not over HTTPS; refusing to use it (MCP authorization Communication Security)."
+            end
+
             http_client ||= default_http_client
 
             bounded = BoundedBody.new
