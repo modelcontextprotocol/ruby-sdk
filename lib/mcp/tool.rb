@@ -41,6 +41,7 @@ module MCP
         subclass.instance_variable_set(:@description_value, nil)
         subclass.instance_variable_set(:@icons_value, nil)
         subclass.instance_variable_set(:@input_schema_value, nil)
+        subclass.instance_variable_set(:@default_input_schema, nil)
         subclass.instance_variable_set(:@output_schema_value, nil)
         subclass.instance_variable_set(:@annotations_value, nil)
         subclass.instance_variable_set(:@meta_value, nil)
@@ -61,8 +62,14 @@ module MCP
         @name_value || (name.nil? ? nil : StringUtils.handle_from_class_name(name))
       end
 
+      # A tool that declares no input schema gets the default one, built once per tool class rather than on each read:
+      # `tools/call` reads the schema several times, and each new instance would compile its own validator.
+      # A frozen tool class cannot keep it and builds one on each read.
       def input_schema_value
-        @input_schema_value || InputSchema.new
+        return @input_schema_value if @input_schema_value
+        return InputSchema.new if frozen?
+
+        @default_input_schema ||= InputSchema.new
       end
 
       attr_reader :output_schema_value

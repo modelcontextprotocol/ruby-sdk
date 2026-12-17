@@ -181,6 +181,42 @@ module MCP
       assert_equal expected, tool.input_schema.to_h
     end
 
+    test "a tool without an input schema keeps one default schema" do
+      tool = Class.new(Tool)
+      other_tool = Class.new(Tool)
+
+      assert_same tool.input_schema, tool.input_schema
+      assert_same tool.input_schema, tool.input_schema_value
+      assert_equal Tool::InputSchema.new, tool.input_schema
+      refute_same tool.input_schema, other_tool.input_schema
+    end
+
+    test "a subclass of a tool without an input schema does not inherit its default schema" do
+      tool = Class.new(Tool)
+      default = tool.input_schema
+      subclass = Class.new(tool)
+
+      assert_equal default, subclass.input_schema
+      refute_same default, subclass.input_schema
+    end
+
+    test "a frozen tool without an input schema still answers with the default schema" do
+      tool = Class.new(Tool).freeze
+
+      assert_equal Tool::InputSchema.new, tool.input_schema
+      refute_same tool.input_schema, tool.input_schema
+    end
+
+    test "an input schema declared after the default was read replaces it" do
+      tool = Class.new(Tool)
+      default = tool.input_schema
+
+      tool.input_schema(properties: { message: { type: "string" } }, required: ["message"])
+
+      refute_equal default, tool.input_schema
+      assert_equal ["message"], tool.input_schema.to_h[:required]
+    end
+
     test "accepts input schema as an InputSchema object" do
       class InputSchemaTool < Tool
         input_schema InputSchema.new(properties: { message: { type: "string" } }, required: ["message"])
