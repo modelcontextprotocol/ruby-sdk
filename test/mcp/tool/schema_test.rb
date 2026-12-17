@@ -124,6 +124,123 @@ module MCP
 
         refute cache.validated?("a")
       end
+
+      test "pattern anchors match only at the start and end of the value" do
+        ["abc\nx", "1\nabc", "abc\n"].each do |value|
+          refute pattern_matches?("^[A-Za-z]{3}$", value), value.inspect
+        end
+        assert pattern_matches?("^[A-Za-z]{3}$", "abc")
+      end
+
+      test "patternProperties keys and propertyNames use the same anchors as pattern" do
+        pattern_properties = InputSchema.new(
+          patternProperties: { "^[a-z]+$" => { type: "string" } },
+          additionalProperties: false,
+        )
+        assert_nil pattern_properties.validate_arguments("abc" => "x")
+        assert_raises(InputSchema::ValidationError) { pattern_properties.validate_arguments("abc\nx" => "x") }
+
+        property_names = InputSchema.new(propertyNames: { pattern: "^[a-z]+$" })
+        assert_nil property_names.validate_arguments("abc" => "x")
+        assert_raises(InputSchema::ValidationError) { property_names.validate_arguments("abc\nx" => "x") }
+      end
+
+      test "a patternProperties key may use a Unicode property" do
+        schema = InputSchema.new(patternProperties: { "^\\p{L}+$" => { type: "string" } }, additionalProperties: false)
+        assert_nil schema.validate_arguments("abc" => "x")
+        assert_raises(InputSchema::ValidationError) { schema.validate_arguments("1" => "x") }
+      end
+
+      test "output schemas use the same anchors as input schemas" do
+        output_schema = OutputSchema.new(properties: { id: { type: "string", pattern: "^[a-z]+$" } })
+        assert_nil output_schema.validate_result(id: "abc")
+        assert_raises(OutputSchema::ValidationError) { output_schema.validate_result(id: "abc\nx") }
+      end
+
+      test "a pattern under not is negated with the same anchors" do
+        schema = InputSchema.new(properties: { id: { type: "string", not: { pattern: "^abc$" } } })
+        assert_nil schema.validate_arguments(id: "abc\nx")
+      end
+
+      test "anchors inside groups and lookarounds match only at the start and end of the value" do
+        refute pattern_matches?("a(?=$)", "a\n")
+        refute pattern_matches?("(?:a$)", "a\n")
+        refute pattern_matches?("(?<=^a)b", "x\nab")
+        refute pattern_matches?("^admin(?<=$)", "admin\nextra")
+        assert pattern_matches?("^a(?<!$)", "a\n")
+        refute pattern_matches?("^a(?<!$)", "a")
+        refute pattern_matches?("(?<!$)x$", "x\n")
+        refute pattern_matches?("(?<=a$)b|c$", "c\n")
+        refute pattern_matches?("^a(?:(?<=$))", "a\n")
+        refute pattern_matches?("^a(?:(?<=$))+", "a\n")
+      end
+
+      test "a $ sharing a lookbehind with other content keeps matching at a line break" do
+        assert pattern_matches?("(?<=a$)\\n", "a\n")
+        assert pattern_matches?("(?<=(?:a|$))b", "ab")
+        assert pattern_matches?("(?<=(?:a$))\\n$", "a\n")
+        assert pattern_matches?("a$|(?<=b$)\\n", "b\n")
+        assert pattern_matches?("(?<=a(?:$))\\n", "a\n")
+        refute pattern_matches?("(?<!a(?:$))\\n", "a\n")
+        assert pattern_matches?("(?<!a(?:$))\\n", "b\n")
+        assert pattern_matches?("^a(?<=a(?<=$))", "a\n")
+      end
+
+      test "dot does not match line terminators" do
+        ["\n", "\r", "\u2028", "\u2029"].each do |value|
+          refute pattern_matches?("^.$", value), value.inspect
+        end
+        assert pattern_matches?("^.$", "\u0085")
+      end
+
+      test "whitespace classes follow ECMA-262" do
+        assert pattern_matches?("^a\\sb$", "a\u00A0b")
+        assert pattern_matches?("^[\\s]+$", "\u00A0\u3000\uFEFF")
+        assert pattern_matches?("^[^\\S]+$", "\u2029")
+        refute pattern_matches?("^\\S+$", "a\u00A0b")
+        refute pattern_matches?("^\\s$", "\u0085")
+      end
+
+      test "word boundaries consider only ASCII word characters" do
+        assert pattern_matches?("\\bfoo", "\u00E9foo")
+        assert pattern_matches?("^\\B\u00E9$", "\u00E9")
+        refute pattern_matches?("^\\b\u00E9$", "\u00E9")
+        refute pattern_matches?("^a\\B\u00E9$", "a\u00E9")
+        assert pattern_matches?("[\\b]", "\b")
+      end
+
+      test "quantifiers and other expressions survive the rewrite" do
+        assert pattern_matches?("^.*$", "")
+        assert pattern_matches?("^.*$", "abc")
+        refute pattern_matches?("^.{2}$", "a")
+        assert pattern_matches?("^\\S+$", "abc")
+        assert pattern_matches?("a\\s{2}b", "a  b")
+        refute pattern_matches?("a\\s{2}b", "a b")
+        assert pattern_matches?("^\\s+?$", "  ")
+        assert pattern_matches?("(?:\\b)+a", "a")
+        assert pattern_matches?("^\u00E9.\\s$", "\u00E9x ")
+        assert pattern_matches?("^\u{1F600}.$", "\u{1F600}x")
+        assert pattern_matches?("^\\^[.]\\$$", "^.$")
+        refute pattern_matches?("^\\^[.]\\$$", "^x$")
+        assert pattern_matches?("^(?<word>[a-z]+)|[0-9]$", "abc")
+      end
+
+      test "a pattern is rewritten once per schema, not on every validation" do
+        schema = InputSchema.new(patternProperties: { "^[a-z]+$" => { type: "string" } })
+        parsed = Regexp::Parser.parse("^[a-z]+$")
+        Regexp::Parser.expects(:parse).with("^[a-z]+$").once.returns(parsed)
+
+        3.times { schema.validate_arguments("abc" => "x") }
+      end
+
+      private
+
+      def pattern_matches?(pattern, value)
+        InputSchema.new(properties: { value: { type: "string", pattern: pattern } }).validate_arguments(value: value)
+        true
+      rescue InputSchema::ValidationError
+        false
+      end
     end
   end
 end
