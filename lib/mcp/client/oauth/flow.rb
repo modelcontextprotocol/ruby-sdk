@@ -655,12 +655,13 @@ module MCP
         # would otherwise become the identity tokens and client information are bound to, assertions are minted for,
         # and the validator is shown, so a server could claim another authorization server and unlock the credentials
         # bound to it.
-        # When even the metadata document is absent, the legacy spec's default endpoints are used.
+        # When even the metadata document is absent, the legacy spec's default endpoints are used. As for Protected Resource Metadata,
+        # only `MetadataNotPublishedError` counts as absent: an unreachable document or a body over the response cap is raised.
         def authorization_server_metadata(authorization_server:, legacy:, server_url:)
           metadata = if legacy
             fetched = begin
               fetch_authorization_server_metadata(issuer_url: authorization_server)
-            rescue AuthorizationError
+            rescue MetadataNotPublishedError
               nil
             end
 
