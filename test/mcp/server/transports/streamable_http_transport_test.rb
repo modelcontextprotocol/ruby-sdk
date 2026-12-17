@@ -8636,6 +8636,37 @@ module MCP
           assert_empty @transport.instance_variable_get(:@listen_subscriptions)
         end
 
+        test "subscriptions/listen refuses a request that is not JSON-RPC 2.0 without registering a stream" do
+          [{ jsonrpc: "1.0" }, { jsonrpc: 2 }, {}].each do |version|
+            body = JSON.parse(modern_listen_body(id: "listen-1", params: { notifications: { toolsListChanged: true } }))
+            body.delete("jsonrpc")
+
+            response = @transport.handle_request(modern_rack_request(body.merge(version).to_json))
+
+            assert_equal 400, response[0], "jsonrpc #{version.inspect}"
+            parsed = JSON.parse(response[2][0])
+            assert_equal JsonRpcHandler::ErrorCode::INVALID_REQUEST, parsed.dig("error", "code")
+            assert_equal "listen-1", parsed["id"]
+            assert_empty @transport.instance_variable_get(:@listen_subscriptions)
+          end
+        end
+
+        test "subscriptions/listen refuses an id that is neither a string nor an integer without registering a stream" do
+          [nil, false, true, 1.5, [1], { "a" => 1 }].each do |id|
+            response = @transport.handle_request(modern_rack_request(
+              modern_listen_body(id: id, params: { notifications: { toolsListChanged: true } }),
+            ))
+
+            assert_equal 400, response[0], "id #{id.inspect}"
+            parsed = JSON.parse(response[2][0])
+            refute parsed.key?("id")
+            assert_equal JsonRpcHandler::ErrorCode::INVALID_REQUEST, parsed.dig("error", "code")
+            assert_empty @transport.instance_variable_get(:@listen_subscriptions)
+          end
+
+          open_listen_stream(id: 0, notifications: { toolsListChanged: true })
+        end
+
         test "subscriptions/listen refuses a resource URI that is not valid UTF-8 without registering a stream" do
           server = Server.new(name: "listen_test", capabilities: { resources: { subscribe: true } })
           transport = StreamableHTTPTransport.new(server, listen_keepalive_interval: nil)

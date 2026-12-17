@@ -1591,17 +1591,23 @@ module MCP
           request_id = body[:id]
           params = body[:params]
 
+          # The method is served here instead of through `Server#handle`, so the envelope checks `JsonRpcHandler` makes
+          # for every other request are made here.
+          unless JsonRpcHandler.valid_version?(body[:jsonrpc])
+            return invalid_request_response("Invalid Request: JSON-RPC version must be 2.0", request_id: echoable_id(request_id))
+          end
+
           # A listen frame without an id could never receive stream teardown correlation.
           unless request_id
             return invalid_request_response("Invalid Request: subscriptions/listen requires an id")
           end
 
-          # The id is echoed in every message of the stream, so one that cannot be written back as JSON
-          # (a String holding bytes that are not valid UTF-8 parses, but does not generate) is refused here,
-          # while the refusal can still answer without an id, rather than surfacing as a failed write after
-          # the stream has been registered.
-          unless json_encodable?(request_id)
-            return invalid_request_response("Invalid Request: subscriptions/listen id must be valid UTF-8")
+          # The id is echoed in every message of the stream, so one that the MCP schema does not allow (anything but
+          # a String or an Integer) or that cannot be written back as JSON (a String holding bytes that are not valid UTF-8
+          # parses, but does not generate) is refused here, while the refusal can still answer without an id, rather than
+          # being stamped on the stream or surfacing as a failed write after the stream has been registered.
+          unless JsonRpcHandler.valid_id?(request_id)
+            return invalid_request_response("Invalid Request: subscriptions/listen id must be a string or an integer")
           end
 
           begin
@@ -1696,13 +1702,6 @@ module MCP
           }.to_json
         rescue JSON::GeneratorError
           nil
-        end
-
-        def json_encodable?(value)
-          value.to_json
-          true
-        rescue JSON::GeneratorError
-          false
         end
 
         # The id a refusal built here can echo: an Integer, or a String that is valid UTF-8. A String holding other
