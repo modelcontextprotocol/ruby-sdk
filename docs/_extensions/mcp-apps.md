@@ -118,6 +118,16 @@ the `resources/read` content item, which takes precedence when a host finds both
 and `MCP::Apps.html_contents(meta:)`. `csp:` also accepts the camelCase member names of the specification, and `permissions:`
 its Hash form (`{ camera: {} }`). An unknown `csp` key or permission raises `ArgumentError`.
 
+A host joins the declared origins into its policy, so each `csp` entry has to be exactly one origin:
+a scheme (`http`, `https`, `ws` or `wss`), a host that may start with `*.`, and an optional port, with no path after it.
+It is written in ASCII, an internationalized name in its `xn--` form.
+Any other value raises `ArgumentError`, including `"*"`, a CSP keyword such as `'self'`, and a value holding a space or a `;`.
+This is stricter than the specification requires of a server: a template that needs a value these keywords refuse
+writes its `_meta.ui` itself and passes it as `meta:`, without any of the four keywords, which would replace it.
+
+The format of `domain:` is defined by each host, so follow the documentation of the host.
+The helper only requires a non-empty ASCII String without spaces or control characters.
+
 {: .important }
 > A host MUST NOT allow an origin the template did not declare. A UI that loads a script from a CDN or calls an API
 > without the matching `csp` entry is blocked by a conforming host.
