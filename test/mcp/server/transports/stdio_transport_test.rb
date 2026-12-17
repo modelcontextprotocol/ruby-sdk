@@ -574,10 +574,10 @@ module MCP
           original_stdin = $stdin
           original_stdout = $stdout
           reported = []
-          original_reporter = MCP.configuration.exception_reporter
+          original_reporter = @server.configuration.exception_reporter
 
           begin
-            MCP.configuration.exception_reporter = ->(e, context) { reported << [e.class, context] }
+            @server.configuration.exception_reporter = ->(e, context) { reported << [e.class, context] }
             $stdin = reader
             $stdout = output
             @transport.instance_variable_set(:@open, true)
@@ -588,7 +588,7 @@ module MCP
             assert_raises(EncodingError) { @transport.send_request("test/method") }
             assert_equal([[EncodingError, { error: "Failed to parse response" }]], reported)
           ensure
-            MCP.configuration.exception_reporter = original_reporter
+            @server.configuration.exception_reporter = original_reporter
             $stdin = original_stdin
             $stdout = original_stdout
             writer.close
@@ -760,12 +760,12 @@ module MCP
           reported = []
           original_stdin = $stdin
           original_stdout = $stdout
-          original_reporter = MCP.configuration.exception_reporter
+          original_reporter = @server.configuration.exception_reporter
 
           begin
             $stdin = input
             $stdout = output
-            MCP.configuration.exception_reporter = ->(e, ctx) { reported << [e, ctx] }
+            @server.configuration.exception_reporter = ->(e, ctx) { reported << [e, ctx] }
 
             transport.open
 
@@ -777,7 +777,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
-            MCP.configuration.exception_reporter = original_reporter
+            @server.configuration.exception_reporter = original_reporter
           end
         end
 
@@ -829,6 +829,24 @@ module MCP
           assert_equal([JSON::GeneratorError], reported)
         ensure
           MCP.configuration.exception_reporter = original_reporter
+        end
+
+        test "open reports a reply that cannot be encoded through the exception reporter of the server configuration" do
+          reported = []
+          configuration = MCP::Configuration.new
+          configuration.exception_reporter = ->(e, _context) { reported << e.class }
+          server = Server.new(name: "test_server", configuration: configuration)
+          server.define_tool(name: "invalid_text") do
+            Tool::Response.new([{ type: "text", text: "\xFF".dup.force_encoding(Encoding::UTF_8) }])
+          end
+          @transport = StdioTransport.new(server)
+
+          run_transport_session([
+            initialize_request(id: 1),
+            { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "invalid_text", arguments: {} } },
+          ])
+
+          assert_equal([JSON::GeneratorError], reported)
         end
 
         test "open answers a frame whose parse fails unexpectedly without the id of the previous frame" do
