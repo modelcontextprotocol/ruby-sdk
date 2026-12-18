@@ -326,6 +326,51 @@ module MCP
       assert_equal "ui://weather/dashboard", meta[:"ui/resourceUri"]
     end
 
+    test ".tool_meta replaces a String-keyed member of caller meta instead of writing a second one" do
+      meta = Apps.tool_meta(
+        resource_uri: "ui://weather/dashboard",
+        meta: { "ui" => { "resourceUri" => "ui://old/app" }, "ui/resourceUri" => "ui://old/app", "custom" => "value" },
+        legacy: true,
+      )
+
+      assert_equal(
+        { "custom" => "value", ui: { resourceUri: "ui://weather/dashboard" }, "ui/resourceUri": "ui://weather/dashboard" },
+        meta,
+      )
+    end
+
+    test ".resource_meta replaces a String-keyed ui member of caller meta instead of writing a second one" do
+      caller_meta = { "ui" => { "domain" => "old.example.com" }, "custom" => "value" }
+
+      assert_equal({ "custom" => "value", ui: { prefersBorder: true } }, Apps.resource_meta(prefers_border: true, meta: caller_meta))
+      assert_equal caller_meta, Apps.resource_meta(meta: caller_meta)
+      assert_equal({ "ui" => { "domain" => "old.example.com" }, "custom" => "value" }, caller_meta)
+    end
+
+    test "a tool and a template whose caller meta names ui with a String key are listed and read" do
+      capabilities = Server::Capabilities.new
+      capabilities.support_tools
+      capabilities.support_resources
+      template = Apps.html_resource(
+        uri: "ui://weather/dashboard",
+        name: "dashboard",
+        html: "<p></p>",
+        prefers_border: true,
+        meta: { "ui" => { "domain" => "old.example.com" } },
+      )
+      server = Server.new(name: "apps_test", capabilities: capabilities, resources: [template])
+      server.define_tool(
+        name: "show",
+        meta: Apps.tool_meta(resource_uri: "ui://weather/dashboard", meta: { "ui" => { "visibility" => ["app"] } }),
+      ) { Tool::Response.new([{ type: "text", text: "ok" }]) }
+      request = ->(method, params = {}) { JSON.parse(server.handle_json(JSON.generate(jsonrpc: "2.0", id: 1, method: method, params: params))) }
+
+      assert_equal({ "resourceUri" => "ui://weather/dashboard" }, request.call("tools/list").dig("result", "tools", 0, "_meta", "ui"))
+      assert_equal({ "prefersBorder" => true }, request.call("resources/list").dig("result", "resources", 0, "_meta", "ui"))
+      read = request.call("resources/read", { uri: "ui://weather/dashboard" })
+      assert_equal({ "prefersBorder" => true }, read.dig("result", "contents", 0, "_meta", "ui"))
+    end
+
     test ".client_supports? checks the declared extension and mime types" do
       declared = { extensions: { "io.modelcontextprotocol/ui" => { mimeTypes: ["text/html;profile=mcp-app"] } } }
       string_keys = {

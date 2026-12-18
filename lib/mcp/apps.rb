@@ -125,7 +125,7 @@ module MCP
       }.compact.freeze
 
       merged = (meta || {}).dup
-      merged[:ui] = ui_entry unless ui_entry.empty?
+      write_meta(merged, :ui, ui_entry) unless ui_entry.empty?
       merged
     end
 
@@ -187,8 +187,9 @@ module MCP
       ui_entry = { resourceUri: resource_uri }
       ui_entry[:visibility] = visibility if visibility
 
-      merged = (meta || {}).merge(ui: ui_entry)
-      merged[RESOURCE_URI_META_KEY.to_sym] = resource_uri if legacy
+      merged = (meta || {}).dup
+      write_meta(merged, :ui, ui_entry)
+      write_meta(merged, RESOURCE_URI_META_KEY.to_sym, resource_uri) if legacy
       merged
     end
 
@@ -209,6 +210,13 @@ module MCP
     end
 
     private
+
+    # Caller meta may name the member with a String key. Left next to the Symbol key written here,
+    # it would be a second member of the same name once serialized, which the json gem refuses from 3.0 on.
+    def write_meta(meta, key, value)
+      meta.delete(key.to_s)
+      meta[key] = value
+    end
 
     def validate_uri!(uri, label)
       return if uri.is_a?(String) && uri.start_with?(URI_SCHEME)
