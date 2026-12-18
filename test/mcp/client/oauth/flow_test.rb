@@ -579,6 +579,48 @@ module MCP
           assert_equal(:authorized, result)
         end
 
+        def test_run_reports_a_failed_token_request_without_the_query_of_the_token_endpoint
+          stub_as_metadata_with_a_query_on_the_token_endpoint
+          stub_request(:post, "#{@auth_base}/token?key=secret-value").to_raise(Faraday::ConnectionFailed.new("connection refused"))
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: client_credentials_provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_includes(error.message, "Token request to #{@auth_base}/token failed: Faraday::ConnectionFailed: connection refused.")
+          refute_includes(error.message, "secret-value")
+        end
+
+        def test_run_reports_a_status_error_of_the_token_request_without_the_url_that_faraday_puts_in_its_message
+          # With a `raise_error` middleware Faraday builds the message from the request URL, query included.
+          stub_as_metadata_with_a_query_on_the_token_endpoint
+          stub_request(:post, "#{@auth_base}/token?key=secret-value").to_return(status: 500, body: "{}")
+          provider = client_credentials_provider(http_client_customizer: ->(faraday) { faraday.response(:raise_error) })
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_includes(error.message, "Token request to #{@auth_base}/token failed: Faraday::ServerError (HTTP 500).")
+          refute_includes(error.message, "secret-value")
+        end
+
+        def stub_as_metadata_with_a_query_on_the_token_endpoint
+          stub_request(:get, @as_metadata_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              issuer: @auth_base,
+              authorization_endpoint: "#{@auth_base}/authorize",
+              token_endpoint: "#{@auth_base}/token?key=secret-value",
+              response_types_supported: ["code"],
+              grant_types_supported: ["client_credentials"],
+              code_challenge_methods_supported: ["S256"],
+              token_endpoint_auth_methods_supported: ["client_secret_basic"],
+            ),
+          )
+        end
+
         def test_run_client_credentials_with_client_secret_post_sends_credentials_in_body
           # `client_secret_post` puts the credentials in the form body rather
           # than an HTTP Basic header (RFC 6749 Section 2.3.1).

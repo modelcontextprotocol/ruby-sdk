@@ -1599,7 +1599,7 @@ module MCP
             http_post_form(token_endpoint, form, headers: headers)
           rescue Faraday::Error => e
             raise AuthorizationError,
-              "Token request to #{token_endpoint} failed: #{e.class}: #{e.message}."
+              "Token request to #{reported_url(token_endpoint)} failed: #{Discovery.failure_summary(e)}."
           end
 
           if response.status < 200 || response.status >= 300
