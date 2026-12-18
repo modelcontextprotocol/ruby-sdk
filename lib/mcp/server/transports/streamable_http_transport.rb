@@ -385,7 +385,10 @@ module MCP
           # Only a bus the host passed in reaches another process, so only then is a request for a task
           # that another process runs handed over to it.
           @forwards_task_requests = !subscription_bus.nil?
-          @subscription_bus = subscription_bus || SubscriptionBus.new
+          # Looked up on each report, since the reporter of a server's configuration can be assigned after the transport is built.
+          @subscription_bus = subscription_bus || SubscriptionBus.new(
+            exception_reporter: ->(exception, context) { @server.configuration.exception_reporter.call(exception, context) },
+          )
           unless @subscription_bus.respond_to?(:publish) && @subscription_bus.respond_to?(:subscribe)
             raise ArgumentError, "subscription_bus must respond to publish and subscribe"
           end

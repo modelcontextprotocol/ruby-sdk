@@ -460,6 +460,20 @@ module MCP
       ], reported
     end
 
+    test "a cancellation callback of a request that raises is reported through the server configuration" do
+      global = []
+      MCP.configuration.stubs(:exception_reporter).returns(->(error, _context) { global << error })
+      reported = []
+      @server.configuration.stubs(:exception_reporter).returns(->(error, context) { reported << [error.message, context] })
+      cancellation = @session.register_in_flight("req-1")
+      cancellation.on_cancel { raise "callback failed" }
+
+      cancellation.cancel
+
+      assert_equal [["callback failed", { error: "Cancellation callback failed" }]], reported
+      assert_empty global
+    end
+
     test "ServerSession#cancel_request sends notification and cancels pending" do
       @session.cancel_request(request_id: "req-9", reason: "timeout")
 

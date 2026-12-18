@@ -73,7 +73,9 @@ module MCP
     def register_in_flight(request_id)
       return if request_id.nil?
 
-      cancellation = Cancellation.new(request_id: request_id)
+      # Looked up on each report rather than here: the reporter can be replaced while the request is in flight.
+      reporter = ->(exception, context) { @server.configuration.exception_reporter.call(exception, context) }
+      cancellation = Cancellation.new(request_id: request_id, exception_reporter: reporter)
       cancel_reason = nil
       admission = @in_flight_mutex.synchronize do
         if @incoming_cancelled

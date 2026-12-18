@@ -81,6 +81,21 @@ When an exception occurs:
 
 If no exception reporter is configured, a default no-op reporter is used that silently ignores exceptions.
 
+A server built with its own `configuration:` reports through it, and so do its transport and its sessions.
+A configuration that sets no reporter takes the global one as it is when the server is built.
+
+`MCP::Server::OAuth::Middleware` and an `MCP::Server::SubscriptionBus` shared by several servers belong to no server,
+so they report through the global configuration unless `exception_reporter:` is passed to them.
+A reporter that is passed stays the one they use, so pass a lambda to follow one that is assigned later:
+
+```ruby
+use(
+  MCP::Server::OAuth::Middleware,
+  token_verifier: verifier,
+  exception_reporter: ->(exception, context) { server.configuration.exception_reporter.call(exception, context) }
+)
+```
+
 ## Around Request
 
 The `around_request` hook wraps request handling, allowing you to execute code before and after each request.

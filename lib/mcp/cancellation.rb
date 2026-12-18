@@ -6,8 +6,11 @@ module MCP
   class Cancellation
     attr_reader :reason, :request_id
 
-    def initialize(request_id: nil)
+    # `exception_reporter` receives what a callback raises; without one the global `MCP.configuration` reporter does.
+    # A server session passes the reporter of its server, so a server with its own configuration gets these too.
+    def initialize(request_id: nil, exception_reporter: nil)
       @request_id = request_id
+      @exception_reporter = exception_reporter
       @reason = nil
       @cancelled = false
       @callbacks = []
@@ -30,7 +33,9 @@ module MCP
       callbacks.each do |callback|
         callback.call(reason)
       rescue StandardError => e
-        MCP.configuration.exception_reporter.call(e, { error: "Cancellation callback failed" })
+        exception_reporter = @exception_reporter || MCP.configuration.exception_reporter
+
+        exception_reporter.call(e, { error: "Cancellation callback failed" })
       end
 
       true

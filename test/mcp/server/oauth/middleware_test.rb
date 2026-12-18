@@ -247,6 +247,25 @@ module MCP
           assert_equal("JWKS endpoint down", reported.first.first.message)
         end
 
+        def test_verifier_infrastructure_error_is_reported_through_the_given_exception_reporter
+          verifier = StubVerifier.new(RuntimeError.new("JWKS endpoint down"))
+          global = []
+          MCP.stubs(:configuration).returns(MCP::Configuration.new(exception_reporter: ->(exception, _context) { global << exception }))
+          reported = []
+          middleware = Middleware.new(
+            @app,
+            token_verifier: verifier,
+            resource_metadata_url: RESOURCE_METADATA_URL,
+            exception_reporter: ->(exception, context) { reported << [exception.message, context] },
+          )
+
+          status, _headers, _body = middleware.call(bearer_env)
+
+          assert_equal(500, status)
+          assert_equal([["JWKS endpoint down", { middleware: "MCP::Server::OAuth::Middleware" }]], reported)
+          assert_empty(global)
+        end
+
         private
 
         def middleware(token_verifier:, required_scopes: [])
