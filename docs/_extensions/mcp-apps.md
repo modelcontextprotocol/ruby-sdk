@@ -65,6 +65,12 @@ dashboard = MCP::Apps.html_resource(
 end
 ```
 
+{: .important }
+> A template given as `html:`, or by a block that does not take `server_context:`, is treated as the same document
+> for every caller: on a server configured with `cache_scope: "public"`, its `resources/read` result is marked for shared caches.
+> A block that depends on the caller in any other way (`Current` attributes, a thread-local, a closure over request state)
+> has to take `server_context:`, which keeps its result `"private"`. See [List Result Caching](/server/pagination/#list-result-caching).
+
 A host fetches the template with `resources/read` and renders it in a sandboxed iframe, so the content must be
 a complete HTML5 document.
 

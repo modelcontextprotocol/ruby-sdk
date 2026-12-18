@@ -164,17 +164,17 @@ module MCP
         type == :keyrest || (key == :server_context && [:key, :keyreq].include?(type))
       end
 
-      Resource.define(uri: uri, name: name, mime_type: RESOURCE_MIME_TYPE, meta: template_meta, **rest) do |server_context: nil|
-        document = if block.nil?
-          html
-        elsif takes_context
-          block.call(server_context: server_context)
-        else
-          block.call
-        end
-
-        [Apps.html_contents(uri: uri, html: document, meta: template_meta)]
+      # `contents` takes `server_context:` only when the block does. The server treats contents that take it as built
+      # for the request and never marks them for shared caches on its own, which a template given as `html:`,
+      # or by a block that does not take the context, has no reason to pay for. A block that depends on the caller
+      # some other way has to take `server_context:` to keep its reads out of shared caches.
+      contents = if takes_context
+        ->(server_context: nil) { [Apps.html_contents(uri: uri, html: block.call(server_context: server_context), meta: template_meta)] }
+      else
+        -> { [Apps.html_contents(uri: uri, html: block ? block.call : html, meta: template_meta)] }
       end
+
+      Resource.define(uri: uri, name: name, mime_type: RESOURCE_MIME_TYPE, meta: template_meta, **rest, &contents)
     end
 
     # Builds the tool `_meta` linking a tool to its UI template, merged non-destructively into

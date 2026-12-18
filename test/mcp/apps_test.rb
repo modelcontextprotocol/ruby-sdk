@@ -272,6 +272,38 @@ module MCP
       assert_equal "<html>dark</html>", resource.contents(server_context: { theme: "dark" }).first[:text]
     end
 
+    test ".html_resource builds contents that take server_context only when the block does" do
+      static = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard", html: "<p></p>")
+      without_context = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard") { "<p></p>" }
+      with_context = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard") { |server_context:| "<p>#{server_context}</p>" }
+      with_keywords = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard") { |**options| "<p>#{options}</p>" }
+
+      assert_empty static.method(:contents).parameters
+      assert_empty without_context.method(:contents).parameters
+      assert_equal [[:key, :server_context]], with_context.method(:contents).parameters
+      assert_equal [[:key, :server_context]], with_keywords.method(:contents).parameters
+      assert_equal "<p></p>", static.contents.first[:text]
+      assert_equal "<p></p>", without_context.contents.first[:text]
+    end
+
+    test "a template given as html is read with the cache scope of the server" do
+      capabilities = Server::Capabilities.new
+      capabilities.support_resources
+      template = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard", html: "<p></p>")
+      server = Server.new(name: "apps_test", capabilities: capabilities, resources: [template], ttl_ms: 60_000, cache_scope: "public")
+      envelope = {
+        "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+        "io.modelcontextprotocol/clientInfo" => { name: "test", version: "1" },
+        "io.modelcontextprotocol/clientCapabilities" => {},
+      }
+      request = { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "ui://weather/dashboard", _meta: envelope } }
+
+      result = JSON.parse(server.handle_json(JSON.generate(request))).fetch("result")
+
+      assert_equal "public", result["cacheScope"]
+      assert_equal 60_000, result["ttlMs"]
+    end
+
     test ".html_resource passes server_context to a block that takes arbitrary keywords" do
       resource = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard") do |**options|
         "<html>#{options[:server_context][:theme]}</html>"
