@@ -300,6 +300,69 @@ module MCP
         assert_equal [anonymous.task_id], @manager.owned_task_ids(ids)
       end
 
+      test "the status changes of a task are announced one at a time, the latest status last" do
+        entered = Queue.new
+        gate = Queue.new
+        sent = Queue.new
+
+        # Reads the task and sends what it read in two steps, as the server does for `notifications/tasks`.
+        @manager.on_status_change do |changed|
+          status = changed.status
+          if status == Task::STATUS_INPUT_REQUIRED
+            entered << true
+            gate.pop
+          end
+          sent << status
+        end
+
+        parked = nil
+        parking = ::Thread.new do
+          @manager.create_task(method: Methods::TOOLS_CALL) do |created|
+            parked = created
+            created.await_input!({ "who" => { method: "elicitation/create" } })
+            TaskManager::AWAITING_INPUT
+          end
+        end
+
+        Timeout.timeout(10) { entered.pop }
+        cancelling = ::Thread.new { @manager.cancel_task(task_id: parked.task_id) }
+
+        # The cancellation is recorded at once, and its announcement waits for the one that is being sent:
+        # the thread goes to sleep on it. Without the wait it would announce and end, however late it ran.
+        # This manager shares no task store, so nothing else on the way puts the thread to sleep.
+        Timeout.timeout(10) { sleep(0.001) while cancelling.status == "run" }
+
+        assert_equal "sleep", cancelling.status
+        assert_predicate parked, :cancelled?
+        assert_empty sent
+
+        gate << true
+        [parking, cancelling].each { |thread| assert thread.join(10) }
+        assert_equal [Task::STATUS_INPUT_REQUIRED, Task::STATUS_CANCELLED], Array.new(sent.size) { sent.pop }
+      ensure
+        gate << true
+        [parking, cancelling].compact.each { |thread| thread.join(10) }
+      end
+
+      test "a callback that announces the task again does not wait for itself" do
+        statuses = []
+        manager = @manager
+        @manager.on_status_change do |changed|
+          statuses << changed.status
+          manager.cancel_task(task_id: changed.task_id) if changed.status == Task::STATUS_INPUT_REQUIRED
+        end
+
+        task = Timeout.timeout(10) do
+          @manager.create_task(method: Methods::TOOLS_CALL) do |created|
+            created.await_input!({ "who" => { method: "elicitation/create" } })
+            TaskManager::AWAITING_INPUT
+          end
+        end
+
+        assert_equal Task::STATUS_CANCELLED, task.status
+        assert_equal [Task::STATUS_INPUT_REQUIRED, Task::STATUS_CANCELLED], statuses
+      end
+
       test "a status change is still recorded when the callback and the reporter raise" do
         manager = TaskManager.new(
           executor: TaskExecutor::Synchronous.new,
