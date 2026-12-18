@@ -690,7 +690,15 @@ module MCP
           teardown_listen_subscriptions
 
           removed_sessions = @mutex.synchronize do
-            @sessions.each_key.filter_map { |session_id| cleanup_session_unsafe(session_id) }
+            sessions = @sessions.each_key.filter_map { |session_id| cleanup_session_unsafe(session_id) }
+            @modern_request_sinks.delete_if do |_id, sink|
+              next false unless sink.is_a?(Hash)
+
+              sink[:keepalive_wakeup].signal
+              sessions << { server_session: sink[:session], request_stream: sink }
+              true
+            end
+            sessions
           end
 
           release_sessions(removed_sessions)
@@ -1376,9 +1384,10 @@ module MCP
           response_body = RequestStreamBody.new do |stream|
             sink = { stream: stream, session: session, write_mutex: Mutex.new, keepalive_wakeup: ConditionVariable.new }
 
-            begin
-              @mutex.synchronize { @modern_request_sinks[session.session_id] = sink }
+            registered = @mutex.synchronize { @modern_request_sinks[session.session_id] = sink unless @closing }
+            next close_stream_safely(stream) unless registered
 
+            begin
               start_request_stream_keepalive_thread(session.session_id, sink)
 
               response = @server.handle(body, session: session, auth_info: auth_info, tool_call_check: tool_call_check)
@@ -1393,17 +1402,20 @@ module MCP
                 error: { code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR, message: "Internal server error" },
               })
             ensure
-              @mutex.synchronize do
-                @modern_request_sinks.delete(session.session_id)
+              removed = @mutex.synchronize { @modern_request_sinks.delete(session.session_id) }
+              if removed
                 sink[:keepalive_wakeup].signal
+                close_request_stream(sink)
               end
-              sink[:write_mutex].synchronize { sink[:closed] = true }
-
-              close_stream_safely(stream)
             end
           end
 
           [200, SSE_HEADERS.dup, response_body]
+        end
+
+        def close_request_stream(sink)
+          sink[:write_mutex].synchronize { sink[:closed] = true }
+          close_stream_safely(sink[:stream])
         end
 
         # Writes one frame to the response stream of a streamed request, under its write mutex so that it cannot land
@@ -2565,6 +2577,7 @@ module MCP
         end
 
         def close_session_streams(session)
+          close_request_stream(session[:request_stream]) if session[:request_stream]
           close_stream_safely(session[:get_sse_stream])
           close_post_request_streams(session)
         end
