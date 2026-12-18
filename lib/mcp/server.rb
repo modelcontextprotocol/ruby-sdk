@@ -2660,7 +2660,7 @@ module MCP
       # at every nesting level. This top-level transform only guards callers that hand in string-keyed top-level arguments;
       # it does not recurse, and nested object keys remain symbols. Tools therefore receive symbol keys all the way down.
       # See docs/server/tools.md ("Tool argument keys").
-      args = arguments&.transform_keys(&:to_sym) || {}
+      args = declared_keyword_arguments(tool.method(:call), arguments&.transform_keys(&:to_sym) || {})
 
       if accepts_server_context?(tool.method(:call))
         progress = Progress.new(notification_target: session, progress_token: progress_token, related_request_id: related_request_id)
@@ -2680,6 +2680,19 @@ module MCP
       else
         tool.call(**args)
       end
+    end
+
+    # The input schema allows additional properties by default, so an argument the schema does not name can pass
+    # validation. A `call` that takes only named keywords would raise `ArgumentError` for it, answered as Internal error,
+    # so such arguments are left out unless `call` takes `**`. A `call` without keywords gets the arguments unchanged.
+    def declared_keyword_arguments(method_object, args)
+      parameters = method_object.parameters
+      return args if parameters.any? { |type, _name| type == :keyrest }
+
+      names = parameters.filter_map { |type, name| name if type == :key || type == :keyreq }
+      return args if names.empty?
+
+      args.slice(*names)
     end
 
     def call_prompt_template_with_args(prompt, args, server_context)

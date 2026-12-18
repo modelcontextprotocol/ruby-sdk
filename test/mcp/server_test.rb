@@ -3649,6 +3649,35 @@ module MCP
       assert_equal "OK", response[:result][:content][0][:content]
     end
 
+    test "tools/call allows additional properties by default for a tool that takes only its declared keywords" do
+      tool = Tool.define(
+        name: "keyword_tool",
+        input_schema: { properties: { message: { type: "string" } }, required: ["message"] },
+      ) do |message:, server_context:|
+        Tool::Response.new([{ type: "text", text: "Message: #{message}" }])
+      end
+      server = Server.new(tools: [tool])
+
+      response = server.handle(
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "keyword_tool",
+            arguments: {
+              message: "Hello, world!",
+              other_property: "I am allowed",
+            },
+          },
+        },
+      )
+
+      assert_nil response[:error]
+      refute response[:result][:isError]
+      assert_equal "Message: Hello, world!", response[:result][:content][0][:text]
+    end
+
     test "tools/call returns tool execution error when additionalProperties set to false" do
       server = Server.new(
         tools: [TestToolWithAdditionalPropertiesSetToFalse],
