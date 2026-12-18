@@ -340,6 +340,7 @@ Mirrors `CrossAppAccessProvider` and `requestJwtAuthorizationGrant` in the TypeS
 
 `MCP::Client::OAuth::IDJAGTokenExchange.request` performs the RFC 8693 exchange at the IdP token endpoint. Wrap it in a callable so the same provider can plug into
 an enterprise secret store or a test double without changing the transport wiring.
+As with the SDK's other OAuth endpoints, the token endpoint must use `https`, or `http` on a loopback address; any other URL raises `IDJAGTokenExchange::ExchangeError` before the ID token is sent.
 
 ```ruby
 provider = MCP::Client::OAuth::CrossAppAccessProvider.new(
