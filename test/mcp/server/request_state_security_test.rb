@@ -109,6 +109,148 @@ module MCP
           other.unseal(sealed, method: "tools/call", target: "t", arguments_digest: "d")
         end
       end
+
+      test "binds a token to the principal it was sealed for" do
+        security = RequestStateSecurity.new(key: KEY)
+        sealed = security.seal("state", method: "tools/call", target: "t", arguments_digest: "d", principal: "alice")
+
+        assert_equal "state",
+          security.unseal(sealed, method: "tools/call", target: "t", arguments_digest: "d", principal: "alice")
+        refute_includes sealed, "alice"
+
+        error = assert_raises(RequestStateSecurity::InvalidStateError) do
+          security.unseal(sealed, method: "tools/call", target: "t", arguments_digest: "d", principal: "bob")
+        end
+        assert_equal "principal mismatch", error.message
+      end
+
+      test "rejects a token whose principal binding differs in presence from the caller's" do
+        security = RequestStateSecurity.new(key: KEY)
+        bound = security.seal("state", method: "tools/call", target: "t", arguments_digest: "d", principal: "alice")
+        unbound = security.seal("state", method: "tools/call", target: "t", arguments_digest: "d")
+
+        assert_raises(RequestStateSecurity::InvalidStateError) do
+          security.unseal(bound, method: "tools/call", target: "t", arguments_digest: "d")
+        end
+        assert_raises(RequestStateSecurity::InvalidStateError) do
+          security.unseal(unbound, method: "tools/call", target: "t", arguments_digest: "d", principal: "alice")
+        end
+        assert_equal "state", security.unseal(unbound, method: "tools/call", target: "t", arguments_digest: "d")
+      end
+
+      test "treats an empty principal as a principal" do
+        security = RequestStateSecurity.new(key: KEY)
+        sealed = security.seal("state", method: "tools/call", target: "t", arguments_digest: "d", principal: "")
+
+        assert_equal "state", security.unseal(sealed, method: "tools/call", target: "t", arguments_digest: "d", principal: "")
+        assert_raises(RequestStateSecurity::InvalidStateError) do
+          security.unseal(sealed, method: "tools/call", target: "t", arguments_digest: "d")
+        end
+      end
+
+      test "rejects a principal that is not a String when sealing or unsealing" do
+        security = RequestStateSecurity.new(key: KEY)
+        sealed = security.seal("state", method: "tools/call", target: "t", arguments_digest: "d", principal: "42")
+
+        assert_raises(ArgumentError) do
+          security.seal("state", method: "tools/call", target: "t", arguments_digest: "d", principal: 42)
+        end
+        assert_raises(RequestStateSecurity::InvalidStateError) do
+          security.unseal(sealed, method: "tools/call", target: "t", arguments_digest: "d", principal: 42)
+        end
+      end
+
+      test "seals each principal claim under a fresh salt" do
+        security = RequestStateSecurity.new(key: KEY)
+        claims = Array.new(2) { security.send(:principal_claim, "alice") }
+
+        refute_equal claims.first, claims.last
+        claims.each { |claim| assert security.send(:principal_matches?, claim, "alice") }
+        refute security.send(:principal_matches?, claims.first, "bob")
+        refute security.send(:principal_matches?, "not base64!", "alice")
+        refute security.send(:principal_matches?, 42, "alice")
+      end
+
+      test "derives the default principal from the verified access token" do
+        security = RequestStateSecurity.new(key: KEY)
+        alice = OAuth::AccessToken.new(token: "a", client_id: "app", issuer: "https://as.example", subject: "alice")
+        bob = OAuth::AccessToken.new(token: "b", client_id: "app", issuer: "https://as.example", subject: "bob")
+        other_issuer = OAuth::AccessToken.new(token: "c", client_id: "app", issuer: "https://other.example", subject: "alice")
+
+        assert_nil security.principal_for(auth_info: nil, server_context: nil)
+        assert_equal security.principal_for(auth_info: alice, server_context: nil),
+          security.principal_for(auth_info: alice.dup, server_context: { ignored: true })
+        refute_equal security.principal_for(auth_info: alice, server_context: nil),
+          security.principal_for(auth_info: bob, server_context: nil)
+        refute_equal security.principal_for(auth_info: alice, server_context: nil),
+          security.principal_for(auth_info: other_issuer, server_context: nil)
+        refute_includes security.principal_for(auth_info: alice, server_context: nil), "token"
+      end
+
+      test "keeps the members of the default principal apart" do
+        security = RequestStateSecurity.new(key: KEY)
+        one = OAuth::AccessToken.new(token: "a", client_id: "a,b", subject: "c")
+        other = OAuth::AccessToken.new(token: "a", client_id: "a", subject: "b,c")
+
+        refute_equal security.principal_for(auth_info: one, server_context: nil),
+          security.principal_for(auth_info: other, server_context: nil)
+      end
+
+      test "derives the principal from a custom bind_principal callable" do
+        security = RequestStateSecurity.new(
+          key: KEY,
+          bind_principal: ->(auth_info:, server_context:) { "#{auth_info}/#{server_context[:tenant]}" },
+        )
+
+        assert_equal "key-1/acme", security.principal_for(auth_info: "key-1", server_context: { tenant: "acme" })
+      end
+
+      test "binds no principal when bind_principal is nil" do
+        security = RequestStateSecurity.new(key: KEY, bind_principal: nil)
+        token = OAuth::AccessToken.new(token: "a", subject: "alice")
+
+        assert_nil security.principal_for(auth_info: token, server_context: nil)
+      end
+
+      test "fails closed when bind_principal raises or returns something other than a String or nil" do
+        raising = RequestStateSecurity.new(key: KEY, bind_principal: ->(**) { raise "boom" })
+        wrong_type = RequestStateSecurity.new(key: KEY, bind_principal: ->(**) { 42 })
+
+        error = assert_raises(RequestStateSecurity::PrincipalBindingError) do
+          raising.principal_for(auth_info: nil, server_context: nil)
+        end
+        assert_equal "boom", error.cause.message
+        assert_raises(RequestStateSecurity::PrincipalBindingError) do
+          wrong_type.principal_for(auth_info: nil, server_context: nil)
+        end
+      end
+
+      test "rejects a bind_principal that is not callable" do
+        assert_raises(ArgumentError) { RequestStateSecurity.new(key: KEY, bind_principal: "alice") }
+      end
+
+      test "unseals a token sealed before principal binding existed for a caller without a principal" do
+        security = RequestStateSecurity.new(key: KEY)
+        legacy = legacy_seal(KEY, { v: 1, exp: Time.now.to_i + 60, m: "tools/call", t: "t", a: "d", s: "state" })
+
+        assert_equal "state", security.unseal(legacy, method: "tools/call", target: "t", arguments_digest: "d")
+        assert_raises(RequestStateSecurity::InvalidStateError) do
+          security.unseal(legacy, method: "tools/call", target: "t", arguments_digest: "d", principal: "alice")
+        end
+      end
+
+      private
+
+      # The token the releases without principal binding sealed: the same format, with no `p` claim.
+      def legacy_seal(key, claims)
+        cipher = OpenSSL::Cipher.new("aes-256-gcm").encrypt
+        cipher.key = key
+        iv = cipher.random_iv
+        cipher.auth_data = "v1."
+        ciphertext = cipher.update(JSON.generate(claims)) + cipher.final
+
+        "v1." + [iv + ciphertext + cipher.auth_tag].pack("m0").tr("+/", "-_").delete("=")
+      end
     end
   end
 end

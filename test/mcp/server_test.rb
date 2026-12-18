@@ -735,6 +735,136 @@ module MCP
       assert_equal "Invalid or expired requestState", other_resource.dig(:error, :message)
     end
 
+    test "#handle rejects a requestState echoed by a different authenticated principal" do
+      security = Server::RequestStateSecurity.new(key: "k" * 32)
+      server = Server.new(name: "mrtr_test", tools: [], request_state_security: security)
+      seen_states = []
+      server.define_tool(name: "mrtr_tool") do |server_context:|
+        if server_context.request_state
+          seen_states << [server_context.auth_info.subject, server_context.request_state]
+          Tool::Response.new([{ type: "text", text: "done" }])
+        else
+          Server::InputRequiredResult.new(request_state: "state of #{server_context.auth_info.subject}")
+        end
+      end
+      alice = Server::OAuth::AccessToken.new(token: "a", client_id: "app", issuer: "https://as.example", subject: "alice")
+      bob = Server::OAuth::AccessToken.new(token: "b", client_id: "app", issuer: "https://as.example", subject: "bob")
+
+      first = server.handle(modern_request("tools/call", { name: "mrtr_tool", arguments: {} }), auth_info: alice)
+      sealed = first.dig(:result, :requestState)
+      echo = modern_request("tools/call", { name: "mrtr_tool", arguments: {}, requestState: sealed })
+
+      from_bob = server.handle(echo, auth_info: bob)
+      unauthenticated = server.handle(echo)
+      # A refreshed access token of the same principal still resumes the call.
+      refreshed = Server::OAuth::AccessToken.new(token: "a2", client_id: "app", issuer: "https://as.example", subject: "alice")
+      from_alice = server.handle(echo, auth_info: refreshed)
+
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, from_bob.dig(:error, :code)
+      assert_equal "Invalid or expired requestState", from_bob.dig(:error, :message)
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, unauthenticated.dig(:error, :code)
+      refute_nil from_alice[:result]
+      assert_equal [["alice", "state of alice"]], seen_states
+    end
+
+    test "#handle rejects a requestState sealed without a principal once the caller is authenticated" do
+      security = Server::RequestStateSecurity.new(key: "k" * 32)
+      server = Server.new(name: "mrtr_test", tools: [], request_state_security: security)
+      server.define_tool(name: "mrtr_tool") do |server_context:|
+        next Tool::Response.new([{ type: "text", text: "done" }]) if server_context.request_state
+
+        Server::InputRequiredResult.new(request_state: "plain-state")
+      end
+      alice = Server::OAuth::AccessToken.new(token: "a", subject: "alice")
+
+      first = server.handle(modern_request("tools/call", { name: "mrtr_tool", arguments: {} }))
+      sealed = first.dig(:result, :requestState)
+      echo = modern_request("tools/call", { name: "mrtr_tool", arguments: {}, requestState: sealed })
+
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, server.handle(echo, auth_info: alice).dig(:error, :code)
+      refute_nil server.handle(echo)[:result]
+    end
+
+    test "#handle binds requestState to the principal a custom bind_principal derives from server_context" do
+      security = Server::RequestStateSecurity.new(
+        key: "k" * 32,
+        bind_principal: ->(server_context:, **) { server_context[:user_id].to_s },
+      )
+      build = ->(user_id) do
+        server = Server.new(name: "mrtr_test", tools: [], request_state_security: security, server_context: { user_id: user_id })
+        server.define_tool(name: "mrtr_tool") do |server_context:|
+          next Tool::Response.new([{ type: "text", text: "done" }]) if server_context.request_state
+
+          Server::InputRequiredResult.new(request_state: "plain-state")
+        end
+        server
+      end
+
+      first = build.call(1).handle(modern_request("tools/call", { name: "mrtr_tool", arguments: {} }))
+      echo = modern_request("tools/call", { name: "mrtr_tool", arguments: {}, requestState: first.dig(:result, :requestState) })
+
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, build.call(2).handle(echo).dig(:error, :code)
+      refute_nil build.call(1).handle(echo)[:result]
+    end
+
+    test "#handle re-seals each round of requestState for the same principal" do
+      security = Server::RequestStateSecurity.new(key: "k" * 32)
+      server = Server.new(name: "mrtr_test", tools: [], request_state_security: security)
+      server.define_tool(name: "mrtr_tool") do |server_context:|
+        round = server_context.request_state.to_i
+        next Tool::Response.new([{ type: "text", text: "done" }]) if round == 2
+
+        Server::InputRequiredResult.new(request_state: (round + 1).to_s)
+      end
+      alice = Server::OAuth::AccessToken.new(token: "a", subject: "alice")
+      bob = Server::OAuth::AccessToken.new(token: "b", subject: "bob")
+      params = { name: "mrtr_tool", arguments: {} }
+
+      first = server.handle(modern_request("tools/call", params), auth_info: alice)
+      second = server.handle(modern_request("tools/call", params.merge(requestState: first.dig(:result, :requestState))), auth_info: alice)
+      last_echo = modern_request("tools/call", params.merge(requestState: second.dig(:result, :requestState)))
+
+      assert_equal "input_required", second.dig(:result, :resultType)
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, server.handle(last_echo, auth_info: bob).dig(:error, :code)
+      refute_nil server.handle(last_echo, auth_info: alice)[:result]
+    end
+
+    test "#handle fails closed and reports when bind_principal raises" do
+      reported = []
+      configuration = Configuration.new(exception_reporter: ->(exception, _context) { reported << exception })
+      failing = false
+      security = Server::RequestStateSecurity.new(
+        key: "k" * 32,
+        bind_principal: ->(**) { failing ? raise("lookup failed") : "alice" },
+      )
+      server = Server.new(name: "mrtr_test", tools: [], request_state_security: security, configuration: configuration)
+      handler_runs = 0
+      server.define_tool(name: "mrtr_tool") do |server_context:|
+        handler_runs += 1
+        next Tool::Response.new([{ type: "text", text: "done" }]) if server_context.request_state
+
+        Server::InputRequiredResult.new(request_state: "plain-state")
+      end
+
+      first = server.handle(modern_request("tools/call", { name: "mrtr_tool", arguments: {} }))
+      failing = true
+      on_unseal = server.handle(modern_request("tools/call", {
+        name: "mrtr_tool",
+        arguments: {},
+        requestState: first.dig(:result, :requestState),
+      }))
+      on_seal = server.handle(modern_request("tools/call", { name: "mrtr_tool", arguments: {} }))
+
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, on_unseal.dig(:error, :code)
+      assert_equal "Invalid or expired requestState", on_unseal.dig(:error, :message)
+      assert_equal JsonRpcHandler::ErrorCode::INTERNAL_ERROR, on_seal.dig(:error, :code)
+      refute_includes on_seal.to_s, "lookup failed"
+      assert_nil on_seal[:result]
+      assert_equal 2, handler_runs
+      assert_equal 2, reported.size
+      assert(reported.all? { |exception| exception.is_a?(Server::RequestStateSecurity::PrincipalBindingError) })
+    end
+
     test "#handle passes requestState through untouched without request_state_security" do
       server = Server.new(name: "mrtr_test", tools: [])
       seen_state = nil

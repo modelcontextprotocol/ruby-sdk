@@ -999,7 +999,7 @@ module MCP
             session.configure_logging(request_logging) if request_logging.valid_level?
           end
 
-          params = unseal_request_state(params, method: method) if @request_state_security
+          params = unseal_request_state(params, method: method, auth_info: auth_info) if @request_state_security
 
           result = case method
           when Methods::INITIALIZE
@@ -1058,7 +1058,7 @@ module MCP
                 auth_info: auth_info,
               )
             else
-              serialize_input_required_result(result, instrumentation_data: instrumentation_data, envelope: envelope, request: params, method: method)
+              serialize_input_required_result(result, instrumentation_data: instrumentation_data, envelope: envelope, request: params, method: method, auth_info: auth_info)
             end
           end
 
@@ -1208,7 +1208,7 @@ module MCP
     # a final result. The capability gate enforces the SEP-2575 rule that servers MUST NOT rely on
     # (or embed requests for) capabilities the client did not declare, and reports every missing capability at
     # once so the client sees the full set.
-    def serialize_input_required_result(result, instrumentation_data:, envelope:, request:, method:)
+    def serialize_input_required_result(result, instrumentation_data:, envelope:, request:, method:, auth_info: nil)
       if envelope.nil?
         raise RequestHandlerError.new(
           "input_required results require the 2026-07-28 stateless lifecycle (SEP-2322)",
@@ -1229,6 +1229,7 @@ module MCP
           method: method,
           target: mrtr_target(request, method: method),
           arguments_digest: mrtr_arguments_digest(request),
+          principal: @request_state_security.principal_for(auth_info: auth_info, server_context: server_context),
         ))
       end
 
@@ -1344,8 +1345,9 @@ module MCP
 
     # Replaces a sealed client-echoed `requestState` with its verified plaintext before dispatch,
     # so handlers always read the state they wrote. A tampered, expired, or cross-request token is
-    # rejected as invalid params, matching the Python SDK's "Invalid or expired requestState" behavior.
-    def unseal_request_state(params, method:)
+    # rejected as invalid params, matching the Python SDK's "Invalid or expired requestState" behavior, and so is
+    # a token presented by another principal than the one it was sealed for, or one whose principal cannot be named.
+    def unseal_request_state(params, method:, auth_info: nil)
       return params unless MRTR_METHODS.include?(method)
       return params unless params.is_a?(Hash)
 
@@ -1357,10 +1359,11 @@ module MCP
         method: method,
         target: mrtr_target(params, method: method),
         arguments_digest: mrtr_arguments_digest(params),
+        principal: @request_state_security.principal_for(auth_info: auth_info, server_context: server_context),
       )
       key = params.key?("requestState") ? "requestState" : :requestState
       params.merge(key => plaintext)
-    rescue RequestStateSecurity::InvalidStateError => e
+    rescue RequestStateSecurity::InvalidStateError, RequestStateSecurity::PrincipalBindingError => e
       raise RequestHandlerError.new(
         "Invalid or expired requestState",
         params,
