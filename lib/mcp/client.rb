@@ -1238,7 +1238,7 @@ module MCP
             completed = true
             queue.push([:response, result])
           end
-        rescue StandardError => e
+        rescue StandardError, ScriptError, SystemStackError => e
           completion_mutex.synchronize do
             next if completed
 
