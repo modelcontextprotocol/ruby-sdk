@@ -23,7 +23,14 @@ module MCP
   #   server = MCP::Server.new(
   #     name: "weather_server",
   #     capabilities: capabilities,
-  #     resources: [MCP::Apps.ui_resource(uri: "ui://weather-server/dashboard", name: "weather_dashboard")],
+  #     resources: [
+  #       MCP::Apps.html_resource(
+  #         uri: "ui://weather-server/dashboard",
+  #         name: "weather_dashboard",
+  #         html: "<!DOCTYPE html><html>...</html>",
+  #         csp: { connect_domains: ["https://api.example.com"] },
+  #       ),
+  #     ],
   #   )
   #   server.define_tool(
   #     name: "get_weather",
@@ -44,6 +51,21 @@ module MCP
     # Legacy flat `_meta` key linking a tool to its template; the canonical shape is
     # the nested `_meta.ui.resourceUri`. {Apps.tool_meta} can emit both.
     RESOURCE_URI_META_KEY = "ui/resourceUri"
+    # `_meta.ui.csp` members of a UI template (`McpUiResourceCsp`), keyed by their Ruby option name.
+    CSP_KEYS = {
+      connect_domains: :connectDomains,
+      resource_domains: :resourceDomains,
+      frame_domains: :frameDomains,
+      base_uri_domains: :baseUriDomains,
+    }.freeze
+    # `_meta.ui.permissions` members of a UI template, keyed by their Ruby option name.
+    PERMISSION_KEYS = {
+      camera: :camera,
+      microphone: :microphone,
+      geolocation: :geolocation,
+      clipboard_write: :clipboardWrite,
+    }.freeze
+    private_constant :CSP_KEYS, :PERMISSION_KEYS
 
     extend self
 
@@ -57,11 +79,92 @@ module MCP
     # Builds an `MCP::Resource` for a UI template, enforcing the spec's MUSTs:
     # a `ui://` URI and the `text/html;profile=mcp-app` MIME type by default.
     def ui_resource(uri:, name:, mime_type: RESOURCE_MIME_TYPE, **rest)
-      unless uri.is_a?(String) && uri.start_with?(URI_SCHEME)
-        raise ArgumentError, "MCP Apps template URIs must start with #{URI_SCHEME.inspect} (got #{uri.inspect})"
-      end
+      validate_uri!(uri, "MCP Apps template URIs")
 
       Resource.new(uri: uri, name: name, mime_type: mime_type, **rest)
+    end
+
+    # Builds the `_meta` of a UI template (`UIResourceMeta` under `_meta.ui`), merged non-destructively into
+    # caller-supplied `meta`. Hosts read it from the `resources/list` entry and from each `resources/read`
+    # content item, the content item taking precedence, so {Apps.html_resource} writes it to both.
+    #
+    # - `csp`: a Hash of origin lists the host turns into the Content Security Policy of the sandbox. Keys are
+    #   `connect_domains`, `resource_domains`, `frame_domains`, and `base_uri_domains` (or the camelCase names
+    #   of the specification). An omitted or empty list keeps the restrictive default.
+    # - `permissions`: browser capabilities the UI requests, any of `:camera`, `:microphone`, `:geolocation`,
+    #   and `:clipboard_write`, as an Array of names or as the Hash of the specification (`{ camera: {} }`).
+    #   Hosts MAY honor them.
+    # - `domain`: a dedicated sandbox origin. Its format is defined by each host.
+    # - `prefers_border`: whether the host should draw a border and background around the UI.
+    #
+    # Without any of them the result carries no `ui` member.
+    def resource_meta(csp: nil, permissions: nil, domain: nil, prefers_border: nil, meta: nil)
+      raise ArgumentError, "meta must be a Hash (got #{meta.class})" unless meta.nil? || meta.is_a?(Hash)
+      unless domain.nil? || (domain.is_a?(String) && !domain.empty?)
+        raise ArgumentError, "domain must be a non-empty String (got #{domain.inspect})"
+      end
+      unless prefers_border.nil? || prefers_border == true || prefers_border == false
+        raise ArgumentError, "prefers_border must be true or false (got #{prefers_border.inspect})"
+      end
+
+      ui_entry = {
+        csp: csp && csp_entry(csp),
+        permissions: permissions && permissions_entry(permissions),
+        domain: domain,
+        prefersBorder: prefers_border,
+      }.compact.freeze
+
+      merged = (meta || {}).dup
+      merged[:ui] = ui_entry unless ui_entry.empty?
+      merged
+    end
+
+    # Builds one `resources/read` content item for a UI template: the HTML document as `text`, with
+    # the `text/html;profile=mcp-app` MIME type. Returns a Hash, usable both as the return value of
+    # a `resources_read_handler` block and from the `contents` of a class-based resource. `meta` is
+    # the content item's `_meta`, typically built with {Apps.resource_meta}.
+    def html_contents(uri:, html:, meta: nil)
+      validate_uri!(uri, "MCP Apps template URIs")
+      raise ArgumentError, "html must be a String (got #{html.class})" unless html.is_a?(String)
+      raise ArgumentError, "meta must be a Hash (got #{meta.class})" unless meta.nil? || meta.is_a?(Hash)
+
+      contents = { uri: uri, mimeType: RESOURCE_MIME_TYPE, text: html }
+      contents[:_meta] = meta unless meta.nil? || meta.empty?
+      contents
+    end
+
+    # Builds a UI template that the server both lists and serves: a class-based `MCP::Resource` whose
+    # `contents` returns the HTML document, so no `resources_read_handler` is needed. The HTML is given as
+    # `html:` or as a block evaluated on every `resources/read`; a block may declare `server_context:`.
+    # `csp`, `permissions`, `domain`, and `prefers_border` are the options of {Apps.resource_meta} and
+    # populate `_meta.ui` on the list entry and on the content item. Other keywords (`title:`, `description:`,
+    # `icons:`, `annotations:`, `size:`) are those of `MCP::Resource.define`. The MIME type is always
+    # `text/html;profile=mcp-app`, so `mime_type:` is refused.
+    def html_resource(uri:, name:, html: nil, csp: nil, permissions: nil, domain: nil, prefers_border: nil, meta: nil, **rest, &block)
+      validate_uri!(uri, "MCP Apps template URIs")
+      raise ArgumentError, "html_resource always uses #{RESOURCE_MIME_TYPE}; mime_type: is not accepted" if rest.key?(:mime_type)
+      raise ArgumentError, "pass either html: or a block, not both" if html && block
+      raise ArgumentError, "html: or a block is required" unless html || block
+      raise ArgumentError, "html must be a String (got #{html.class})" unless html.nil? || html.is_a?(String)
+
+      template_meta = resource_meta(csp: csp, permissions: permissions, domain: domain, prefers_border: prefers_border, meta: meta)
+      template_meta = template_meta.empty? ? nil : template_meta.freeze
+      # The rule of `MCP::Server` for `contents`: a `server_context` keyword or a `**` parameter opts in.
+      takes_context = block&.parameters&.any? do |type, key|
+        type == :keyrest || (key == :server_context && [:key, :keyreq].include?(type))
+      end
+
+      Resource.define(uri: uri, name: name, mime_type: RESOURCE_MIME_TYPE, meta: template_meta, **rest) do |server_context: nil|
+        document = if block.nil?
+          html
+        elsif takes_context
+          block.call(server_context: server_context)
+        else
+          block.call
+        end
+
+        [Apps.html_contents(uri: uri, html: document, meta: template_meta)]
+      end
     end
 
     # Builds the tool `_meta` linking a tool to its UI template, merged non-destructively into
@@ -69,9 +172,7 @@ module MCP
     # `legacy: true` also writes the flat `"ui/resourceUri"` alias, matching the reference server helper
     # that keeps both key shapes in sync for older hosts.
     def tool_meta(resource_uri:, visibility: nil, meta: nil, legacy: false)
-      unless resource_uri.is_a?(String) && resource_uri.start_with?(URI_SCHEME)
-        raise ArgumentError, "resource_uri must start with #{URI_SCHEME.inspect} (got #{resource_uri.inspect})"
-      end
+      validate_uri!(resource_uri, "resource_uri")
 
       ui_entry = { resourceUri: resource_uri }
       ui_entry[:visibility] = visibility if visibility
@@ -98,6 +199,49 @@ module MCP
     end
 
     private
+
+    def validate_uri!(uri, label)
+      return if uri.is_a?(String) && uri.start_with?(URI_SCHEME)
+
+      raise ArgumentError, "#{label} must start with #{URI_SCHEME.inspect} (got #{uri.inspect})"
+    end
+
+    def csp_entry(csp)
+      raise ArgumentError, "csp must be a Hash (got #{csp.class})" unless csp.is_a?(Hash)
+
+      csp.each_with_object({}) do |(key, origins), entry|
+        member = wire_key(CSP_KEYS, key) || raise(ArgumentError, "unknown csp key #{key.inspect}; expected one of #{CSP_KEYS.keys.join(", ")}")
+        unless origins.is_a?(Array) && origins.all? { |origin| origin.is_a?(String) && !origin.empty? }
+          raise ArgumentError, "csp #{key} must be an Array of origin Strings (got #{origins.inspect})"
+        end
+
+        entry[member] = origins.map { |origin| origin.dup.freeze }.freeze
+      end.freeze
+    end
+
+    def permissions_entry(permissions)
+      unless permissions.is_a?(Array) || permissions.is_a?(Hash)
+        raise ArgumentError, "permissions must be an Array or a Hash (got #{permissions.class})"
+      end
+      if permissions.is_a?(Hash) && !permissions.each_value.all? { |options| options.is_a?(Hash) && options.empty? }
+        raise ArgumentError, "each permission of a permissions Hash must map to an empty Hash (got #{permissions.inspect})"
+      end
+
+      names = permissions.is_a?(Hash) ? permissions.keys : permissions
+      names.each_with_object({}) do |permission, entry|
+        member = wire_key(PERMISSION_KEYS, permission) ||
+          raise(ArgumentError, "unknown permission #{permission.inspect}; expected one of #{PERMISSION_KEYS.keys.join(", ")}")
+
+        entry[member] = {}.freeze
+      end.freeze
+    end
+
+    # The specification's camelCase name for `key`, given as a Ruby option name or as that camelCase name.
+    def wire_key(keys, key)
+      return unless key.is_a?(Symbol) || key.is_a?(String)
+
+      keys[key.to_sym] || keys.values.find { |member| member == key.to_sym }
+    end
 
     def read_key(hash, key)
       return unless hash.is_a?(Hash)
