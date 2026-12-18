@@ -112,7 +112,10 @@ MCP::Apps.html_resource(
 | `prefers_border:` | `prefersBorder` | Whether the host should draw a border and background around the UI. |
 
 The metadata is written to the `resources/list` entry, where a host can review it at connection time, and to
-the `resources/read` content item, which takes precedence when a host finds both.
+the `resources/read` content item. The 2026-01-26 specification does not say which of the two a host reads
+when it finds both; its [draft](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/draft/apps.mdx),
+as of December 2026, gives the content item precedence. `MCP::Apps.html_resource` writes the same metadata to both,
+so the answer is the same either way.
 
 `MCP::Apps.resource_meta` takes the same keywords and returns the `_meta` Hash, for `MCP::Apps.ui_resource(meta:)`
 and `MCP::Apps.html_contents(meta:)`. `csp:` also accepts the camelCase member names of the specification, and `permissions:`

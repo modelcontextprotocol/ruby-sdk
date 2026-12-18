@@ -94,7 +94,8 @@ module MCP
 
     # Builds the `_meta` of a UI template (`UIResourceMeta` under `_meta.ui`), merged non-destructively into
     # caller-supplied `meta`. Hosts read it from the `resources/list` entry and from each `resources/read`
-    # content item, the content item taking precedence, so {Apps.html_resource} writes it to both.
+    # content item, so {Apps.html_resource} writes it to both. Which one wins when they differ is left open by
+    # the 2026-01-26 specification; its draft gives the content item precedence.
     #
     # - `csp`: a Hash of origin lists the host turns into the Content Security Policy of the sandbox. Keys are
     #   `connect_domains`, `resource_domains`, `frame_domains`, and `base_uri_domains` (or the camelCase names
