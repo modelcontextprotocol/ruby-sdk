@@ -48,15 +48,33 @@ module MCP
       PRINCIPAL_SALT_BYTES = 8
       PRINCIPAL_TAG_BYTES = 16
       PRINCIPAL_LABEL = "mcp/request-state/principal:"
+      PRINCIPAL_MEMBERS = [:client_id, :issuer, :subject].freeze
 
       # The default `bind_principal:`: the client, issuer and subject of the verified access token, following
       # the Python SDK's `authenticated_principal`. Two users of one OAuth client are distinct principals whenever
       # the token verifier supplies a subject, and the binding degrades to the remaining members when it does not.
-      # Returns nil, binding nothing, for a request that carries no access token.
+      # Returns nil, binding nothing, only for a request that carries no access token.
+      #
+      # A member is read only when `auth_info` has it, and is taken as the bytes of its text (`to_s`), so a custom
+      # `auth_info` without one of the three readers, or a member that is not valid UTF-8, still names a principal.
+      # Each text is prefixed with its length, so members with different texts never read alike. A token that names
+      # neither a client nor a subject shares its principal with every other such token of the issuer, and is still
+      # told apart from a request without a token.
+      #
+      # An `auth_info` with none of the three readers, a Hash for instance, most likely carries an identity this default
+      # cannot see. It raises, which refuses the request, instead of giving all such callers one principal.
       AUTHENTICATED_PRINCIPAL = ->(auth_info:, **) do
         next if auth_info.nil?
 
-        JSON.generate([auth_info.client_id, auth_info.issuer, auth_info.subject])
+        readers = PRINCIPAL_MEMBERS.select { |member| auth_info.respond_to?(member) }
+        if readers.empty?
+          raise ArgumentError, "auth_info (#{auth_info.class}) has none of client_id, issuer and subject; pass bind_principal:"
+        end
+
+        PRINCIPAL_MEMBERS.map do |member|
+          text = auth_info.public_send(member).to_s.b if readers.include?(member)
+          text.nil? || text.empty? ? "-".b : "#{text.bytesize}:".b + text
+        end.join
       end
 
       def initialize(key:, ttl: DEFAULT_TTL, audience: nil, bind_principal: AUTHENTICATED_PRINCIPAL)

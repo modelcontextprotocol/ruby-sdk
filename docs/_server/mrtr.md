@@ -69,7 +69,9 @@ server = MCP::Server.new(
 A sealed state is also bound to the principal it was issued to, which the specification asks for so that a state cannot be presented by
 another caller. By default the principal is the client, issuer and subject of the verified access token (`server_context.auth_info`,
 see [Authorization](/server/authorization/)), the same members that own a [task](/extensions/tasks/). A request without an access token binds
-no principal.
+no principal. An access token that names neither a client nor a subject still binds one, shared by every such token of the same issuer:
+pass `bind_principal:` when those callers have to be told apart. An `auth_info` that has none of the three readers, a Hash for instance,
+is refused until `bind_principal:` names its caller, since the default cannot see who it is.
 
 A state sealed for one principal is rejected with "Invalid or expired requestState" when another principal, or a caller without one,
 presents it, and a state sealed without a principal is rejected when a caller with one presents it.
@@ -82,6 +84,8 @@ presents it, and a state sealed without a principal is rejected when a caller wi
 > tokens too, so turning the binding on in a second deploy has the same window. To keep the window to one `ttl:`, replace all processes at once,
 > or deploy everywhere a `bind_principal:` that returns `nil` until a fixed time after the deploy completes and the principal from then on,
 > so every process starts binding at the same moment.
+> A process running a release without the binding ignores the principal of a token sealed by this release,
+> so until the last such process stops, a state can still be resumed there by another caller.
 
 A server that authenticates its callers some other way (an API key checked in Rack middleware, a tenant resolved per request) passes
 `bind_principal:`, a callable that receives `auth_info:` and `server_context:` (the context the server was built with) and returns a String
