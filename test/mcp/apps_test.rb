@@ -121,6 +121,84 @@ module MCP
       assert_raises(ArgumentError) { Apps.resource_meta(prefers_border: "yes") }
     end
 
+    test ".resource_meta accepts csp origins with a wildcard subdomain, a port, or an IP address" do
+      origins = [
+        "https://api.example.com",
+        "https://*.example.com",
+        "wss://realtime.example.com:8443",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://[::1]:3000",
+        "HTTPS://CDN.Example.com",
+      ]
+
+      assert_equal origins, Apps.resource_meta(csp: { connect_domains: origins }).dig(:ui, :csp, :connectDomains)
+    end
+
+    test ".resource_meta rejects a csp entry that is not one origin" do
+      [
+        "https://api.example.com; script-src *",
+        "https://api.example.com https://other.example.com",
+        "https://api.example.com\nhttps://other.example.com",
+        "*",
+        "https://*",
+        "https://*.*.example.com",
+        "https://api.*.com",
+        "https:",
+        "data:",
+        "'self'",
+        "'unsafe-inline'",
+        "api.example.com",
+        "https://api.example.com/",
+        "https://api.example.com/path",
+        "https://user@api.example.com",
+        "ftp://files.example.com",
+        "https://api.example.com:port",
+        "https://api.example.com\xFF",
+        "https://\u212A.example.com",
+        "https://b\u00FCcher.example.com",
+        "https://api.example.com".encode("UTF-16LE"),
+      ].each do |origin|
+        error = assert_raises(ArgumentError, origin.inspect) { Apps.resource_meta(csp: { connect_domains: [origin] }) }
+        assert_match(/origins such as/, error.message)
+      end
+    end
+
+    test ".resource_meta rejects a csp or permissions value of false instead of dropping it" do
+      assert_raises(ArgumentError) { Apps.resource_meta(csp: false) }
+      assert_raises(ArgumentError) { Apps.resource_meta(permissions: false) }
+      assert_raises(ArgumentError) { Apps.html_resource(uri: "ui://example/app", name: "app", html: "<p></p>", csp: false) }
+    end
+
+    test ".resource_meta accepts a domain in whatever format a host defines" do
+      [
+        "a904794854a047f6.sandbox.example.com",
+        "www-example-com.sandbox.example.com",
+        "https://app.example.com:8443",
+        "localhost:3000",
+        "[::1]",
+        "app_1.example.com/",
+      ].each do |domain|
+        assert_equal domain, Apps.resource_meta(domain: domain).dig(:ui, :domain)
+      end
+    end
+
+    test ".resource_meta rejects a domain no host format allows" do
+      [
+        "",
+        "app.example.com other.example.com",
+        "app.example.com\n",
+        "app.example.com\t",
+        "app.example.com\u0000",
+        "\u212A.example.com",
+        "app.example.com".encode("UTF-16LE"),
+        "app.example.com\xFF",
+        :"app.example.com",
+      ].each do |domain|
+        assert_raises(ArgumentError, domain.inspect) { Apps.resource_meta(domain: domain) }
+      end
+    end
+
     test ".html_contents builds a resources/read content item" do
       meta = Apps.resource_meta(prefers_border: true)
 

@@ -65,7 +65,15 @@ module MCP
       geolocation: :geolocation,
       clipboard_write: :clipboardWrite,
     }.freeze
-    private_constant :CSP_KEYS, :PERMISSION_KEYS
+    HOST_NAME = /[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*/i.freeze
+    # A host builds its Content Security Policy by joining the declared origins with spaces, so a value holding
+    # a space, a `;` or a quote would add directives of its own, and a bare `*` or scheme would allow every origin.
+    # The patterns are applied to ASCII Strings only: under `i`, `[a-z]` also matches U+212A and U+017F.
+    CSP_ORIGIN = %r{\A(?:https?|wss?)://(?:(?:\*\.)?#{HOST_NAME}|\[[0-9a-f:.]+\])(?::\d{1,5})?\z}i.freeze
+    # Each host defines the format of a sandbox domain, so the check is kept small: a non-empty ASCII String without
+    # spaces or control characters. ASCII is a rule of this helper, not of the specification.
+    SANDBOX_DOMAIN = /\A[!-~]+\z/.freeze
+    private_constant :CSP_KEYS, :PERMISSION_KEYS, :HOST_NAME, :CSP_ORIGIN, :SANDBOX_DOMAIN
 
     extend self
 
@@ -90,26 +98,28 @@ module MCP
     #
     # - `csp`: a Hash of origin lists the host turns into the Content Security Policy of the sandbox. Keys are
     #   `connect_domains`, `resource_domains`, `frame_domains`, and `base_uri_domains` (or the camelCase names
-    #   of the specification). An omitted or empty list keeps the restrictive default.
+    #   of the specification). An omitted or empty list keeps the restrictive default. Each origin is a scheme
+    #   (`http`, `https`, `ws` or `wss`), a host that may start with `*.`, and an optional port, with nothing after it.
     # - `permissions`: browser capabilities the UI requests, any of `:camera`, `:microphone`, `:geolocation`,
     #   and `:clipboard_write`, as an Array of names or as the Hash of the specification (`{ camera: {} }`).
     #   Hosts MAY honor them.
     # - `domain`: a dedicated sandbox origin. Its format is defined by each host.
     # - `prefers_border`: whether the host should draw a border and background around the UI.
     #
-    # Without any of them the result carries no `ui` member.
+    # Without any of them a `ui` member of `meta` is kept as it is, and the result has none otherwise.
+    # With one of them the `ui` member is built from these keywords alone.
     def resource_meta(csp: nil, permissions: nil, domain: nil, prefers_border: nil, meta: nil)
       raise ArgumentError, "meta must be a Hash (got #{meta.class})" unless meta.nil? || meta.is_a?(Hash)
-      unless domain.nil? || (domain.is_a?(String) && !domain.empty?)
-        raise ArgumentError, "domain must be a non-empty String (got #{domain.inspect})"
+      unless domain.nil? || (domain.is_a?(String) && domain.ascii_only? && SANDBOX_DOMAIN.match?(domain))
+        raise ArgumentError, "domain must be a non-empty ASCII String without spaces or control characters (got #{domain.inspect})"
       end
       unless prefers_border.nil? || prefers_border == true || prefers_border == false
         raise ArgumentError, "prefers_border must be true or false (got #{prefers_border.inspect})"
       end
 
       ui_entry = {
-        csp: csp && csp_entry(csp),
-        permissions: permissions && permissions_entry(permissions),
+        csp: csp.nil? ? nil : csp_entry(csp),
+        permissions: permissions.nil? ? nil : permissions_entry(permissions),
         domain: domain,
         prefersBorder: prefers_border,
       }.compact.freeze
@@ -211,8 +221,9 @@ module MCP
 
       csp.each_with_object({}) do |(key, origins), entry|
         member = wire_key(CSP_KEYS, key) || raise(ArgumentError, "unknown csp key #{key.inspect}; expected one of #{CSP_KEYS.keys.join(", ")}")
-        unless origins.is_a?(Array) && origins.all? { |origin| origin.is_a?(String) && !origin.empty? }
-          raise ArgumentError, "csp #{key} must be an Array of origin Strings (got #{origins.inspect})"
+        unless origins.is_a?(Array) && origins.all? { |origin| origin.is_a?(String) && origin.ascii_only? && CSP_ORIGIN.match?(origin) }
+          raise ArgumentError,
+            "csp #{key} must be an Array of origins such as \"https://api.example.com\" or \"https://*.example.com\" (got #{origins.inspect})"
         end
 
         entry[member] = origins.map { |origin| origin.dup.freeze }.freeze
