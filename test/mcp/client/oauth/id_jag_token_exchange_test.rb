@@ -67,6 +67,54 @@ module MCP
           assert_not_requested(:post, @token_endpoint)
         end
 
+        def test_request_keeps_the_userinfo_and_query_of_the_token_endpoint_out_of_the_https_refusal
+          @token_endpoint = "http://idp-user:secret-password@idp.example.com/token?api_key=secret-key"
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+          assert_includes(error.message, 'Token exchange endpoint "http://idp.example.com/token" is not over HTTPS')
+          refute_match(/secret|idp-user/, error.message)
+        end
+
+        def test_request_keeps_the_userinfo_and_query_of_the_token_endpoint_out_of_a_failed_request
+          @token_endpoint = "https://idp-user:secret-password@idp.example.com/token?api_key=secret-key"
+          stub_request(:post, %r{idp\.example\.com(:443)?/token}).to_raise(Faraday::ConnectionFailed.new("connection refused"))
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+          assert_includes(error.message, "Token exchange request to https://idp.example.com/token failed: Faraday::ConnectionFailed")
+          refute_match(/secret|idp-user/, error.message)
+        end
+
+        def test_request_reports_a_status_error_without_the_url_that_faraday_puts_in_its_message
+          # With a `raise_error` middleware Faraday builds the message from the request URL, userinfo and query included.
+          @token_endpoint = "https://idp-user:secret-password@idp.example.com/token?api_key=secret-key"
+          stub_request(:post, %r{idp\.example\.com(:443)?/token}).to_return(status: 400, body: "{}")
+          http_client = Faraday.new { |faraday| faraday.response(:raise_error) }
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) do
+            IDJAGTokenExchange.request(
+              token_endpoint: @token_endpoint,
+              id_token: "idp-id-token",
+              client_id: "idp-client",
+              audience: "https://auth.example.com",
+              resource: "https://srv.example.com/mcp",
+              http_client: http_client,
+            )
+          end
+
+          assert_equal("Token exchange request to https://idp.example.com/token failed: Faraday::BadRequestError (HTTP 400).", error.message)
+        end
+
+        def test_request_does_not_echo_a_token_endpoint_that_is_not_a_url
+          @token_endpoint = "http://idp.example.com/token secret-key"
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+          assert_includes(error.message, "[unparseable URL]")
+          refute_includes(error.message, "secret-key")
+        end
+
         def test_request_allows_http_on_a_loopback_token_endpoint
           @token_endpoint = "http://127.0.0.1:8080/token"
           stub_request(:post, @token_endpoint).to_return(
