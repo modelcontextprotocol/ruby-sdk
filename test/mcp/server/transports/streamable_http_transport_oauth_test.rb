@@ -517,9 +517,7 @@ module MCP
           end
 
           reported = []
-          MCP.stubs(:configuration).returns(
-            MCP::Configuration.new(exception_reporter: ->(exception, context) { reported << [exception, context] }),
-          )
+          @server.configuration.stubs(:exception_reporter).returns(->(exception, context) { reported << [exception, context] })
           the_transport = transport(token_verifier: crashing_verifier)
 
           response = the_transport.handle_request(initialize_request(token: "alice-token"))
@@ -527,6 +525,25 @@ module MCP
           assert_equal 500, response[0]
           refute response[1].key?("www-authenticate")
           assert_equal 1, reported.size
+        end
+
+        test "a crashing verifier is reported through the exception reporter of the server configuration" do
+          crashing_verifier = Object.new
+          def crashing_verifier.verify(_token)
+            raise "JWKS endpoint down"
+          end
+
+          reported = []
+          @server = Server.new(
+            name: "oauth_test_server",
+            configuration: MCP::Configuration.new(exception_reporter: ->(exception, _context) { reported << exception.message }),
+          )
+          the_transport = transport(token_verifier: crashing_verifier)
+
+          response = the_transport.handle_request(initialize_request(token: "alice-token"))
+
+          assert_equal 500, response[0]
+          assert_equal ["JWKS endpoint down"], reported
         end
 
         test "OAuth options without a verifier raise ArgumentError" do

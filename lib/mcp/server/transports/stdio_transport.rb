@@ -44,7 +44,7 @@ module MCP
               # backtrace. Scoped to the read so genuine request errors raised while
               # handling a frame are not swallowed here.
               @open = false
-              MCP.configuration.exception_reporter.call(e, { error: "stdio frame exceeds limit" })
+              @server.configuration.exception_reporter.call(e, { error: "stdio frame exceeds limit" })
               break
             end
             break if line.nil?
@@ -65,7 +65,7 @@ module MCP
               # the JSON parser passed through without being valid UTF-8, echoed by the SDK or a handler) or
               # any other failure past the server's own error handling answers that frame with Internal error,
               # unless the frame is a notification, which gets no response.
-              MCP.configuration.exception_reporter.call(e, { error: "Failed to handle stdio frame" })
+              @server.configuration.exception_reporter.call(e, { error: "Failed to handle stdio frame" })
 
               send_response(internal_error_response(parsed)) unless parsed.is_a?(Hash) && !parsed.key?(:id)
             end
@@ -118,7 +118,7 @@ module MCP
           send_response(notification)
           true
         rescue => e
-          MCP.configuration.exception_reporter.call(e, { error: "Failed to send notification" })
+          @server.configuration.exception_reporter.call(e, { error: "Failed to send notification" })
           false
         end
 
@@ -143,7 +143,7 @@ module MCP
           begin
             send_response(request)
           rescue => e
-            MCP.configuration.exception_reporter.call(e, { error: "Failed to send request" })
+            @server.configuration.exception_reporter.call(e, { error: "Failed to send request" })
             raise
           end
 
@@ -151,7 +151,7 @@ module MCP
             begin
               parsed = JSON.parse(strip_frame(line), symbolize_names: true)
             rescue JSON::ParserError, EncodingError => e
-              MCP.configuration.exception_reporter.call(e, { error: "Failed to parse response" })
+              @server.configuration.exception_reporter.call(e, { error: "Failed to parse response" })
               raise
             end
 

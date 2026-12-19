@@ -773,7 +773,7 @@ module MCP
             begin
               notification_json = notification.to_json
             rescue JSON::GeneratorError => e
-              MCP.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to generate notification" })
+              @server.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to generate notification" })
               return false
             end
 
@@ -1092,7 +1092,7 @@ module MCP
 
               reap_expired_sessions
             rescue StandardError => e
-              MCP.configuration.exception_reporter.call(e, error: "Session reaper error")
+              @server.configuration.exception_reporter.call(e, error: "Session reaper error")
             end
           end
         end
@@ -1286,7 +1286,7 @@ module MCP
             [200, SSE_HEADERS.dup, [sse_body]]
           end
         rescue StandardError => e
-          MCP.configuration.exception_reporter.call(e, { request: body_string })
+          @server.configuration.exception_reporter.call(e, { request: body_string })
           json_rpc_error_response(
             status: 500,
             code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR,
@@ -1300,7 +1300,7 @@ module MCP
         def modern_response_json(response)
           [response, response.to_json]
         rescue JSON::GeneratorError => e
-          MCP.configuration.exception_reporter.call(e, { error: "Failed to generate response" })
+          @server.configuration.exception_reporter.call(e, { error: "Failed to generate response" })
           response = JsonRpcHandler.encodable_response(response)
 
           [response, response.to_json]
@@ -1385,7 +1385,7 @@ module MCP
 
               finish_request_stream(sink, response)
             rescue StandardError => e
-              MCP.configuration.exception_reporter.call(e, { request: body_string })
+              @server.configuration.exception_reporter.call(e, { request: body_string })
 
               finish_request_stream(sink, {
                 jsonrpc: "2.0",
@@ -1492,7 +1492,7 @@ module MCP
               break unless guarded_request_stream_write(sink) { push_ping_to_stream(sink[:stream], subscription: sink) }
             end
           rescue StandardError => e
-            MCP.configuration.exception_reporter.call(e, { session_id: session_id, error: "Request stream keepalive failed" })
+            @server.configuration.exception_reporter.call(e, { session_id: session_id, error: "Request stream keepalive failed" })
           end
         end
 
@@ -1866,7 +1866,7 @@ module MCP
           rescue StandardError => e
             # The request id is taken from the caller rather than the registry: a delivery failure may have
             # removed the entry already, and the report should still name the stream.
-            MCP.configuration.exception_reporter.call(e, { subscription_id: request_id })
+            @server.configuration.exception_reporter.call(e, { subscription_id: request_id })
           ensure
             # Through the helper, so the entry is marked closed here as it is for every other removal.
             subscription = remove_listen_subscription(subscription_key)
@@ -2019,7 +2019,7 @@ module MCP
         # thread of a broker, which the exception would end, inside `close`, whose teardown it would stop,
         # and ahead of the other deliveries of a change, which it would cost the streams of this worker.
         def report_subscription_bus_failure(exception, error)
-          MCP.configuration.exception_reporter.call(exception, { error: error })
+          @server.configuration.exception_reporter.call(exception, { error: error })
         rescue StandardError
           nil
         end
@@ -2121,7 +2121,7 @@ module MCP
         # Reports a write that failed on one stream of a delivery. A reporter that raises is ignored here, unlike elsewhere in the transport:
         # the exception would leave the failed stream registered and cost the streams the delivery has not reached yet the message.
         def report_stream_write_failure(exception, context)
-          MCP.configuration.exception_reporter.call(exception, context)
+          @server.configuration.exception_reporter.call(exception, context)
         rescue StandardError
           nil
         end
@@ -2233,7 +2233,7 @@ module MCP
           # and `close` is past waiting for it by the time a stalled write fails. A reporter that raises is dropped for
           # the same reason.
           begin
-            MCP.configuration.exception_reporter.call(
+            @server.configuration.exception_reporter.call(
               e,
               { subscription_id: subscription[:request_id], error: "Failed to close listen stream" },
             )
@@ -2415,7 +2415,7 @@ module MCP
             end
           end
         rescue StandardError => e
-          MCP.configuration.exception_reporter.call(e, { request: body_string })
+          @server.configuration.exception_reporter.call(e, { request: body_string })
           json_rpc_error_response(
             status: 500,
             code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR,
@@ -2850,7 +2850,7 @@ module MCP
           dispatch_handle_json(body_string, server_session, auth_info: auth_info)
           true
         rescue => e
-          MCP.configuration.exception_reporter.call(e, { error: "Failed to dispatch notification" })
+          @server.configuration.exception_reporter.call(e, { error: "Failed to dispatch notification" })
           true
         end
 
@@ -3204,7 +3204,7 @@ module MCP
         rescue => e
           # A misbehaving verifier (e.g. an unreachable JWKS or introspection endpoint) is an internal failure:
           # report it and answer 500 without a challenge, so the client does not discard a perfectly good token.
-          MCP.configuration.exception_reporter.call(e, { transport: self.class.name })
+          @server.configuration.exception_reporter.call(e, { transport: self.class.name })
 
           [500, { "content-type" => "application/json" }, [{ error: "server_error" }.to_json]]
         end
@@ -3421,7 +3421,7 @@ module MCP
 
             ended = true
           rescue StandardError => e
-            MCP.configuration.exception_reporter.call(e, { session_id: session_id })
+            @server.configuration.exception_reporter.call(e, { session_id: session_id })
           ensure
             drop_broken_stream(session_id, stream, nil) unless ended
           end
@@ -3470,7 +3470,7 @@ module MCP
 
           push_ping_to_stream(stream)
         rescue *STREAM_WRITE_ERRORS => e
-          MCP.configuration.exception_reporter.call(
+          @server.configuration.exception_reporter.call(
             e,
             { session_id: session_id, error: "Stream closed" },
           )
@@ -3618,7 +3618,7 @@ module MCP
           send_priming_event_to_stream(stream, event_id)
           mark_primed(session_id, related_request_id, stream)
         rescue *STREAM_WRITE_ERRORS => e
-          MCP.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to send message" })
+          @server.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to send message" })
           drop_broken_stream(session_id, stream, related_request_id)
         end
 
@@ -3668,7 +3668,7 @@ module MCP
         end
 
         def report_event_store_failure(error, stream_id)
-          MCP.configuration.exception_reporter.call(error, { stream_id: stream_id, error: "Event store failure" })
+          @server.configuration.exception_reporter.call(error, { stream_id: stream_id, error: "Event store failure" })
         end
 
         # Serves a GET carrying `Last-Event-ID` (SEP-1699): the stream the event belongs to is replayed from that event and,
@@ -3733,7 +3733,7 @@ module MCP
 
           finish_resumed_stream(session_id, stream, attachment)
         rescue *STREAM_WRITE_ERRORS => e
-          MCP.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to replay events" })
+          @server.configuration.exception_reporter.call(e, { session_id: session_id, error: "Failed to replay events" })
 
           close_stream_safely(stream)
         end

@@ -447,7 +447,7 @@ module MCP
 
     test "a cancellation notification that cannot be sent is reported and still cancels the pending request" do
       reported = []
-      MCP.configuration.stubs(:exception_reporter).returns(->(error, context) { reported << [error.message, context] })
+      @server.configuration.stubs(:exception_reporter).returns(->(error, context) { reported << [error.message, context] })
       @mock_transport.define_singleton_method(:send_notification) { |*| raise IOError, "closed" }
 
       @session.cancel_request(request_id: "direct")

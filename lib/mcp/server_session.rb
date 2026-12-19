@@ -311,14 +311,14 @@ module MCP
       begin
         send_to_transport(Methods::NOTIFICATIONS_CANCELLED, params, related_request_id: related_request_id)
       rescue => e
-        MCP.configuration.exception_reporter.call(e, { notification: "cancelled", request_id: nested_request_id })
+        @server.configuration.exception_reporter.call(e, { notification: "cancelled", request_id: nested_request_id })
       end
 
       if @transport.respond_to?(:cancel_pending_request)
         @transport.cancel_pending_request(nested_request_id, reason: reason)
       end
     rescue => e
-      MCP.configuration.exception_reporter.call(e, { notification: "cancelled", request_id: nested_request_id })
+      @server.configuration.exception_reporter.call(e, { notification: "cancelled", request_id: nested_request_id })
     end
 
     # Sends an elicitation complete notification scoped to this session.
