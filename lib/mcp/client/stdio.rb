@@ -457,9 +457,10 @@ module MCP
         method = request[:method] || request["method"]
         params = request[:params] || request["params"]
 
+        deadline = @read_timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + @read_timeout
         loop do
           ensure_running!
-          wait_for_readable!(method, params) if @read_timeout
+          wait_for_readable!(method, params, deadline) if deadline
           line = read_line(method, params)
           raise_connection_error!(method, params) if line.nil?
 
@@ -532,9 +533,9 @@ module MCP
         )
       end
 
-      def wait_for_readable!(method, params)
-        ready = @stdout.wait_readable(@read_timeout)
-        return if ready
+      def wait_for_readable!(method, params, deadline)
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return if remaining.positive? && @stdout.wait_readable(remaining)
 
         raise RequestHandlerError.new(
           "Timed out waiting for server response",
