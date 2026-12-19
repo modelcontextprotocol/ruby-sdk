@@ -356,6 +356,15 @@ all tool schemas: only same-document `$ref` and `$dynamicRef` values (starting w
 capped at `MCP::Tool::Schema::MAX_SCHEMA_DEPTH` nesting levels and `MCP::Tool::Schema::MAX_SUBSCHEMA_COUNT` subschema objects;
 violations raise `ArgumentError` at construction time.
 
+Regular expressions in `pattern`, `patternProperties` and `propertyNames` are matched with their ECMA-262 meaning
+where it differs from Ruby's, as JSON Schema 2020-12 specifies: `^` and `$` match only at the start and end of the value,
+`.` does not match line terminators, `\s` and `\S` use the ECMA-262 whitespace set, which includes Unicode spaces,
+and `\b` and `\B` consider only ASCII word characters.
+A few constructs keep Ruby's meaning: a `$` inside a lookbehind, unless the lookbehind holds only that `$`
+and is neither quantified nor nested in another lookbehind; `\xHH` escapes above `\x7F`;
+backreferences to groups that have not matched; and syntax that ECMA-262 refuses with the `u` flag but the schema check accepts,
+such as `[a[b]c]` or `a{,3}`.
+
 MCP spec for the [Output Schema](https://modelcontextprotocol.io/specification/latest/server/tools#output-schema) specifies that:
 
 - **Server Validation**: Servers MUST provide structured results that conform to the output schema

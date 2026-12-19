@@ -2,10 +2,107 @@
 
 require "digest"
 require "json_schemer"
+require "regexp_parser"
 
 module MCP
   class Tool
     class Schema
+      # JSON Schema 2020-12 matches `pattern`, `patternProperties` and `propertyNames` as ECMA-262 regular
+      # expressions (as Ajv does, with the `u` flag), but json_schemer compiles them with Ruby's meaning,
+      # where `^` and `$` also match at a line break. Only the expressions whose meaning differs are rewritten,
+      # in place, so the rest of the pattern compiles as written.
+      #
+      # Onigmo refuses `\z` inside a lookbehind, so a `$` there keeps Ruby's meaning unless the lookbehind holds
+      # only that `$` and is neither quantified nor nested in another lookbehind. `\xHH` escapes above 0x7F,
+      # backreferences to unset groups, and syntax json_schemer's check accepts but ECMA-262 refuses with the `u` flag
+      # (such as `[a[b]c]` or `a{,3}`) also keep Ruby's meaning.
+      module EcmaPattern
+        DOT = "[^\n\r\u2028\u2029]"
+        WHITESPACE = "\t\n\v\f\r\uFEFF\\p{Zs}\u2028\u2029"
+        SPACE = "[#{WHITESPACE}]"
+        NON_SPACE = "[^#{WHITESPACE}]"
+        LOOKBEHIND = Regexp::Expression::Assertion::Lookbehind
+        NEGATIVE_LOOKBEHIND = Regexp::Expression::Assertion::NegativeLookbehind
+
+        class << self
+          def to_regexp(pattern)
+            return Regexp.new(pattern) unless pattern.is_a?(String)
+
+            source = String.new(pattern, encoding: Encoding::UTF_8)
+            tree = begin
+              Regexp::Parser.parse(source)
+            rescue StandardError => e
+              # regexp_parser 2.0 has no common error class. A pattern Onigmo refuses raises Onigmo's error as before;
+              # one it accepts but the parser cannot read is refused, not matched with Ruby's meaning.
+              Regexp.new(source)
+              raise RegexpError, "#{e.message}: /#{source}/"
+            end
+            edits_for(tree).sort_by { |start, _length, _text| -start }.each do |start, length, text|
+              source[start, length] = text
+            end
+            Regexp.new(source)
+          end
+
+          private
+
+          # `traverse` rather than `Expression#parent`, which regexp_parser 2.0 to 2.5 lack.
+          # Offsets are in characters, and `base_length` leaves a quantifier after the replaced token in place.
+          def edits_for(tree)
+            edits = []
+            lookbehind_depth = 0
+            tree.traverse do |event, expression, _index|
+              if lookbehind?(expression)
+                if event == :enter && lookbehind_depth.zero? && end_anchor_only?(expression)
+                  text = expression.is_a?(LOOKBEHIND) ? '\z' : '(?!\z)'
+                  edits << [expression.starts_at, expression.base_length, text]
+                end
+                lookbehind_depth += 1 if event == :enter
+                lookbehind_depth -= 1 if event == :exit
+                next
+              end
+              next unless event == :visit
+
+              text = replacement(expression, lookbehind_depth)
+              edits << [expression.starts_at, expression.base_length, text] if text
+            end
+            edits
+          end
+
+          def lookbehind?(expression)
+            expression.is_a?(LOOKBEHIND) || expression.is_a?(NEGATIVE_LOOKBEHIND)
+          end
+
+          # `(?<=$)` and `(?<!$)` are end-of-input assertions in ECMA-262, so they are replaced whole.
+          # A quantified lookbehind is not valid with the `u` flag, so it is left alone.
+          def end_anchor_only?(lookbehind)
+            return false if lookbehind.quantified? || lookbehind.expressions.size != 1
+
+            anchor = lookbehind.expressions.first
+            anchor.type == :anchor && anchor.token == :eol && !anchor.quantified?
+          end
+
+          def replacement(expression, lookbehind_depth)
+            case [expression.type, expression.token]
+            when [:anchor, :bol]
+              '\A'
+            when [:anchor, :eol]
+              '\z' if lookbehind_depth.zero?
+            when [:meta, :dot]
+              DOT
+            when [:type, :space]
+              SPACE
+            when [:type, :nonspace]
+              NON_SPACE
+            when [:anchor, :word_boundary]
+              '(?a:\b)'
+            when [:anchor, :nonword_boundary]
+              '(?a:\B)'
+            end
+          end
+        end
+      end
+      private_constant :EcmaPattern
+
       # Metaschema validation depends only on schema content, so a given schema
       # never needs to be validated more than once. Caching the result lets repeated
       # (e.g. dynamically rebuilt) schemas skip the costly traversal.
@@ -139,11 +236,15 @@ module MCP
       # `format: false` preserves the legacy behavior of the previous `json-schema` based implementation,
       # which did not enforce `format` keywords. `RegexpError` from a malformed `pattern` is re-raised as
       # `ArgumentError` so callers see the same exception class they used to.
+      #
+      # json_schemer caches its built-in resolvers but not a custom one, and resolves `patternProperties` keys on
+      # every validation, so the resolver is wrapped in `CachedResolver`.
       def schemer
         @schemer ||= JSONSchemer.schema(
           stringify(schema_for_validation),
           meta_schema: JSON_SCHEMA_2020_12_URI,
           format: false,
+          regexp_resolver: JSONSchemer::CachedResolver.new { |pattern| EcmaPattern.to_regexp(pattern) },
         )
       rescue RegexpError => e
         raise ArgumentError, "Invalid JSON Schema: #{e.message}"
