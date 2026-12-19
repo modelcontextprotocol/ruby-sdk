@@ -383,6 +383,52 @@ module MCP
         assert_equal([{ "jsonrpc" => "2.0", "id" => "srv-ping-2", "result" => {} }], written)
       end
 
+      def test_notifications_share_the_response_read_timeout
+        # A notification every 0.1 seconds until 0.4 seconds, then the response at 0.8 seconds:
+        # within one `read_timeout` of the last notification, but past the timeout of the request.
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          request = JSON.parse(requests.gets)
+          5.times do
+            write_frame(frames, { jsonrpc: "2.0", method: "notifications/message" })
+            sleep(0.1)
+          end
+          sleep(0.3)
+          write_frame(frames, { jsonrpc: "2.0", id: request["id"], result: { tools: [] } })
+        end
+
+        with_scripted_server(server, read_timeout: 0.5) do |transport|
+          transport.connect
+
+          error = assert_raises(RequestHandlerError) do
+            transport.send_request(request: { jsonrpc: "2.0", id: "test-id", method: "tools/list" })
+          end
+          assert_match(/Timed out waiting for server response/, error.message)
+        end
+      end
+
+      def test_a_notification_that_ends_after_the_read_timeout_fails_the_request
+        # The notification starts before the timeout of the request and ends after it, so no time is left for the next read.
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          request = JSON.parse(requests.gets)
+          frames.write('{"jsonrpc":"2.0",')
+          frames.flush
+          sleep(0.4)
+          frames.puts('"method":"notifications/message"}')
+          write_frame(frames, { jsonrpc: "2.0", id: request["id"], result: { tools: [] } })
+        end
+
+        with_scripted_server(server, read_timeout: 0.2) do |transport|
+          transport.connect
+
+          error = assert_raises(RequestHandlerError) do
+            transport.send_request(request: { jsonrpc: "2.0", id: "test-id", method: "tools/list" })
+          end
+          assert_match(/Timed out waiting for server response/, error.message)
+        end
+      end
+
       def test_send_request_skips_notifications
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe
