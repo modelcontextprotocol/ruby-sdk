@@ -527,6 +527,78 @@ module MCP
           transport.close
         end
 
+        test "close cancels every streamed request before closing any of their streams" do
+          transport = StreamableHTTPTransport.new(@server, stream_request_notifications: true, listen_keepalive_interval: 30, stream_write_timeout: nil)
+          started = Queue.new
+          proceed = Queue.new
+          @server.define_tool(name: "quiet") do |server_context:|
+            started << server_context
+            proceed.pop
+            Tool::Response.new([{ type: "text", text: "done" }])
+          end
+
+          threads_before = Thread.list
+          streams = [FrameStream.new, FrameStream.new]
+          handlers = streams.map do |stream|
+            _status, _headers, body = post_tools_call("quiet", transport: transport)
+            Thread.new { body.call(stream) }
+          end
+          contexts = streams.map { started.pop }
+          cancellations = []
+          streams.each do |stream|
+            stream.define_singleton_method(:close) do
+              cancellations << contexts.map(&:cancelled?)
+              super()
+            end
+          end
+
+          transport.close
+
+          assert_equal [[true, true], [true, true]], cancellations
+          assert_empty wait_for_threads_to_end(Thread.list - threads_before - handlers)
+          proceed.close
+          handlers.each(&:join)
+          streams.each { |stream| assert_empty stream.written }
+          assert_equal 2, cancellations.size
+        ensure
+          proceed.close
+          handlers&.each(&:join)
+          transport.close
+        end
+
+        test "close leaves a buffered request to finish collecting its notifications" do
+          transport = StreamableHTTPTransport.new(@server)
+          @server.define_tool(name: "buffered") do |server_context:|
+            transport.close
+            server_context.report_progress(1, total: 1)
+            Tool::Response.new([{ type: "text", text: "done" }])
+          end
+
+          status, _headers, body = post_tools_call("buffered", transport: transport)
+
+          assert_equal 200, status
+          assert_equal 2, body[0].scan("event: message").size
+        ensure
+          transport.close
+        end
+
+        test "a streaming body first called after close closes the stream without running the handler" do
+          ran = false
+          @server.define_tool(name: "late") do
+            ran = true
+            Tool::Response.new([{ type: "text", text: "done" }])
+          end
+          _status, _headers, body = post_tools_call("late")
+          stream = FrameStream.new
+
+          @transport.close
+          body.call(stream)
+
+          refute ran
+          assert_predicate stream, :closed?
+          assert_empty stream.written
+        end
+
         test "a keepalive that cannot be written cancels the request" do
           transport = StreamableHTTPTransport.new(@server, stream_request_notifications: true, listen_keepalive_interval: 0.02)
           cancelled = Queue.new
