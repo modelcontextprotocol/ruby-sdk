@@ -196,6 +196,80 @@ module MCP
           security.principal_for(auth_info: other, server_context: nil)
       end
 
+      test "keeps a member of the default principal apart from the same value in another member" do
+        security = RequestStateSecurity.new(key: KEY)
+        client_only = OAuth::AccessToken.new(token: "a", client_id: "alice")
+        subject_only = OAuth::AccessToken.new(token: "a", subject: "alice")
+        with_dash = OAuth::AccessToken.new(token: "a", client_id: "-", subject: "alice")
+
+        principals = [client_only, subject_only, with_dash].map { |token| security.principal_for(auth_info: token, server_context: nil) }
+
+        assert_equal 3, principals.uniq.size
+      end
+
+      test "tells an access token that names neither a client nor a subject apart from a request without a token" do
+        security = RequestStateSecurity.new(key: KEY)
+        principal = ->(**members) { security.principal_for(auth_info: OAuth::AccessToken.new(token: "a", **members), server_context: nil) }
+        nameless = principal.call
+        issuer_only = principal.call(issuer: "https://as.example")
+
+        assert_kind_of String, nameless
+        refute_equal nameless, issuer_only
+        refute_equal issuer_only, principal.call(issuer: "https://other.example")
+        assert_equal issuer_only, principal.call(client_id: "", issuer: "https://as.example", subject: "")
+
+        token = security.seal("state", method: "tools/call", target: "tool", arguments_digest: "digest", principal: issuer_only)
+
+        assert_equal "state", security.unseal(token, method: "tools/call", target: "tool", arguments_digest: "digest", principal: issuer_only)
+        [nil, nameless, principal.call(issuer: "https://other.example")].each do |other|
+          assert_raises(RequestStateSecurity::InvalidStateError) do
+            security.unseal(token, method: "tools/call", target: "tool", arguments_digest: "digest", principal: other)
+          end
+        end
+      end
+
+      test "derives the default principal from an auth_info that lacks some of the three readers" do
+        security = RequestStateSecurity.new(key: KEY)
+        subject_only = Struct.new(:subject)
+
+        alice = security.principal_for(auth_info: subject_only.new("alice"), server_context: nil)
+
+        assert_kind_of String, alice
+        refute_equal alice, security.principal_for(auth_info: subject_only.new("bob"), server_context: nil)
+      end
+
+      test "refuses an auth_info that has none of the three readers instead of giving its callers one principal" do
+        security = RequestStateSecurity.new(key: KEY)
+
+        [Object.new, { client_id: "app", subject: "alice" }, "alice"].each do |auth_info|
+          assert_raises(RequestStateSecurity::PrincipalBindingError, auth_info.inspect) do
+            security.principal_for(auth_info: auth_info, server_context: nil)
+          end
+        end
+
+        custom = RequestStateSecurity.new(key: KEY, bind_principal: ->(auth_info:, **) { auth_info[:subject] })
+
+        assert_equal "alice", custom.principal_for(auth_info: { client_id: "app", subject: "alice" }, server_context: nil)
+      end
+
+      test "derives the default principal from members that are not valid UTF-8 or not Strings" do
+        security = RequestStateSecurity.new(key: KEY)
+        invalid = OAuth::AccessToken.new(token: "a", client_id: "app", subject: "al\xFFice")
+        other_invalid = OAuth::AccessToken.new(token: "a", client_id: "app", subject: "al\xFEice")
+        numeric = OAuth::AccessToken.new(token: "a", client_id: "app", subject: 42)
+        principal = security.principal_for(auth_info: invalid, server_context: nil)
+
+        refute_equal principal, security.principal_for(auth_info: other_invalid, server_context: nil)
+        assert_equal(
+          security.principal_for(auth_info: OAuth::AccessToken.new(token: "a", client_id: "app", subject: "42"), server_context: nil),
+          security.principal_for(auth_info: numeric, server_context: nil)
+        )
+
+        token = security.seal("state", method: "tools/call", target: "tool", arguments_digest: "digest", principal: principal)
+
+        assert_equal "state", security.unseal(token, method: "tools/call", target: "tool", arguments_digest: "digest", principal: principal)
+      end
+
       test "derives the principal from a custom bind_principal callable" do
         security = RequestStateSecurity.new(
           key: KEY,
