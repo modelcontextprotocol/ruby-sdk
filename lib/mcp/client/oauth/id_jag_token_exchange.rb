@@ -38,7 +38,8 @@ module MCP
             # Communication Security rule that `Discovery.secure_url?` applies to the SDK's other OAuth endpoints.
             unless Discovery.secure_url?(token_endpoint)
               raise ExchangeError,
-                "Token exchange endpoint #{token_endpoint.inspect} is not over HTTPS; refusing to use it (MCP authorization Communication Security)."
+                "Token exchange endpoint #{Discovery.redact_url(token_endpoint).inspect} is not over HTTPS; " \
+                  "refusing to use it (MCP authorization Communication Security)."
             end
 
             http_client ||= default_http_client
@@ -65,7 +66,8 @@ module MCP
             rescue BoundedBody::TooLargeError => e
               raise ExchangeError, "#{e.message}."
             rescue Faraday::Error => e
-              raise ExchangeError, "Token exchange request to #{token_endpoint} failed: #{e.class}: #{e.message}."
+              # The endpoint is configured by the application and may carry userinfo or a query, which stay out of the message.
+              raise ExchangeError, "Token exchange request to #{Discovery.redact_url(token_endpoint)} failed: #{Discovery.failure_summary(e)}."
             end
 
             if response.status < 200 || response.status >= 300

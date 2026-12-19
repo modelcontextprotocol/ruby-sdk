@@ -376,6 +376,22 @@ module MCP
             "[unparseable URL]"
           end
 
+          # What a failed request reports next to its redacted URL. Faraday builds the message of an error that carries
+          # a response from the request URL, userinfo and query included, so such an error is reported by its class and,
+          # when it can be read, its status, never by its message. An error without a response (a refused connection,
+          # a timeout, a TLS failure) keeps its message.
+          def failure_summary(error)
+            return "#{error.class}: #{error.message}" unless error.respond_to?(:response) && error.response
+
+            status = begin
+              error.response_status
+            rescue StandardError
+              nil
+            end
+
+            status ? "#{error.class} (HTTP #{status})" : error.class.to_s
+          end
+
           # Returns true when `prm` (a PRM `resource` URL) covers `server` (the MCP endpoint URL):
           # same scheme/host/port, with PRM's path being a prefix of the server's path. When PRM
           # also advertises a query string, the server's query MUST be identical to it (otherwise

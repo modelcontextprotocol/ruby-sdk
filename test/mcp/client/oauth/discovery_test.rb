@@ -338,6 +338,26 @@ module MCP
           assert_equal("[unparseable URL]", Discovery.redact_url("https://user:pass@srv.example.com/pr m.json?token=abc"))
         end
 
+        def test_failure_summary_keeps_the_message_of_an_error_without_a_response
+          require "faraday"
+
+          assert_equal("Faraday::ConnectionFailed: connection refused", Discovery.failure_summary(Faraday::ConnectionFailed.new("connection refused")))
+          assert_equal("RuntimeError: boom", Discovery.failure_summary(RuntimeError.new("boom")))
+        end
+
+        def test_failure_summary_never_gives_the_message_of_an_error_that_carries_a_response
+          require "faraday"
+          url = "https://user:secret@srv.example.com/token?api_key=secret"
+          with_status = Faraday::ServerError.new({ status: 503, request: { method: :post, url: url } })
+          # Faraday builds a message from the request URL for a response without a status too.
+          without_status = Faraday::ServerError.new({ request: { method: :post, url: url } })
+          unreadable = Faraday::ServerError.new("boom", "not a response")
+
+          assert_equal("Faraday::ServerError (HTTP 503)", Discovery.failure_summary(with_status))
+          assert_equal("Faraday::ServerError", Discovery.failure_summary(without_status))
+          assert_equal("Faraday::ServerError", Discovery.failure_summary(unreadable))
+        end
+
         def test_canonicalize_url_normalizes_query_to_match_faraday
           # Faraday rewrites `env.url` before sending a request: it sorts
           # parameters by name, uppercases percent-encoded hex, and drops
