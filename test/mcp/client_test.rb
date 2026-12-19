@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "securerandom"
+require "timeout"
 
 module MCP
   class ClientTest < Minitest::Test
@@ -2417,6 +2418,25 @@ module MCP
       # The cancel-dispatch thread should still send the notification because the worker's `ensure` triggers `signal_sent.call`.
       notification = send_notification_called.pop
       assert_equal("req-E", notification[:params][:requestId])
+    end
+
+    def test_call_tool_with_cancellation_propagates_worker_exceptions
+      [NotImplementedError, LoadError, SystemStackError].each do |exception|
+        failure = exception.new("transport failure")
+        transport = mock
+        transport.expects(:send_request).raises(failure)
+        transport.expects(:send_notification).never
+        cancellation = MCP::Cancellation.new
+        client = Client.new(transport: transport)
+
+        error = assert_raises(exception) do
+          Timeout.timeout(2) do
+            client.call_tool(name: "noop", arguments: {}, cancellation: cancellation)
+          end
+        end
+        assert_same(failure, error)
+        cancellation.cancel(reason: "late")
+      end
     end
 
     def test_call_tool_with_cancellation_normal_completion_does_not_send_notification
