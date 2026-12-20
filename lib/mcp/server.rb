@@ -2687,13 +2687,13 @@ module MCP
 
     # The input schema allows additional properties by default, so an argument the schema does not name can pass
     # validation. A `call` that takes only named keywords would raise `ArgumentError` for it, answered as Internal error,
-    # so such arguments are left out unless `call` takes `**`. A `call` without keywords gets the arguments unchanged.
+    # so such arguments are left out unless `call` takes `**`. A positional `call` still gets the argument hash.
     def declared_keyword_arguments(method_object, args)
       parameters = method_object.parameters
       return args if parameters.any? { |type, _name| type == :keyrest }
 
       names = parameters.filter_map { |type, name| name if type == :key || type == :keyreq }
-      return args if names.empty?
+      return args if names.empty? && parameters.any? { |type, _name| [:req, :opt, :rest].include?(type) }
 
       args.slice(*names)
     end

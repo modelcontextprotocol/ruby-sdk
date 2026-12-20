@@ -3808,6 +3808,38 @@ module MCP
       assert_equal "Message: Hello, world!", response[:result][:content][0][:text]
     end
 
+    test "tools/call leaves out additional properties for a tool without parameters" do
+      tool = Tool.define(name: "ping") { Tool::Response.new([{ type: "text", text: "pong" }]) }
+      server = Server.new(tools: [tool])
+
+      response = server.handle(modern_request("tools/call", { name: "ping", arguments: { extra: "allowed" } }))
+
+      assert_nil response[:error]
+      assert_equal "pong", response.dig(:result, :content, 0, :text)
+    end
+
+    test "tools/call passes the argument hash to a positional parameter" do
+      tool = Tool.define(name: "echo") do |arguments|
+        Tool::Response.new([{ type: "text", text: arguments.fetch(:extra) }])
+      end
+      server = Server.new(tools: [tool])
+
+      response = server.handle(modern_request("tools/call", { name: "echo", arguments: { extra: "allowed" } }))
+
+      assert_equal "allowed", response.dig(:result, :content, 0, :text)
+    end
+
+    test "tools/call leaves out additional properties for a tool with positional and keyword parameters" do
+      tool = Tool.define(name: "mixed") do |*_rest, value:|
+        Tool::Response.new([{ type: "text", text: value }])
+      end
+      server = Server.new(tools: [tool])
+
+      response = server.handle(modern_request("tools/call", { name: "mixed", arguments: { value: "hello", extra: "allowed" } }))
+
+      assert_equal "hello", response.dig(:result, :content, 0, :text)
+    end
+
     test "tools/call returns tool execution error when additionalProperties set to false" do
       server = Server.new(
         tools: [TestToolWithAdditionalPropertiesSetToFalse],
