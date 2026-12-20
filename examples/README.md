@@ -351,6 +351,16 @@ The HTTP server implements the MCP Streamable HTTP transport protocol:
 4. **Close Session**:
    - Client sends DELETE request with `Mcp-Session-Id` header
 
+### 9. battle.training Streamable HTTP Client (`battle_training_client.rb`)
+
+A read-only client using `MCP::Client::HTTP` that connects to the public `battle.training` Streamable HTTP MCP endpoint (`https://api.battle.training/mcp`), lists available tools, and queries arena rules and ladder standings without authentication.
+
+**Usage:**
+
+```console
+$ ruby examples/battle_training_client.rb
+```
+
 ### Example cURL Commands
 
 Initialize a session:
