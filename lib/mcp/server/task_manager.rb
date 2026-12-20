@@ -102,8 +102,12 @@ module MCP
         @on_status_change = nil
       end
 
-      # Registers a callback fired after every observable status change (`input_required` park, `working` resume, and the terminal statuses),
+      # Registers a callback fired after a status change (`input_required` park, `working` resume, and the terminal statuses),
       # receiving the `Task`. The server wires this to `notifications/tasks` delivery (SEP-2663).
+      # The callbacks of one task run one thread at a time, and each finds the task as it is by then, so the last one
+      # reports the latest status and two changes close together may both report the later one.
+      # That holds for a callback that reads the task and reports it, as the server's does. One that changes
+      # the task through this manager, by `cancel_task` for instance, is called again for that change before it returns.
       def on_status_change(&block)
         @on_status_change = block
       end
@@ -504,7 +508,9 @@ module MCP
       def emit_status_change(task)
         return unless @on_status_change
 
-        @on_status_change.call(task)
+        task.announce do
+          @on_status_change.call(task)
+        end
       rescue *WORK_ERRORS => e
         report(e, task)
       end

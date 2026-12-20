@@ -62,6 +62,7 @@ module MCP
         @request_state = nil
         @monitor = Monitor.new
         @cond = @monitor.new_cond
+        @announcements = Monitor.new
       end
 
       # Registers what `TaskManager` runs after each change of what `tasks/get` reports for the task.
@@ -70,6 +71,17 @@ module MCP
       # @api private
       def on_change(&block)
         @on_change = block
+      end
+
+      # Runs `block`, which announces what the task says, while no other thread announces the task.
+      # An announcement reads the task and then sends what it read, so of two that ran together the one
+      # that read first could send last, and a client would be told an earlier status after a later one.
+      # A block that changes the task through `TaskManager` has that change announced on the spot, by the same thread,
+      # which does not wait for its own end.
+      #
+      # @api private
+      def announce(&block)
+        @announcements.synchronize(&block)
       end
 
       def transition_to(new_status, message: nil, result: nil, error: nil)
