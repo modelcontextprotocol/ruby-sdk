@@ -1853,8 +1853,9 @@ module MCP
     def with_tasks_extension(capabilities)
       return capabilities unless @task_manager
 
-      extensions = (capabilities[:extensions] || {}).merge(Tasks::EXTENSION_ID => {})
-      capabilities.merge(extensions: extensions)
+      # One `extensions` key, so a String-keyed declaration is kept and does not serialize next to the Symbol one.
+      extensions = declared_extensions(capabilities).merge(Tasks::EXTENSION_ID => {})
+      capabilities.reject { |key, _| key == "extensions" }.merge(extensions: extensions)
     end
 
     # The background half of a task-augmented `tools/call`, run on the task executor. `session` is `nil` on purpose:

@@ -409,6 +409,21 @@ module MCP
       assert_equal({}, response.dig(:result, :capabilities, :extensions, Tasks::EXTENSION_ID))
     end
 
+    test "declares the extension once alongside extensions declared with a String key" do
+      capabilities = JSON.parse('{"tools":{},"extensions":{"com.example/feature":{}}}')
+      server = Server.new(name: "tasks_test_server", capabilities: capabilities, task_augmentation: ->(_request) { true })
+
+      response = JSON.parse(server.handle_json(JSON.generate({ jsonrpc: "2.0", id: 1, method: Methods::SERVER_DISCOVER })))
+      assert_nil response["error"]
+      assert_equal(
+        { "com.example/feature" => {}, Tasks::EXTENSION_ID => {} },
+        response.dig("result", "capabilities", "extensions"),
+      )
+
+      server.capabilities = capabilities
+      assert_equal [:extensions], server.capabilities.keys.select { |key| key.to_s == "extensions" }
+    end
+
     test "task_store without task_augmentation is rejected" do
       assert_raises(ArgumentError) do
         Server.new(name: "misconfigured", task_store: Object.new)
