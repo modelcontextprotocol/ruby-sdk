@@ -1798,6 +1798,8 @@ module MCP
             task_ids = Set.new(honored[:taskIds] || []).freeze
 
             @mutex.synchronize do
+              next if @closing
+
               unless @max_listen_subscriptions && @listen_subscriptions.size >= @max_listen_subscriptions
                 # The expiry of the token that authenticated the listen request is kept with the stream
                 # so the keepalive loop and the delivery path can close the stream once that token expires.
