@@ -80,6 +80,14 @@ module MCP
         # Serializes writes to `@stdin` so a request line and a notification line emitted from
         # different threads (e.g. cancellation) cannot interleave on the wire.
         @write_mutex = Mutex.new
+        # One thread reads `@stdout` at a time. A response it reads for another request in flight is left in
+        # `@unclaimed_responses` for that request's thread instead of being dropped, since a thread whose request
+        # was cancelled keeps reading and would otherwise take the responses of the requests sent after it.
+        @read_mutex = Mutex.new
+        @read_condition = ConditionVariable.new
+        @reading = false
+        @awaited_ids = {}
+        @unclaimed_responses = {}
       end
 
       # The default `inspect` would print the `env:` given to the server process, which is where its API keys usually go,
@@ -458,6 +466,44 @@ module MCP
         params = request[:params] || request["params"]
 
         deadline = @read_timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + @read_timeout
+        @read_mutex.synchronize { @awaited_ids[request_id] = true }
+        loop do
+          response = @read_mutex.synchronize do
+            wait_for_reader!(method, params, deadline) while @reading && !@unclaimed_responses.key?(request_id)
+            @reading = true unless @unclaimed_responses.key?(request_id)
+            @unclaimed_responses.delete(request_id)
+          end
+
+          unless response
+            begin
+              response = read_next_response(method, params, deadline)
+            ensure
+              @read_mutex.synchronize do
+                @reading = false
+                if response && response["id"] != request_id && @awaited_ids.key?(response["id"])
+                  @unclaimed_responses[response["id"]] = response
+                end
+                @read_condition.broadcast
+              end
+            end
+            next unless response["id"] == request_id
+          end
+
+          # Nothing else will answer the awaited request, so a response that is not JSON-RPC 2.0 fails it
+          # instead of being skipped: without a `read_timeout`, skipping would wait forever.
+          raise_invalid_response!(method, params) unless JsonRpcHandler.valid_version?(response["jsonrpc"])
+
+          return response
+        end
+      ensure
+        @read_mutex.synchronize do
+          @awaited_ids.delete(request_id)
+          @unclaimed_responses.delete(request_id)
+        end
+      end
+
+      # Reads frames until one is a response to any request, and returns it.
+      def read_next_response(method, params, deadline)
         loop do
           ensure_running!
           wait_for_readable!(method, params, deadline) if deadline
@@ -480,14 +526,7 @@ module MCP
 
           # A JSON-RPC message is an object; skip a non-object frame (array or scalar)
           # the same way as a frame without an id.
-          next unless parsed.is_a?(Hash) && parsed.key?("id")
-          next unless parsed["id"] == request_id
-
-          # Nothing else will answer the awaited request, so a response that is not JSON-RPC 2.0 fails it
-          # instead of being skipped: without a `read_timeout`, skipping would wait forever.
-          raise_invalid_response!(method, params) unless JsonRpcHandler.valid_version?(parsed["jsonrpc"])
-
-          return parsed
+          return parsed if parsed.is_a?(Hash) && parsed.key?("id")
         end
       rescue JSON::ParserError => e
         raise RequestHandlerError.new(
@@ -496,6 +535,16 @@ module MCP
           error_type: :internal_error,
           original_error: e,
         )
+      end
+
+      # Waits while another thread reads, up to `deadline` when there is one.
+      def wait_for_reader!(method, params, deadline)
+        return @read_condition.wait(@read_mutex) unless deadline
+
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        raise_read_timeout!(method, params) unless remaining.positive?
+
+        @read_condition.wait(@read_mutex, remaining)
       end
 
       # The ping receiver "MUST respond promptly with an empty response". Answered inline from
@@ -537,6 +586,10 @@ module MCP
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
         return if remaining.positive? && @stdout.wait_readable(remaining)
 
+        raise_read_timeout!(method, params)
+      end
+
+      def raise_read_timeout!(method, params)
         raise RequestHandlerError.new(
           "Timed out waiting for server response",
           { method: method, params: params },

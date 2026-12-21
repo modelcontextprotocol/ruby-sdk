@@ -407,6 +407,38 @@ module MCP
         end
       end
 
+      def test_a_response_read_by_another_waiting_thread_reaches_its_request
+        # A request whose thread stops waiting, as a cancelled one does, leaves that thread reading stdout,
+        # and a server that honors the cancellation never answers it. The response to the next request
+        # must reach the next request whichever of the two threads reads it.
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          requests.gets # `slow`, never answered
+          fast = JSON.parse(requests.gets)
+          write_frame(frames, { jsonrpc: "2.0", id: fast["id"], result: { tools: [] } })
+        end
+
+        with_scripted_server(server, read_timeout: nil) do |transport|
+          transport.connect
+          slow = Thread.new do
+            transport.send_request(request: { jsonrpc: "2.0", id: "slow", method: "tools/list" })
+          rescue RequestHandlerError
+            nil
+          end
+          Thread.pass until slow.status == "sleep"
+
+          fast = Thread.new { transport.send_request(request: { jsonrpc: "2.0", id: "fast", method: "tools/list" }) }
+
+          assert(fast.join(2), "the response to `fast` was read and dropped by the thread awaiting `slow`")
+          assert_equal("fast", fast.value["id"])
+        ensure
+          [slow, fast].compact.each do |thread|
+            thread.kill
+            thread.join
+          end
+        end
+      end
+
       def test_a_notification_that_ends_after_the_read_timeout_fails_the_request
         # The notification starts before the timeout of the request and ends after it, so no time is left for the next read.
         server = lambda do |requests, frames|
