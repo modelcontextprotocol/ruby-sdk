@@ -9119,10 +9119,8 @@ module MCP
 
           with_exception_reporter(->(_error, _context) {}) { transport.close }
 
-          io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true }, transport: transport)
+          transport.expects(:deliver_event_to_listen_subscriptions).never
           bus.listener.call(Subscriptions::ToolsListChanged.new)
-
-          assert_equal 1, sse_events(io).size
         ensure
           with_exception_reporter(->(_error, _context) {}) { transport.close }
         end
@@ -9570,6 +9568,27 @@ module MCP
           assert_equal("completed", JSON.parse(matching[2][0]).dig("result", "status"))
         ensure
           transport.close
+        end
+
+        test "a subscriptions/listen body first called after close refuses the stream" do
+          status, _headers, body = @transport.handle_request(modern_rack_request(
+            modern_listen_body(id: "late", params: { notifications: { toolsListChanged: true } }),
+          ))
+          assert_equal 200, status
+          io = StringIO.new
+          closes = 0
+          io.define_singleton_method(:close) do
+            closes += 1
+            super()
+          end
+
+          @transport.close
+          @transport.expects(:start_listen_keepalive_thread).never
+          body.call(io)
+
+          assert_equal 1, closes
+          assert_empty io.string
+          assert_empty @transport.instance_variable_get(:@listen_subscriptions)
         end
 
         test "subscriptions/listen closes gracefully with a SubscriptionsListenResult on transport close" do
