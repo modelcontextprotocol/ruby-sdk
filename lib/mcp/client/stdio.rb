@@ -48,6 +48,24 @@ module MCP
 
       DEFAULT_INHERITED_ENV_VARS = Gem.win_platform? ? WINDOWS_INHERITED_ENV_VARS : UNIX_INHERITED_ENV_VARS
 
+      # A request awaiting its response. Whichever thread reads the frame that answers it fills in `response`;
+      # `error` is set instead when no response can be told apart any more.
+      PendingRequest = Struct.new(:id, :method, :params, :response, :error) do
+        def settled?
+          !response.nil? || !error.nil?
+        end
+
+        def fail_with(message, original_error: nil)
+          self.error = RequestHandlerError.new(
+            message,
+            { method: method, params: params },
+            error_type: :internal_error,
+            original_error: original_error,
+          )
+        end
+      end
+      private_constant :PendingRequest
+
       attr_reader :command, :args, :env, :server_info
 
       def initialize(command:, args: [], env: nil, inherit_env: false, read_timeout: nil, max_line_bytes: MAX_LINE_BYTES)
@@ -79,6 +97,13 @@ module MCP
         # Serializes writes to `@stdin` so a request line and a notification line emitted from
         # different threads (e.g. cancellation) cannot interleave on the wire.
         @write_mutex = Mutex.new
+        # Several requests can await a response at once: a cancelled one keeps its thread until the server answers it,
+        # which a server that honors the cancellation never does. One thread at a time reads `@stdout` and hands each
+        # response to the request it answers, so no thread takes a frame that belongs to another.
+        @read_mutex = Mutex.new
+        @read_condition = ConditionVariable.new
+        @reading = false
+        @pending_requests = {}.compare_by_identity
       end
 
       # The default `inspect` would print the `env:` given to the server process, which is where its API keys usually go,
@@ -146,7 +171,7 @@ module MCP
       # `MCP::Client#dispatch_with_cancellation` uses this signal to ensure a `notifications/cancelled`
       # write does not race ahead of the request write on the wire. The yield happens inside `@write_mutex`,
       # so any subsequent `send_notification` write waits for the mutex and is guaranteed to land after the request.
-      def send_request(request:)
+      def send_request(request:, &on_sent)
         method = request[:method] || request["method"]
         if method == MCP::Methods::SERVER_DISCOVER
           # `server/discover` (SEP-2575) is sessionless capability discovery that
@@ -156,13 +181,7 @@ module MCP
           raise "MCP::Client#connect must be called before sending requests."
         end
 
-        request = stamp_modern(request)
-
-        @write_mutex.synchronize do
-          write_message(request)
-          yield if block_given?
-        end
-        read_response(request)
+        exchange(stamp_modern(request), &on_sent)
       end
 
       # Sends a JSON-RPC notification (no response expected). Used by `Client#cancel` to deliver
@@ -207,6 +226,8 @@ module MCP
       def close
         return unless @started
 
+        # Before the streams close, so that no waiting request takes over reading from a closed one.
+        fail_pending_requests("Transport closed while waiting for server response")
         @stdin.close
         @stdout.close
         @read_buffer.clear
@@ -269,8 +290,7 @@ module MCP
           },
         }
 
-        write_message(init_request)
-        response = read_response(init_request)
+        response = exchange(init_request)
 
         if response.key?("error")
           error = response["error"]
@@ -402,8 +422,7 @@ module MCP
           method: MCP::Methods::SERVER_DISCOVER,
         }
 
-        @write_mutex.synchronize { write_message(stamp_modern(request)) }
-        response = read_response(request)
+        response = exchange(stamp_modern(request))
 
         if response.key?("error")
           error = response["error"]
@@ -453,49 +472,111 @@ module MCP
         )
       end
 
-      def read_response(request)
-        request_id = request[:id] || request["id"]
-        method = request[:method] || request["method"]
-        params = request[:params] || request["params"]
+      # Writes a request and returns its response. The request is registered before it is written,
+      # because another thread may be the one that reads the response.
+      def exchange(request)
+        pending = PendingRequest.new(
+          request[:id] || request["id"],
+          request[:method] || request["method"],
+          request[:params] || request["params"],
+        )
+        @read_mutex.synchronize { @pending_requests[pending] = true }
 
+        @write_mutex.synchronize do
+          write_message(request)
+          yield if block_given?
+        end
+        read_response(pending)
+      ensure
+        @read_mutex.synchronize { @pending_requests.delete(pending) }
+      end
+
+      def read_response(pending)
         deadline = @read_timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + @read_timeout
-        loop do
-          ensure_running!
-          line = read_line(method, params, deadline)
-          raise_connection_error!(method, params) if line.nil?
+        reading = false
+        begin
+          reading = await_read_turn(pending, deadline)
+          read_frame(pending.method, pending.params, deadline) until pending.settled?
+        ensure
+          end_read_turn if reading
+        end
 
-          parsed = JSON.parse(strip_frame(line))
+        raise pending.error if pending.error
 
-          # A frame carrying `method` is a request or notification, never the awaited response,
-          # whatever its id says: JSON-RPC id spaces are per sender, so a server-chosen ping id
-          # may legitimately collide with the awaited one. Pings are answered;
-          # other server-to-client requests over stdio stay unsupported as documented,
-          # and notifications carry no id.
-          if parsed.is_a?(Hash) && parsed.key?("method")
-            # A JSON-RPC id is a String or a Number, and `jsonrpc` is "2.0"; the reference SDKs reject
-            # other shapes at schema validation, so a ping carrying one is skipped rather than echoed back.
-            answer_ping(parsed) if answerable_ping?(parsed)
-            next
+        # Nothing else will answer the awaited request, so a response that is not JSON-RPC 2.0 fails it
+        # instead of being skipped: without a `read_timeout`, skipping would wait forever.
+        unless JsonRpcHandler.valid_version?(pending.response["jsonrpc"])
+          raise_invalid_response!(pending.method, pending.params)
+        end
+
+        pending.response
+      end
+
+      # Waits until no other thread reads `@stdout`, and returns true once the caller is the one that does.
+      # Returns nil when the thread that was reading settled the request first.
+      def await_read_turn(pending, deadline)
+        @read_mutex.synchronize do
+          while @reading && !pending.settled?
+            remaining = deadline && deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            raise_read_timeout!(pending.method, pending.params) if remaining && !remaining.positive?
+
+            @read_condition.wait(@read_mutex, remaining)
           end
 
-          # A JSON-RPC message is an object; skip a non-object frame (array or scalar)
-          # the same way as a frame without an id.
-          next unless parsed.is_a?(Hash) && parsed.key?("id")
-          next unless parsed["id"] == request_id
+          @reading = true unless pending.settled?
+        end
+      end
 
-          # Nothing else will answer the awaited request, so a response that is not JSON-RPC 2.0 fails it
-          # instead of being skipped: without a `read_timeout`, skipping would wait forever.
-          raise_invalid_response!(method, params) unless JsonRpcHandler.valid_version?(parsed["jsonrpc"])
+      def end_read_turn
+        @read_mutex.synchronize do
+          @reading = false
+          @read_condition.broadcast
+        end
+      end
 
-          return parsed
+      # Reads one frame and answers it, hands it to the request it answers, or skips it.
+      def read_frame(method, params, deadline)
+        ensure_running!
+        line = read_line(method, params, deadline)
+        raise_connection_error!(method, params) if line.nil?
+
+        parsed = JSON.parse(strip_frame(line))
+
+        # A frame carrying `method` is a request or notification, never the awaited response,
+        # whatever its id says: JSON-RPC id spaces are per sender, so a server-chosen ping id
+        # may legitimately collide with the awaited one. Pings are answered;
+        # other server-to-client requests over stdio stay unsupported as documented,
+        # and notifications carry no id.
+        if parsed.is_a?(Hash) && parsed.key?("method")
+          # A JSON-RPC id is a String or a Number, and `jsonrpc` is "2.0"; the reference SDKs reject
+          # other shapes at schema validation, so a ping carrying one is skipped rather than echoed back.
+          answer_ping(parsed) if answerable_ping?(parsed)
+          return
+        end
+
+        # A JSON-RPC message is an object; skip a non-object frame (array or scalar)
+        # the same way as a frame without an id.
+        return unless parsed.is_a?(Hash) && parsed.key?("id")
+
+        @read_mutex.synchronize do
+          pending = @pending_requests.each_key.find { |request| !request.settled? && request.id == parsed["id"] }
+          next unless pending
+
+          pending.response = parsed
+          @read_condition.broadcast
         end
       rescue JSON::ParserError => e
-        raise RequestHandlerError.new(
-          "Failed to parse server response",
-          { method: method, params: params },
-          error_type: :internal_error,
-          original_error: e,
-        )
+        # The frame could have answered any of the requests, so none of them can keep waiting for it.
+        fail_pending_requests("Failed to parse server response", original_error: e)
+      end
+
+      # Wakes no thread itself: the one that reads stops next, and `end_read_turn` wakes the others.
+      def fail_pending_requests(message, original_error: nil)
+        @read_mutex.synchronize do
+          @pending_requests.each_key do |pending|
+            pending.fail_with(message, original_error: original_error) unless pending.settled?
+          end
+        end
       end
 
       # The ping receiver "MUST respond promptly with an empty response". Answered inline from
@@ -539,6 +620,10 @@ module MCP
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
         return remaining if remaining.positive?
 
+        raise_read_timeout!(method, params)
+      end
+
+      def raise_read_timeout!(method, params)
         raise RequestHandlerError.new(
           "Timed out waiting for server response",
           { method: method, params: params },

@@ -36,7 +36,8 @@ Request ids are managed internally, so the token is the only thing a caller need
 > it stays blocked until the transport actually returns (or the user closes the transport). This matches the server-side
 > `StreamableHTTPTransport#send_request` trade-off. For `Client::HTTP`
 > the leak resolves as soon as the server sends any response; for `Client::Stdio` you may need to call `client.transport.close`
-> to free the thread if the server stops responding entirely. The cancel-dispatch thread waits for the worker's send-boundary signal
+> to free the thread if the server stops responding entirely. Later requests on the same `Client::Stdio` connection
+> still get their own responses while that thread waits. The cancel-dispatch thread waits for the worker's send-boundary signal
 > (`&on_sent` from `send_request`) before issuing `notifications/cancelled`, so the cancel is held until the worker has at
 > least committed to writing the request; while the worker is wedged the cancel notification is deferred along with it.
 
