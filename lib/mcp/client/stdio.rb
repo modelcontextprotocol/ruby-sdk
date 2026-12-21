@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "io/wait"
 require "json"
 require "open3"
 require "securerandom"
@@ -21,6 +22,7 @@ module MCP
       # https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.27.1/src/client/stdio.ts#L221
       CLOSE_TIMEOUT = 2
       STDERR_READ_SIZE = 4096
+      STDOUT_READ_SIZE = 8192
 
       # Default upper bound on a single newline-delimited frame read from the
       # server's stdout. CRuby's `IO#gets` without a limit accumulates bytes until a
@@ -49,9 +51,6 @@ module MCP
       attr_reader :command, :args, :env, :server_info
 
       def initialize(command:, args: [], env: nil, inherit_env: false, read_timeout: nil, max_line_bytes: MAX_LINE_BYTES)
-        # Reject `nil` or non-positive values: `IO#gets("\n", nil)` and a negative
-        # limit read without an upper bound, which would silently disable the
-        # protection this option exists to provide.
         unless max_line_bytes.is_a?(Integer) && max_line_bytes > 0
           raise ArgumentError, "max_line_bytes must be a positive Integer"
         end
@@ -182,6 +181,7 @@ module MCP
         spawn_env = DEFAULT_INHERITED_ENV_VARS.to_h { |key| [key, ENV[key]] }.compact.merge(@env || {})
         @stdin, @stdout, @stderr, @wait_thread = Open3.popen3(spawn_env, @command, *@args, unsetenv_others: !@inherit_env)
         @stdout.set_encoding("UTF-8")
+        @read_buffer = String.new(encoding: Encoding::BINARY)
         @stdin.set_encoding("UTF-8")
 
         # Drain stderr in the background to prevent the pipe buffer from filling up,
@@ -209,6 +209,7 @@ module MCP
 
         @stdin.close
         @stdout.close
+        @read_buffer.clear
         @stderr.close
 
         begin
@@ -460,8 +461,7 @@ module MCP
         deadline = @read_timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + @read_timeout
         loop do
           ensure_running!
-          wait_for_readable!(method, params, deadline) if deadline
-          line = read_line(method, params)
+          line = read_line(method, params, deadline)
           raise_connection_error!(method, params) if line.nil?
 
           parsed = JSON.parse(strip_frame(line))
@@ -533,9 +533,11 @@ module MCP
         )
       end
 
-      def wait_for_readable!(method, params, deadline)
+      def remaining_read_time(method, params, deadline)
+        return unless deadline
+
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        return if remaining.positive? && @stdout.wait_readable(remaining)
+        return remaining if remaining.positive?
 
         raise RequestHandlerError.new(
           "Timed out waiting for server response",
@@ -549,9 +551,28 @@ module MCP
       # is reached before a newline arrives, which signals a server streaming an unbounded frame.
       # A short final frame without a trailing newline (EOF) is still returned, since its length
       # stays under the limit.
-      def read_line(method, params)
-        line = @stdout.gets("\n", @max_line_bytes)
-        return line unless line && !line.end_with?("\n") && line.bytesize >= @max_line_bytes
+      def read_line(method, params, deadline)
+        # Keep both read-ahead and an unfinished frame across calls. After a timeout, the next
+        # request can finish and skip the late response instead of parsing its suffix as JSON.
+        offset = 0
+        loop do
+          remaining = remaining_read_time(method, params, deadline)
+          newline = @read_buffer.index("\n", offset)
+          return @read_buffer.slice!(0, newline + 1) if newline
+
+          offset = @read_buffer.bytesize
+          break if offset >= @max_line_bytes
+
+          # Wait, then read what is there, instead of `read_nonblock`: on Windows before Ruby 3.2 a pipe
+          # has no non-blocking mode and `read_nonblock` raises `Errno::EBADF`.
+          next if remaining && !@stdout.wait_readable(remaining)
+
+          begin
+            @read_buffer << @stdout.readpartial([STDOUT_READ_SIZE, @max_line_bytes - offset].min)
+          rescue EOFError
+            return offset.zero? ? nil : @read_buffer.slice!(0, offset)
+          end
+        end
 
         # The over-limit frame leaves leftover bytes in the pipe, so the stream is desynced and
         # cannot be resumed. Close before raising so a later `send_request` fails cleanly instead
@@ -569,7 +590,7 @@ module MCP
         )
       end
 
-      # Strips a frame as bytes. The server's stdout is read as UTF-8, and `String#strip` raises for a UTF-8 string
+      # Strips a frame as bytes. `String#strip` raises for a UTF-8 string
       # holding an invalid byte at either end on every supported Ruby, and anywhere in it from Ruby 3.2 on, which would
       # surface as that exception instead of the client's own error. As bytes, the frame reaches the parser, which
       # refuses what is not JSON with the client's parse failure.

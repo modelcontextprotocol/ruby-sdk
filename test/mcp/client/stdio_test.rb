@@ -429,6 +429,77 @@ module MCP
         end
       end
 
+      def test_a_partial_response_times_out_before_the_rest_arrives
+        release = Queue.new
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          requests.gets
+          frames.write('{"jsonrpc":"2.0",')
+          frames.flush
+          release.pop
+          frames.puts('"id":"first","result":{}}')
+          next_request = JSON.parse(requests.gets)
+          write_frame(frames, { jsonrpc: "2.0", id: next_request["id"], result: {} })
+        end
+
+        with_scripted_server(server, read_timeout: 0.2) do |transport|
+          transport.connect
+          begin
+            error = assert_raises(RequestHandlerError) do
+              Timeout.timeout(2) do
+                transport.send_request(request: { jsonrpc: "2.0", id: "first", method: "ping" })
+              end
+            end
+            assert_match(/Timed out waiting for server response/, error.message)
+          ensure
+            release << true
+          end
+
+          # The suffix belongs to the expired request. It must not become a frame on its own.
+          response = transport.send_request(request: { jsonrpc: "2.0", id: "next", method: "ping" })
+          assert_equal("next", response["id"])
+        end
+      end
+
+      def test_a_matching_response_completed_after_the_read_timeout_fails
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          requests.gets
+          frames.write('{"jsonrpc":"2.0",')
+          frames.flush
+          sleep(0.4)
+          frames.puts('"id":"late","result":{}}')
+        end
+
+        with_scripted_server(server, read_timeout: 0.2) do |transport|
+          transport.connect
+          error = assert_raises(RequestHandlerError) do
+            transport.send_request(request: { jsonrpc: "2.0", id: "late", method: "ping" })
+          end
+          assert_match(/Timed out waiting for server response/, error.message)
+        end
+      end
+
+      def test_reads_a_split_utf_8_response_and_the_following_frame_at_eof
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          requests.gets
+          # Split a multibyte character at the read boundary, then end the next frame without a newline.
+          prefix = '{"jsonrpc":"2.0","id":"first","result":"'
+          frames.write(prefix.ljust(8191) + "雪\"}\n")
+          frames.write('{"jsonrpc":"2.0","id":"second","result":{}}')
+          frames.close
+        end
+
+        with_scripted_server(server) do |transport|
+          transport.connect
+          first = transport.send_request(request: { jsonrpc: "2.0", id: "first", method: "ping" })
+          assert_equal("雪", first["result"].strip)
+          second = transport.send_request(request: { jsonrpc: "2.0", id: "second", method: "ping" })
+          assert_equal({}, second["result"])
+        end
+      end
+
       def test_send_request_skips_notifications
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe
