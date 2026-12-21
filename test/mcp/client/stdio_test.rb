@@ -500,6 +500,164 @@ module MCP
         end
       end
 
+      def test_a_request_after_a_cancelled_one_gets_its_response
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          while (line = requests.gets)
+            message = JSON.parse(line)
+            # Per the spec, the cancelled request is not answered.
+            next if message["id"].nil? || message.dig("params", "name") == "slow"
+
+            sleep(0.1) if message.dig("params", "name") == "delayed"
+            write_frame(frames, { jsonrpc: "2.0", id: message["id"], result: { content: [] } })
+          end
+        end
+
+        with_scripted_server(server) do |transport|
+          client = Client.new(transport: transport)
+          client.connect(mode: :legacy)
+          cancel_a_call(client, name: "slow")
+
+          response = transport.send_request(request: { jsonrpc: "2.0", id: "next", method: "ping" }) do
+            # The response arrives before this thread starts to read, so the thread of the cancelled call takes it.
+            sleep(0.2)
+          end
+          assert_equal("next", response["id"])
+
+          # This one arrives while this thread already waits for the other to hand it over.
+          response = Timeout.timeout(1) { client.call_tool(name: "delayed") }
+          assert_equal([], response.dig("result", "content"))
+        end
+      end
+
+      def test_a_late_response_to_a_cancelled_request_is_dropped
+        cancelled = Queue.new
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          slow = JSON.parse(requests.gets)
+          cancelled.pop
+          fast = JSON.parse(requests.gets)
+          fast = JSON.parse(requests.gets) unless fast["id"]
+          write_frame(frames, { jsonrpc: "2.0", id: slow["id"], result: { content: ["slow"] } })
+          write_frame(frames, { jsonrpc: "2.0", id: fast["id"], result: { content: ["fast"] } })
+        end
+
+        with_scripted_server(server) do |transport|
+          client = Client.new(transport: transport)
+          client.connect(mode: :legacy)
+          cancel_a_call(client, name: "slow")
+          cancelled << true
+
+          response = Timeout.timeout(2) { client.call_tool(name: "fast") }
+          assert_equal(["fast"], response.dig("result", "content"))
+        end
+      end
+
+      def test_concurrent_requests_answered_out_of_order_get_their_own_responses
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          Array.new(4) { JSON.parse(requests.gets) }.reverse_each do |request|
+            write_frame(frames, { jsonrpc: "2.0", id: request["id"], result: { echo: request["id"] } })
+          end
+        end
+
+        with_scripted_server(server) do |transport|
+          transport.connect
+          responses = Array.new(4) do |index|
+            Thread.new { transport.send_request(request: { jsonrpc: "2.0", id: "r#{index}", method: "ping" }) }
+          end.map { |thread| value_of(thread) }
+
+          assert_equal(["r0", "r1", "r2", "r3"], responses.map { |response| response.dig("result", "echo") })
+        end
+      end
+
+      def test_a_request_waiting_for_another_reader_keeps_its_own_read_timeout
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          requests.gets
+          sleep
+        end
+
+        with_scripted_server(server, read_timeout: nil) do |transport|
+          transport.connect
+          reader = start_request(transport, "first")
+          # The reader keeps no deadline, so only the waiting request can end its own wait.
+          transport.instance_variable_set(:@read_timeout, 0.2)
+
+          error = assert_raises(RequestHandlerError) do
+            Timeout.timeout(2) { transport.send_request(request: { jsonrpc: "2.0", id: "next", method: "ping" }) }
+          end
+          assert_equal("Timed out waiting for server response", error.message)
+        ensure
+          reader&.kill&.join
+        end
+      end
+
+      def test_a_request_takes_over_reading_when_the_reader_times_out
+        release = Queue.new
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          requests.gets
+          request = JSON.parse(requests.gets)
+          release.pop
+          write_frame(frames, { jsonrpc: "2.0", id: request["id"], result: {} })
+        end
+
+        with_scripted_server(server, read_timeout: 0.6) do |transport|
+          transport.connect
+          reader = start_request(transport, "first")
+          sleep(0.3)
+          follower = start_request(transport, "next")
+
+          assert_raises(RequestHandlerError) { value_of(reader) }
+          release << true
+          assert_equal("next", value_of(follower)["id"])
+        end
+      end
+
+      def test_an_unparsable_frame_fails_every_waiting_request
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          2.times { requests.gets }
+          frames.puts("not json")
+          frames.flush
+          sleep
+        end
+
+        with_scripted_server(server) do |transport|
+          transport.connect
+          threads = ["a", "b"].map do |id|
+            Thread.new do
+              transport.send_request(request: { jsonrpc: "2.0", id: id, method: "tools/#{id}" })
+            rescue RequestHandlerError => e
+              e
+            end
+          end
+
+          errors = threads.map { |thread| value_of(thread) }
+          assert_equal(["Failed to parse server response"] * 2, errors.map(&:message))
+          assert_equal(["tools/a", "tools/b"], errors.map { |error| error.request[:method] })
+        end
+      end
+
+      def test_close_fails_a_request_waiting_for_another_reader
+        server = lambda do |requests, frames|
+          answer_handshake(requests, frames)
+          sleep
+        end
+
+        with_scripted_server(server, read_timeout: nil) do |transport|
+          transport.connect
+          threads = ["first", "next"].map { |id| start_request(transport, id) }
+          transport.close
+
+          error = assert_raises(RequestHandlerError) { value_of(threads.last) }
+          assert_equal("Transport closed while waiting for server response", error.message)
+        ensure
+          threads&.each(&:kill)
+        end
+      end
+
       def test_send_request_skips_notifications
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe
@@ -2409,6 +2567,44 @@ module MCP
         server_thread.join
         [stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write].compact.each do |io|
           io.close unless io.closed?
+        end
+      end
+
+      # Starts a tool call, cancels it once its thread waits for a response, and leaves that thread waiting.
+      def cancel_a_call(client, name:)
+        cancellation = MCP::Cancellation.new
+        threads = Thread.list
+        call = Thread.new { client.call_tool(name: name, cancellation: cancellation) }
+        call.report_on_exception = false
+        wait_until { (Thread.list - threads).size > 1 && (Thread.list - threads).all?(&:stop?) }
+        cancellation.cancel(reason: "test")
+        assert_raises(MCP::CancelledError) { call.value }
+      end
+
+      # Returns the thread of a request that is written and waits for a response.
+      def start_request(transport, id)
+        sent = Queue.new
+        thread = Thread.new do
+          transport.send_request(request: { jsonrpc: "2.0", id: id, method: "ping" }) { sent << true }
+        end
+        thread.report_on_exception = false
+        sent.pop
+        wait_until { thread.stop? }
+        thread
+      end
+
+      # Fails instead of hanging when the thread does not end.
+      def value_of(thread)
+        assert(thread.join(3), "the request did not end")
+        thread.value
+      end
+
+      def wait_until(timeout: 5)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        until yield
+          flunk("condition not met within #{timeout} s") if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep(0.01)
         end
       end
 
