@@ -22,7 +22,8 @@ gem "i18n", "!= 1.15.0"
 gem "rake", "~> 13.0"
 # Avoid regexp_parser 2.13.2, which breaks json_schemer 2.5.0 at load (ammar/regexp_parser#116).
 gem "regexp_parser", "!= 2.13.2"
-gem "sorbet-static-and-runtime" if RUBY_VERSION >= "3.0"
+# sorbet-static has no Windows build, and the tests load the runtime only.
+gem Gem.win_platform? ? "sorbet-runtime" : "sorbet-static-and-runtime" if RUBY_VERSION >= "3.0"
 gem "yard", "~> 0.9"
 gem "yard-sorbet", "~> 0.9" if RUBY_VERSION >= "3.1"
 
