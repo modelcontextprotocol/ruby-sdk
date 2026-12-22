@@ -28,6 +28,8 @@ module MCP
           end
 
           @max_line_bytes = max_line_bytes
+          # The client's reply to each request `send_request` waits for, by request id; `nil` until it arrives.
+          @client_replies = {}
           $stdin.set_encoding("UTF-8")
           $stdout.set_encoding("UTF-8")
         end
@@ -147,7 +149,14 @@ module MCP
             raise
           end
 
-          while @open && (line = read_line($stdin))
+          @client_replies[request_id] = nil
+
+          # A frame handled below can make a request of its own, and that nested wait reads the frames meanwhile.
+          # The client may answer the two in any order, so each wait keeps the replies it reads for the others.
+          until (reply = @client_replies[request_id])
+            line = @open ? read_line($stdin) : nil
+            raise "Transport closed while waiting for response to #{method} request." unless line
+
             begin
               parsed = JSON.parse(strip_frame(line), symbolize_names: true)
             rescue JSON::ParserError, EncodingError => e
@@ -155,21 +164,23 @@ module MCP
               raise
             end
 
-            # A frame that is not an object is not the response; it is answered like any other frame, as `open` does.
-            if parsed.is_a?(Hash) && parsed[:id] == request_id && !parsed.key?(:method)
-              if parsed.key?(:error)
-                error = parsed[:error].is_a?(Hash) ? parsed[:error] : {}
-                raise StandardError, "Client returned an error for #{method} request (code: #{error[:code]}): #{error[:message]}"
-              end
-
-              return parsed[:result]
+            # A frame that is not an object is not a reply; it is answered like any other frame, as `open` does.
+            if parsed.is_a?(Hash) && !parsed.key?(:method) && @client_replies.key?(parsed[:id])
+              @client_replies[parsed[:id]] = parsed
             else
               response = @session ? dispatch_with_era(parsed) : @server.handle(parsed)
               send_response(response) if response
             end
           end
 
-          raise "Transport closed while waiting for response to #{method} request."
+          if reply.key?(:error)
+            error = reply[:error].is_a?(Hash) ? reply[:error] : {}
+            raise StandardError, "Client returned an error for #{method} request (code: #{error[:code]}): #{error[:message]}"
+          end
+
+          reply[:result]
+        ensure
+          @client_replies.delete(request_id)
         end
 
         private
