@@ -92,6 +92,32 @@ module MCP
         assert actual[:isError]
       end
 
+      test "#to_h serializes MCP::Content objects and keeps hashes as they are" do
+        link = Resource.new(uri: "file:///a.txt", name: "a.txt")
+        embedded = Resource::TextContents.new(uri: "file:///b.txt", mime_type: "text/plain", text: "b")
+        hash = { type: "text", text: "hash" }
+        content = [
+          Content::Text.new("object"),
+          Content::Image.new("aW1n", "image/png"),
+          Content::Audio.new("YXVkaW8=", "audio/wav"),
+          Content::ResourceLink.new(link),
+          Content::EmbeddedResource.new(embedded),
+          hash,
+        ]
+
+        assert_equal(
+          [
+            { type: "text", text: "object" },
+            { type: "image", data: "aW1n", mimeType: "image/png" },
+            { type: "audio", data: "YXVkaW8=", mimeType: "audio/wav" },
+            { type: "resource_link", uri: "file:///a.txt", name: "a.txt" },
+            { type: "resource", resource: { uri: "file:///b.txt", mimeType: "text/plain", text: "b" } },
+            hash,
+          ],
+          Response.new(content).to_h[:content],
+        )
+      end
+
       test "#to_h for a standard response with content and structured content" do
         content = [{
           type: "text",
