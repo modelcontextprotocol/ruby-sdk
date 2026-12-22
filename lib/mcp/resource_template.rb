@@ -104,7 +104,7 @@ module MCP
         if value == NOT_SET
           @annotations_value
         else
-          @annotations_value = value.is_a?(Annotations) ? value : Annotations.new(**value)
+          @annotations_value = Annotations.from(value)
         end
       end
 
@@ -229,7 +229,7 @@ module MCP
       @description = description
       @icons = Icon.from_list(icons)
       @mime_type = mime_type
-      @annotations = annotations
+      @annotations = Annotations.from(annotations)
       @meta = meta
     end
 

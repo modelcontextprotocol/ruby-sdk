@@ -94,6 +94,34 @@ module MCP
       assert_equal expected, resource_template.to_h[:annotations]
     end
 
+    test "annotations given as a Hash are serialized as an Annotations instance is" do
+      resource_template = ResourceTemplate.new(
+        uri_template: "file:///{path}",
+        name: "test",
+        annotations: { audience: ["user"], priority: 0.8, last_modified: "2025-01-12T15:00:58Z" },
+      )
+
+      expected = { audience: ["user"], priority: 0.8, lastModified: "2025-01-12T15:00:58Z" }
+      assert_kind_of Annotations, resource_template.annotations
+      assert_equal expected, resource_template.to_h[:annotations]
+    end
+
+    test "annotations given as a Hash are validated" do
+      error = assert_raises(ArgumentError) do
+        ResourceTemplate.new(uri_template: "file:///{path}", name: "test", annotations: { audience: ["developers"] })
+      end
+
+      assert_equal 'The value of audience must be an array of "user" or "assistant".', error.message
+    end
+
+    test "a class-based template accepts the wire spelling of lastModified" do
+      template_class = Class.new(ResourceTemplate) do
+        annotations lastModified: "2025-01-12T15:00:58Z"
+      end
+
+      assert_equal({ lastModified: "2025-01-12T15:00:58Z" }, template_class.to_h[:annotations])
+    end
+
     class UserProfileTemplate < ResourceTemplate
       uri_template "users://{user_id}/profile"
       title "User Profile"
