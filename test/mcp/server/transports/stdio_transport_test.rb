@@ -704,6 +704,131 @@ module MCP
           end
         end
 
+        test "send_request hands a reply to the outer request when the client answers nested requests out of order" do
+          reader, writer = IO.pipe
+          output_reader, output_writer = IO.pipe
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = reader
+            $stdout = output_writer
+            @transport.instance_variable_set(:@open, true)
+            session = MCP::ServerSession.new(server: @server, transport: @transport)
+            @transport.instance_variable_set(:@session, session)
+
+            results = {}
+            transport = @transport
+            @server.define_tool(name: "ask") do |tag:, server_context:|
+              results[tag] = transport.send_request("roots/list", { tag: tag })
+              Tool::Response.new([{ type: "text", text: tag }])
+            end
+
+            client = Thread.new do
+              read = -> { JSON.parse(output_reader.gets, symbolize_names: true) }
+              writer.puts({ jsonrpc: "2.0", id: "b", method: "tools/call", params: { name: "ask", arguments: { tag: "b" } } }.to_json)
+              writer.flush
+              outer = read.call
+              inner = read.call
+
+              # The client answers the outer request first, then the nested one.
+              writer.puts({ jsonrpc: "2.0", id: outer[:id], result: { roots: ["outer"] } }.to_json)
+              writer.puts({ jsonrpc: "2.0", id: inner[:id], result: { roots: ["inner"] } }.to_json)
+              writer.flush
+              read.call # the response to tools/call "b"
+            end
+
+            result = Timeout.timeout(5) { @transport.send_request("roots/list", { tag: "a" }) }
+            tool_response = Timeout.timeout(5) { client.value }
+
+            assert_equal({ roots: ["outer"] }, result)
+            assert_equal({ roots: ["inner"] }, results["b"])
+            assert_equal "b", tool_response[:id]
+            refute tool_response.key?(:error)
+            assert_empty(@transport.instance_variable_get(:@client_replies))
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+            [writer, reader, output_writer, output_reader].each { |io| io.close rescue nil }
+          end
+        end
+
+        test "send_request answers a client request that has the id it waits for" do
+          reader, writer = IO.pipe
+          output_reader, output_writer = IO.pipe
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = reader
+            $stdout = output_writer
+            @transport.instance_variable_set(:@open, true)
+
+            client = Thread.new do
+              id = JSON.parse(output_reader.gets, symbolize_names: true)[:id]
+              writer.puts({ jsonrpc: "2.0", id: id, method: "ping" }.to_json)
+              writer.puts({ jsonrpc: "2.0", id: id, result: { roots: [] } }.to_json)
+              JSON.parse(output_reader.gets, symbolize_names: true)
+            end
+
+            result = Timeout.timeout(5) { @transport.send_request("roots/list") }
+
+            assert_equal({ roots: [] }, result)
+            assert_equal({}, Timeout.timeout(5) { client.value }[:result])
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+            [writer, reader, output_writer, output_reader].each { |io| io.close rescue nil }
+          end
+        end
+
+        test "send_request raises and handles each frame once when a handler closes the transport" do
+          reader, writer = IO.pipe
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = reader
+            $stdout = StringIO.new
+            @transport.instance_variable_set(:@open, true)
+            session = MCP::ServerSession.new(server: @server, transport: @transport)
+            @transport.instance_variable_set(:@session, session)
+
+            calls = []
+            nested_error = nil
+            transport = @transport
+            @server.define_tool(name: "ask") do
+              calls << "ask"
+              transport.send_request("roots/list")
+            rescue => e
+              nested_error = e
+              Tool::Response.new([])
+            end
+            @server.define_tool(name: "stop") do
+              calls << "stop"
+              transport.close
+              Tool::Response.new([])
+            end
+
+            ["ask", "stop"].each do |name|
+              writer.puts({ jsonrpc: "2.0", id: name, method: "tools/call", params: { name: name } }.to_json)
+            end
+
+            error = assert_raises(RuntimeError) do
+              Timeout.timeout(5) { @transport.send_request("roots/list") }
+            end
+
+            closed = "Transport closed while waiting for response to roots/list request."
+            assert_equal(closed, error.message)
+            assert_equal(closed, nested_error.message)
+            assert_equal(["ask", "stop"], calls)
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+            [writer, reader].each { |io| io.close rescue nil }
+          end
+        end
+
         test "send_request raises when transport is closed while waiting" do
           reader, writer = IO.pipe
           output = StringIO.new
