@@ -121,15 +121,30 @@ module MCP
         stub_card(CARD_URL, remote)
         discovery = ServerCard::Discovery.new
 
-        assert_equal EXTENSIONS, discovery.fetch_card("https://example.com/card").document.fetch("remotes").sole.fetch("extensionsInfo")
-        refute discovery.fetch_card("https://example.com/redirect").document.fetch("remotes").sole.key?("extensionsInfo")
+        assert_equal EXTENSIONS, discovery.fetch_card("https://example.com/card", server_url: ENDPOINT).document.fetch("remotes").sole.fetch("extensionsInfo")
+        refute discovery.fetch_card("https://example.com/redirect", server_url: ENDPOINT).document.fetch("remotes").sole.key?("extensionsInfo")
+      end
+
+      test "a catalog cannot lend trust to a cross-origin hosted card" do
+        foreign_card = "https://cards.example/mcp/server-card"
+        stub_request(:get, CATALOG_URL).to_return(
+          headers: { "Content-Type" => ServerCard::CATALOG_MEDIA_TYPE },
+          body: catalog_json(entry(url: foreign_card)),
+        )
+        stub_card(foreign_card, remote("https://cards.example/mcp"), remote)
+        foreign_remote, server_remote = ServerCard::Discovery.new.discover(ENDPOINT).sole.fetch("remotes")
+        refute foreign_remote.key?("extensionsInfo")
+        refute server_remote.key?("extensionsInfo")
+
+        direct = ServerCard::Discovery.new.fetch_card(foreign_card, server_url: "https://cards.example/mcp")
+        assert_equal EXTENSIONS, direct.document.fetch("remotes").first.fetch("extensionsInfo")
       end
 
       test "supports conditional client requests and does not forward validators on redirects" do
         etag = '"card-v1"'
         stub_request(:get, CARD_URL).with(headers: { "If-None-Match" => etag }).to_return(status: 304)
         discovery = ServerCard::Discovery.new
-        result = discovery.fetch_card(CARD_URL, etag: etag)
+        result = discovery.fetch_card(CARD_URL, server_url: ENDPOINT, etag: etag)
         assert result.not_modified
         assert_nil result.document
         assert_equal etag, result.etag
@@ -137,7 +152,7 @@ module MCP
         redirected = "https://other.example/card"
         stub_request(:get, CARD_URL).with(headers: { "If-None-Match" => '"old"' }).to_return(status: 302, headers: { "Location" => redirected })
         target = stub_card(redirected).with { |request| !request.headers.key?("If-None-Match") }
-        refute discovery.fetch_card(CARD_URL, etag: '"old"').not_modified
+        refute discovery.fetch_card(CARD_URL, server_url: ENDPOINT, etag: '"old"').not_modified
         assert_requested target
       end
 
@@ -152,8 +167,8 @@ module MCP
       test "requires HTTPS by default and never trusts extension information over loopback HTTP" do
         loopback_card = "http://localhost:9292/mcp/server-card"
         stub_card(loopback_card, remote("http://localhost:9292/mcp"))
-        assert_raises(ArgumentError) { ServerCard::Discovery.new.fetch_card(loopback_card) }
-        document = ServerCard::Discovery.new(allow_insecure_localhost: true).fetch_card(loopback_card).document
+        assert_raises(ArgumentError) { ServerCard::Discovery.new.fetch_card(loopback_card, server_url: "http://localhost:9292/mcp") }
+        document = ServerCard::Discovery.new(allow_insecure_localhost: true).fetch_card(loopback_card, server_url: "http://localhost:9292/mcp").document
         refute document.fetch("remotes").sole.key?("extensionsInfo")
       end
     end
