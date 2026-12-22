@@ -329,6 +329,23 @@ module MCP
       assert_equal "Updated", tool.annotations_value.title
     end
 
+    test "Tool class method annotations accepts an Annotations instance" do
+      annotations = Tool::Annotations.new(read_only_hint: true, title: "Instance")
+      tool = Class.new(Tool) do
+        tool_name "instance_annotations"
+        annotations annotations
+      end
+
+      assert_same annotations, tool.annotations_value
+    end
+
+    test ".define accepts an Annotations instance" do
+      annotations = Tool::Annotations.new(read_only_hint: true)
+      tool = Tool.define(name: "instance_annotations_define", annotations: annotations)
+
+      assert_equal annotations.to_h, tool.to_h[:annotations]
+    end
+
     test "Tool class method meta can be set and retrieved" do
       class MetaTestTool < Tool
         tool_name "meta_test"

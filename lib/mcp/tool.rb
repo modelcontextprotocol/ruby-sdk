@@ -130,7 +130,7 @@ module MCP
         if hash == NOT_SET
           @annotations_value
         else
-          @annotations_value = Annotations.new(**hash)
+          @annotations_value = hash.is_a?(Annotations) ? hash : Annotations.new(**hash)
         end
       end
 
