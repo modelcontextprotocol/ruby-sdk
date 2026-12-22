@@ -31,12 +31,10 @@ module MCP
           fetch(url, CATALOG_MEDIA_TYPE, etag: etag) { |document| validate_catalog(document) }
         end
 
-        # Per-remote `extensionsInfo` is kept only when the card is fetched over HTTPS from
-        # the origin of `server_url` (the MCP server being connected to) with no hop leaving it.
-        def fetch_card(url, server_url:, etag: nil)
-          server_uri = http_uri(server_url)
-          server_origin = origin(server_uri) if server_uri.scheme == "https"
-          fetch(url, MEDIA_TYPE, etag: etag, trusted_origin: server_origin) do |document, trusted_origin|
+        # Per-remote `extensionsInfo` is kept only when the card was fetched over HTTPS from the
+        # same origin as that remote's own `url`, with no redirect to another origin.
+        def fetch_card(url, etag: nil)
+          fetch(url, MEDIA_TYPE, etag: etag) do |document, trusted_origin|
             filter_extensions(ServerCard.validate(document), trusted_origin)
           end
         end
@@ -47,7 +45,7 @@ module MCP
             next unless entry["type"] == MEDIA_TYPE
 
             if entry.key?("url")
-              fetch_card(URI.join(catalog.url, entry.fetch("url")).to_s, server_url: url).document
+              fetch_card(URI.join(catalog.url, entry.fetch("url")).to_s).document
             else
               entry.fetch("data")
             end
@@ -56,9 +54,9 @@ module MCP
 
         private
 
-        def fetch(url, media_type, etag:, trusted_origin: nil)
+        def fetch(url, media_type, etag:)
           uri = http_uri(url)
-          trusted_origin = nil unless uri.scheme == "https" && trusted_origin == origin(uri)
+          trusted_origin = origin(uri) if uri.scheme == "https"
 
           (MAX_REDIRECTS + 1).times do
             response, body = get(uri, media_type, etag)

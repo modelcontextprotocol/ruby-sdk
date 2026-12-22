@@ -67,12 +67,11 @@ entries. It does not open a live MCP connection or forward MCP credentials.
 Only enable discovery for destinations your application's network policy permits:
 catalogs and redirects can point to other HTTPS origins.
 
-`fetch_card(url, server_url:)` keeps per-remote `extensionsInfo` only when the
-card is fetched over HTTPS from the origin of `server_url` (the MCP server you
-are connecting to) without a cross-origin redirect, and only for remotes on that
-origin. Inline and cross-origin cards are advisory only.
+Each remote's `extensionsInfo` is kept only when the card was fetched over HTTPS
+from the same origin as that remote's `url`, without a redirect to another
+origin. It is always dropped from inline cards and from templated remote URLs.
 
-`fetch_catalog(url)` and `fetch_card(url, server_url:)` return a result with `document`,
+`fetch_catalog(url)` and `fetch_card(url)` return a result with `document`,
 `url`, `etag`, and `cache_control`. Reuse a cached response while it is fresh.
 When it is stale, pass its `etag` to the fetch method for the same URL. On a
 `not_modified` result, keep the cached document. Validators are not forwarded
