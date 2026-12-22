@@ -2086,7 +2086,9 @@ module MCP
         raise RequestHandlerError.new("Invalid arguments: expected an object", request, error_type: :invalid_params)
       end
 
-      prompt_args ||= {}
+      prompt_args = (prompt_args || {}).transform_keys do |key|
+        key.is_a?(String) && key.valid_encoding? ? key.to_sym : key
+      end
 
       prompt.validate_arguments!(prompt_args)
 
