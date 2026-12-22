@@ -1751,6 +1751,46 @@ module MCP
       refute handler_called
     end
 
+    test "#handle prompts/get accepts string-keyed arguments and delivers symbol keys" do
+      received = nil
+      prompt = Prompt.define(
+        name: "greeting",
+        arguments: [Prompt::Argument.new(name: "who", required: true)],
+      ) do |args|
+        received = args
+        Prompt::Result.new(description: "Hi #{args[:who]}", messages: [])
+      end
+      server = Server.new(name: "test_server", prompts: [prompt])
+
+      response = server.handle({
+        jsonrpc: "2.0",
+        method: "prompts/get",
+        id: 1,
+        params: { name: "greeting", arguments: { "who" => "Sam" } },
+      })
+
+      assert_equal({ description: "Hi Sam", messages: [] }, response[:result])
+      assert_equal({ who: "Sam" }, received)
+    end
+
+    test "#handle prompts/get leaves argument keys that cannot become symbols unchanged and returns -32602" do
+      invalid_key = [0xFF].pack("C").force_encoding(Encoding::UTF_8)
+
+      [{ 1 => "Sam" }, { invalid_key => "Sam" }].each do |arguments|
+        request = {
+          jsonrpc: "2.0",
+          method: "prompts/get",
+          id: 1,
+          params: { name: "test_prompt", arguments: arguments },
+        }
+
+        response = @server.handle(request)
+
+        assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, response.dig(:error, :code), arguments.inspect
+        assert_equal "Missing required arguments: test_argument", response.dig(:error, :data)
+      end
+    end
+
     test "#handle prompts/get returns error if prompt arguments are invalid" do
       request = {
         jsonrpc: "2.0",
