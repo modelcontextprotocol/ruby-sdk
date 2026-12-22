@@ -74,6 +74,20 @@ bundle exec rake conformance:list
 
 Prints all scenario names that can be passed to `SCENARIO`.
 
+### Server Card (SEP-2127)
+
+The Server Card CI job uses the referee from
+[conformance PR #605](https://github.com/modelcontextprotocol/conformance/pull/605)
+at commit `057e2a560ca3a0086e458983bef9be5f013a3d04` until the scenario ships.
+Check out that revision of the conformance repository, run `npm ci` there, then
+run this from the Ruby SDK:
+
+```bash
+CONFORMANCE_CLI=/path/to/conformance/dist/index.js bundle exec rake conformance:server_card
+```
+
+The task requires all 17 Server Card checks to pass; warnings and skips do not count.
+
 ## SDK Tier Report
 
 The [MCP SDK Tier system](https://modelcontextprotocol.io/community/sdk-tiers) requires SDK

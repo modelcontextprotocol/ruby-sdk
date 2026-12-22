@@ -247,6 +247,7 @@ module MCP
         #   a single process. Not supported in stateless mode, which has no sessions to resume.
         # @param retry_interval [Integer, nil] milliseconds the SSE `retry` field of each priming event asks the client to
         #   wait before reconnecting; without it the client applies its own delay. Requires `event_store`.
+        # @param server_card [MCP::Experimental::ServerCard::Publisher, nil] opt-in public discovery routes
         def initialize(
           server,
           stateless: false,
@@ -274,9 +275,11 @@ module MCP
           scope_matcher: nil,
           max_stream_lifetime: DEFAULT_MAX_STREAM_LIFETIME,
           event_store: nil,
-          retry_interval: nil
+          retry_interval: nil,
+          server_card: nil
         )
           super(server)
+          @server_card = server_card
           # Maps `session_id` to `{ get_sse_stream: stream_object, server_session: ServerSession, last_active_at: float_from_monotonic_clock, origin: origin_header }`.
           @sessions = {}
           @mutex = Mutex.new
@@ -582,6 +585,11 @@ module MCP
         end
 
         def handle_request(request)
+          if @server_card && @server_card.handles?(request.path)
+            host_error = validate_host(request) if @dns_rebinding_protection
+            return host_error || @server_card.respond(request)
+          end
+
           rebinding_error = validate_dns_rebinding(request)
           return rebinding_error if rebinding_error
 

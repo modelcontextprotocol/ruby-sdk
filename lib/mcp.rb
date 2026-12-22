@@ -16,6 +16,7 @@ module MCP
   autoload :Content, "mcp/content"
   autoload :Elicitation, "mcp/elicitation"
   autoload :ErrorCodes, "mcp/error_codes"
+  autoload :Experimental, "mcp/experimental"
   autoload :Icon, "mcp/icon"
   autoload :McpParamHeaders, "mcp/mcp_param_headers"
   autoload :Prompt, "mcp/prompt"

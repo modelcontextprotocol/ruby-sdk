@@ -1068,20 +1068,27 @@ module Conformance
       end
     end
 
+    SERVER_NAME = "io.modelcontextprotocol/ruby-sdk-conformance-server"
+    SERVER_TITLE = "Ruby SDK Conformance Server"
+    SERVER_DESCRIPTION = "Exercises MCP features for Ruby SDK conformance testing."
+
     def initialize(port: DEFAULT_PORT)
       @port = port
     end
 
     def start
       server = build_server
+      endpoint = "http://localhost:#{@port}/mcp"
+      publisher = server_card_publisher(endpoint)
       transport = MCP::Server::Transports::StreamableHTTPTransport.new(
         server,
         # SEP-1699: lets `test_reconnection` close its stream and the referee resume it with `Last-Event-ID`.
         event_store: InMemoryEventStore.new,
         retry_interval: 100,
+        server_card: publisher,
       )
       configure_handlers(server)
-      rack_app = build_rack_app(transport)
+      rack_app = build_rack_app(transport, publisher)
 
       puts <<~MESSAGE
         MCP Conformance Server starting on http://localhost:#{@port}/mcp
@@ -1093,9 +1100,31 @@ module Conformance
 
     private
 
+    def server_card_publisher(endpoint)
+      card = MCP::Experimental::ServerCard.build(
+        name: SERVER_NAME,
+        description: SERVER_DESCRIPTION,
+        version: MCP::VERSION,
+        title: SERVER_TITLE,
+        remotes: [{
+          type: "streamable-http",
+          url: endpoint,
+          supportedProtocolVersions: MCP::Configuration::SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+        }],
+      )
+      MCP::Experimental::ServerCard::Publisher.new(
+        card: card,
+        endpoint: endpoint,
+        identifier: "urn:air:localhost:mcp:ruby-sdk-conformance",
+        allow_insecure_localhost: true,
+      )
+    end
+
     def build_server
       MCP::Server.new(
-        name: "ruby-sdk-conformance-server",
+        name: SERVER_NAME,
+        title: SERVER_TITLE,
+        description: SERVER_DESCRIPTION,
         version: MCP::VERSION,
         tools: [
           Tools::TestSimpleText,
@@ -1293,7 +1322,7 @@ module Conformance
       end
     end
 
-    def build_rack_app(transport)
+    def build_rack_app(transport, publisher)
       mcp_app = proc do |env|
         request = Rack::Request.new(env)
 
@@ -1306,9 +1335,13 @@ module Conformance
         end
       end
 
-      Rack::Builder.new do
-        use(DnsRebindingProtection)
-        run(mcp_app)
+      protected_app = DnsRebindingProtection.new(mcp_app)
+      proc do |env|
+        if publisher.handles?(Rack::Request.new(env).path)
+          transport.call(env)
+        else
+          protected_app.call(env)
+        end
       end
     end
   end

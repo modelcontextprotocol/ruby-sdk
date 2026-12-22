@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Validation constraints from modelcontextprotocol/ext-server-card schema.json at 28db12c9b4a379489d46e49bf1bd4a991f05c9b7.",
+  "type": "object",
+  "required": ["$schema", "description", "name", "version"],
+  "properties": {
+    "$schema": {"const": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"},
+    "description": {"type": "string", "minLength": 1, "maxLength": 100},
+    "name": {"type": "string", "minLength": 3, "maxLength": 200, "pattern": "^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$"},
+    "version": {"type": "string", "maxLength": 255},
+    "title": {"type": "string", "minLength": 1, "maxLength": 100},
+    "websiteUrl": {"type": "string", "format": "uri"},
+    "icons": {"type": "array", "items": {"$ref": "#/$defs/Icon"}},
+    "repository": {"$ref": "#/$defs/Repository"},
+    "remotes": {"type": "array", "items": {"$ref": "#/$defs/Remote"}},
+    "_meta": {"type": "object"}
+  },
+  "$defs": {
+    "Icon": {
+      "type": "object",
+      "required": ["src"],
+      "properties": {
+        "src": {"type": "string", "format": "uri"},
+        "mimeType": {"type": "string"},
+        "sizes": {"type": "array", "items": {"type": "string"}},
+        "theme": {"enum": ["light", "dark"]}
+      }
+    },
+    "Repository": {
+      "type": "object",
+      "required": ["url", "source"],
+      "properties": {
+        "url": {"type": "string", "format": "uri"},
+        "source": {"type": "string"},
+        "id": {"type": "string"},
+        "subfolder": {"type": "string"}
+      }
+    },
+    "Remote": {
+      "type": "object",
+      "required": ["type", "url"],
+      "properties": {
+        "type": {"enum": ["sse", "streamable-http"]},
+        "url": {"type": "string", "pattern": "^(https?://[^\\s]+|\\{[a-zA-Z_][a-zA-Z0-9_]*\\}[^\\s]*)$"},
+        "supportedProtocolVersions": {"type": "array", "items": {"type": "string"}},
+        "extensionsInfo": {"type": "object", "additionalProperties": {"$ref": "#/$defs/JSONObject"}},
+        "headers": {"type": "array", "items": {"$ref": "#/$defs/Header"}},
+        "variables": {"$ref": "#/$defs/Variables"}
+      }
+    },
+    "JSONObject": {"type": "object", "additionalProperties": {"$ref": "#/$defs/JSONValue"}},
+    "JSONValue": {
+      "anyOf": [
+        {"$ref": "#/$defs/JSONObject"},
+        {"type": "array", "items": {"$ref": "#/$defs/JSONValue"}},
+        {"type": ["string", "integer", "boolean"]}
+      ]
+    },
+    "Input": {
+      "type": "object",
+      "properties": {
+        "choices": {"type": "array", "items": {"type": "string"}},
+        "default": {"type": "string"},
+        "description": {"type": "string"},
+        "format": {"enum": ["boolean", "filepath", "number", "string"]},
+        "isRequired": {"type": "boolean"},
+        "isSecret": {"type": "boolean"},
+        "placeholder": {"type": "string"},
+        "value": {"type": "string"}
+      }
+    },
+    "Variables": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Input"}},
+    "Header": {
+      "allOf": [
+        {"$ref": "#/$defs/Input"},
+        {
+          "required": ["name"],
+          "properties": {
+            "name": {"type": "string"},
+            "variables": {"$ref": "#/$defs/Variables"}
+          }
+        }
+      ]
+    }
+  }
+}

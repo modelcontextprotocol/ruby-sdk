@@ -28,6 +28,30 @@ jobs:
           node-version: '24' # Specify the latest Node.js version.
       - run: bundle exec rake conformance:test
 
+  server-card-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      # Use the scenario from modelcontextprotocol/conformance#605 until it is released.
+      - uses: actions/checkout@v7
+        with:
+          repository: modelcontextprotocol/conformance
+          ref: 057e2a560ca3a0086e458983bef9be5f013a3d04
+          path: .conformance-referee
+          persist-credentials: false
+      - run: npm ci
+        working-directory: .conformance-referee
+      - run: bundle exec rake conformance:server_card
+        env:
+          CONFORMANCE_CLI: .conformance-referee/dist/index.js
+
   # Frozen requirement sets for SEP-1730 tier scoring: each spec revision's scenarios run at
   # that revision's own wire version, unlike the moving full suite above.
   requirements-conformance:

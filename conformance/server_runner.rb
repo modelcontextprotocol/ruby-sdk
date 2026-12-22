@@ -21,12 +21,15 @@ module Conformance
     # there: the referee is the only process this script starts, and a strict setting would end it the same way.
     REFEREE_NODE_OPTIONS = "--unhandled-rejections=warn"
 
-    def initialize(port: Server::DEFAULT_PORT, scenario: nil, spec_version: nil, requirements: nil, verbose: false)
+    def initialize(port: Server::DEFAULT_PORT, scenario: nil, spec_version: nil, requirements: nil, verbose: false,
+      referee_cli: nil, output_dir: nil)
       @port = port
       @scenario = scenario
       @spec_version = spec_version
       @requirements = requirements
       @verbose = verbose
+      @referee_cli = referee_cli
+      @output_dir = output_dir
     end
 
     def run
@@ -41,21 +44,22 @@ module Conformance
     def build_command
       expected_failures_yml = File.expand_path("expected_failures.yml", __dir__)
 
-      npx_command = ["npx", "--yes", "@modelcontextprotocol/conformance@alpha", "server", "--url", "http://localhost:#{@port}/mcp"]
+      command = @referee_cli ? ["node", @referee_cli] : ["npx", "--yes", "@modelcontextprotocol/conformance@alpha"]
+      command += ["server", "--url", "http://localhost:#{@port}/mcp"]
       # A requirement set already fixes which scenarios run, so it replaces the suite selection.
       # The referee's default `active` suite leaves out the extension-tagged scenarios (Skills, Tasks), which `all` selects,
       # as the client leg does; the areas the SDK does not implement are listed in expected_failures.yml.
-      npx_command += if @requirements
+      command += if @requirements
         ["--requirements", @requirements]
       elsif @scenario
         ["--scenario", @scenario]
       else
         ["--suite", "all"]
       end
-      npx_command += ["--spec-version", @spec_version] if @spec_version
-      npx_command += ["--verbose"] if @verbose
-      npx_command += ["--expected-failures", expected_failures_yml]
-      npx_command
+      command += ["--spec-version", @spec_version] if @spec_version
+      command += ["--verbose"] if @verbose
+      command += ["--output-dir", @output_dir] if @output_dir
+      command + ["--expected-failures", expected_failures_yml]
     end
 
     def start_server

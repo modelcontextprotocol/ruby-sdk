@@ -47,6 +47,29 @@ namespace :conformance do
     system("npx", "--yes", "@modelcontextprotocol/conformance", "list", "--client")
   end
 
+  desc "Run SEP-2127 with the pinned referee (CONFORMANCE_CLI, PORT)"
+  task :server_card do
+    require "tmpdir"
+    require_relative "conformance/server_runner"
+
+    referee_cli = ENV["CONFORMANCE_CLI"]
+    abort("Set CONFORMANCE_CLI to the pinned referee's built dist/index.js; see conformance/README.md.") unless referee_cli
+
+    Dir.mktmpdir("server-card-conformance-") do |output_dir|
+      options = { scenario: "sep-2127-server-card", referee_cli: referee_cli, output_dir: output_dir }
+      options[:port] = Integer(ENV["PORT"]) if ENV["PORT"]
+      Conformance::ServerRunner.new(**options).run
+
+      results = Dir.glob(File.join(output_dir, "server-sep-2127-server-card-*", "checks.json"))
+      abort("The referee did not report Server Card checks.") unless results.one?
+
+      checks = JSON.parse(File.read(results.first)).select { |check| check.fetch("id").start_with?("sep-2127-") }
+      passed = checks.count { |check| check.fetch("status") == "SUCCESS" }
+      puts "SEP-2127 Server Card: #{passed}/#{checks.size} checks passed"
+      abort("Expected all 17 SEP-2127 checks to pass.") unless checks.size == 17 && passed == checks.size
+    end
+  end
+
   desc "Start the conformance server (PORT)"
   task :server do
     require_relative "conformance/server"
