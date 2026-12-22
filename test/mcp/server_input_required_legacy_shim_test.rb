@@ -476,6 +476,28 @@ module MCP
       assert_equal ["alice"] * 4, subjects
     end
 
+    test "a class-based resource returning input_required is fulfilled and re-run" do
+      server = Server.new(name: "shim_test")
+      server.define_resource(uri: "report://mine", name: "report") do |server_context:|
+        answer = server_context.input_response("who")
+        if answer
+          Resource::TextContents.new(uri: "report://mine", mime_type: "text/plain", text: "For #{answer.dig(:content, :name)}")
+        else
+          Server::InputRequiredResult.new(
+            input_requests: { "who" => { method: Methods::ELICITATION_CREATE, params: { message: "Who?" } } },
+          )
+        end
+      end
+      transport = AnsweringTransport.new
+      session = ServerSession.new(server: server, transport: transport, session_id: "legacy")
+      session.store_client_info(client: { name: "legacy" }, capabilities: { elicitation: { form: {} } })
+
+      response = session.handle({ jsonrpc: "2.0", id: 1, method: Methods::RESOURCES_READ, params: { uri: "report://mine" } })
+
+      assert_equal [Methods::ELICITATION_CREATE], transport.sent.map { |request| request[:method] }
+      assert_equal "For Koichi", response.dig(:result, :contents, 0, :text)
+    end
+
     private
 
     def legacy_session(tools:, transport:, capabilities: { elicitation: { form: {} } },

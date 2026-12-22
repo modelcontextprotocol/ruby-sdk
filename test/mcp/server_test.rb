@@ -908,6 +908,51 @@ module MCP
       refute result.key?(:cacheScope)
     end
 
+    test "#handle resources/read passes an input_required result of a class-based resource or template through unwrapped" do
+      ask = ->(server_context) do
+        answer = server_context.input_response("who")
+        next answer.dig(:content, :name) if answer
+
+        Server::InputRequiredResult.new(
+          input_requests: { "who" => { method: Methods::ELICITATION_CREATE, params: { message: "Who?" } } },
+        )
+      end
+      reply = ->(uri, answer) do
+        answer.is_a?(String) ? [Resource::TextContents.new(uri: uri, mime_type: "text/plain", text: "For #{answer}")] : answer
+      end
+      server = Server.new(name: "mrtr_test", ttl_ms: 5000, cache_scope: "public")
+      server.define_resource(uri: "report://mine", name: "report") do |server_context:|
+        reply.call("report://mine", ask.call(server_context))
+      end
+      server.define_resource_template(uri_template: "report://{month}/summary", name: "summary") do |month:, server_context:|
+        reply.call("report://#{month}/summary", ask.call(server_context))
+      end
+      capabilities = { elicitation: { form: {} } }
+
+      ["report://mine", "report://june/summary"].each do |uri|
+        result = server.handle(modern_request("resources/read", { uri: uri }, capabilities: capabilities))[:result]
+
+        assert_equal "input_required", result[:resultType]
+        assert_equal({ "who" => { method: "elicitation/create", params: { message: "Who?" } } }, result[:inputRequests])
+        refute result.key?(:contents)
+        refute result.key?(:ttlMs)
+        refute result.key?(:cacheScope)
+
+        input_responses = { who: { action: "accept", content: { name: "Ruby" } } }
+        retried = server.handle(
+          modern_request("resources/read", { uri: uri, inputResponses: input_responses }, capabilities: capabilities),
+        )[:result]
+
+        assert_equal "complete", retried[:resultType]
+        assert_equal [{ uri: uri, mimeType: "text/plain", text: "For Ruby" }], retried[:contents]
+        assert_equal "private", retried[:cacheScope]
+
+        undeclared = server.handle(modern_request("resources/read", { uri: uri }))
+
+        assert_equal ErrorCodes::MISSING_REQUIRED_CLIENT_CAPABILITY, undeclared.dig(:error, :code)
+      end
+    end
+
     test "ServerSession locks the legacy era on mark_initialized! and refuses to flip eras" do
       session = ServerSession.new(server: @server, transport: mock)
 
