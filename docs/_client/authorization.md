@@ -366,7 +366,8 @@ Keyword arguments:
 
 - `client_id`, `client_secret`: Required. The `jwt-bearer` grant authenticates with `client_secret_basic` at the MCP authorization server.
 - `assertion_provider`: Required. Callable invoked as `call(audience:, resource:)` and returning the ID-JAG assertion.
-  `audience` is the MCP authorization server's validated issuer identifier; `resource` is the canonical MCP server URL (RFC 8707).
+  `audience` is the MCP authorization server's validated issuer identifier; `resource` is the RFC 8707 resource identifier of the MCP server,
+  as published in its Protected Resource Metadata.
   Passing both through to `IDJAGTokenExchange.request` covers the common case.
 - `issuer`: Optional, same meaning and binding as on `ClientCredentialsProvider`. A mismatch is refused before `assertion_provider` is called,
   so the identity provider is never asked for an ID-JAG addressed to that authorization server.
@@ -473,7 +474,8 @@ can add to it without changing the shape you wrote. Only the named readers are t
 
 `server_url` is the URL the transport was configured with, verbatim; `resource` is the value actually sent as the RFC 8707 `resource`, which is that URL canonicalized
 (fragment and userinfo dropped, scheme and host lowercased, a default port removed) or, when the Protected Resource Metadata advertises one,
-the canonicalized value from there. That advertised value may name a parent path, so a server at `https://api.example.com/mcp` can legitimately produce
+the value from there exactly as published. A published value that differs from its canonical form in more than the case of the scheme or host,
+a default port, or a root `/` is refused with an `AuthorizationError`. That advertised value may name a parent path, so a server at `https://api.example.com/mcp` can legitimately produce
 a `resource` of `https://api.example.com`. Match on `server_url` when you mean the server you configured.
 
 Compare the issuer as a whole string, the way the SDK compares it everywhere else, rather than picking its host out: multi-tenant providers tell tenants apart by path,

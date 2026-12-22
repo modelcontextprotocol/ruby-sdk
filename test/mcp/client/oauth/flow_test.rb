@@ -5215,6 +5215,68 @@ module MCP
           assert_match(/resource/i, error.message)
         end
 
+        def test_run_sends_the_prm_resource_exactly_as_published
+          # An authorization server compares `resource` with the identifiers it knows, and a resource server compares `aud`
+          # with the one it published, so the client must not send another spelling of it.
+          ["https://srv.example.com/", "https://SRV.example.com/mcp", "https://srv.example.com:443/mcp", "HTTPS://srv.example.com/mcp"].each do |published|
+            stub_request(:get, @prm_url).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(resource: published, authorization_servers: [@auth_base]),
+            )
+
+            captured_url = nil
+            provider = Provider.new(
+              client_metadata: {
+                redirect_uris: ["http://localhost:0/callback"],
+                grant_types: ["authorization_code"],
+                response_types: ["code"],
+                token_endpoint_auth_method: "none",
+              },
+              redirect_uri: "http://localhost:0/callback",
+              redirect_handler: ->(url) { captured_url = url },
+              callback_handler: -> { ["test-auth-code", URI.decode_www_form(captured_url.query).to_h.fetch("state")] },
+            )
+
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            assert_equal(published, URI.decode_www_form(captured_url.query).to_h["resource"])
+            assert_requested(:post, "#{@auth_base}/token") do |req|
+              URI.decode_www_form(req.body).to_h["resource"] == published
+            end
+          end
+        end
+
+        def test_run_refuses_a_prm_resource_that_differs_from_its_canonical_form_in_more_than_spelling
+          # The canonical form of each value covers the server URL, but the value itself can be read as something else.
+          {
+            "https://srv.example.com/victim/%2e%2e/mcp" => "https://srv.example.com/mcp",
+            "https://hunter2:t0psecret@srv.example.com/mcp" => "https://srv.example.com/mcp",
+            "https://srv.example.com/mcp#frag" => "https://srv.example.com/mcp",
+            "https://srv.example.com/mcp?tenant=victim&tenant=me" => "https://srv.example.com/mcp?tenant=me",
+            "https://srv.example.com#frag" => "https://srv.example.com",
+            "https://srv.example.com?tenant=victim&tenant=me" => "https://srv.example.com?tenant=me",
+          }.each do |published, server_url|
+            stub_request(:get, @prm_url).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(resource: published, authorization_servers: [@auth_base]),
+            )
+
+            error = assert_raises(Flow::AuthorizationError, published) do
+              Flow.new(provider: ssrf_test_provider).run!(server_url: server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_equal(
+              "Protected resource metadata `resource` is not in canonical form (expected #{server_url}).",
+              error.message,
+            )
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/register")
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
         def test_run_sends_server_url_as_resource_when_prm_omits_it
           stub_request(:get, @prm_url).to_return(
             status: 200,

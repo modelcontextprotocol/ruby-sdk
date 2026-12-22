@@ -245,7 +245,7 @@ module MCP
             resource_metadata_url: resource_metadata_url,
           )
 
-          # Per RFC 8707 + MCP authorization, the canonical MCP server URI is sent on
+          # Per RFC 8707 + MCP authorization, the MCP server's resource URI is sent on
           # both the authorization and token requests. When PRM advertises a `resource`,
           # it MUST identify the same MCP server we are talking to; otherwise we are
           # being redirected to credentials minted for a different audience.
@@ -1166,15 +1166,22 @@ module MCP
           value
         end
 
-        # Returns the canonical RFC 8707 `resource` URI to send on authorization and
+        # Returns the RFC 8707 `resource` URI to send on authorization and
         # token requests. When PRM advertises `resource`, that value is
-        # the authorization server's idea of the resource identifier and is preferred.
+        # the authorization server's idea of the resource identifier and is sent
+        # exactly as published: servers compare it as a string, so another spelling
+        # of the same URL (without its trailing slash, say) names an unknown resource.
         # When PRM omits it, the canonicalized MCP server URL is used.
         #
         # Either way, we validate that PRM's `resource` covers the MCP server URL
         # the client is actually talking to (same origin, with PRM's path as a prefix of
         # the server URL's path) to prevent a malicious or misconfigured PRM from
         # redirecting credentials to a different audience.
+        #
+        # That check reads the canonical form, so a published value is sent only when it
+        # differs from that form in spelling alone. Otherwise the authorization server would
+        # receive a string other than the one checked, and could read another path or tenant,
+        # credentials, or a fragment from it.
         def canonical_resource(server_url:, prm_resource:)
           server_canonical = safe_canonicalize_url(server_url, label: "MCP server URL")
           return server_canonical unless prm_resource
@@ -1186,7 +1193,22 @@ module MCP
                 "(server=#{server_canonical}, prm=#{prm_canonical})."
           end
 
-          prm_canonical
+          unless canonical_except_spelling?(prm_resource, prm_canonical)
+            raise AuthorizationError,
+              "Protected resource metadata `resource` is not in canonical form (expected #{prm_canonical})."
+          end
+
+          prm_resource
+        end
+
+        # Whether `url` differs from `canonical`, its canonical form, at most in the case of the scheme and host,
+        # an explicit default port, and a root `/`. Everything after the host and port must match as a string.
+        def canonical_except_spelling?(url, canonical)
+          remainder, canonical_remainder = [url, canonical].map do |value|
+            value.sub(%r{\A[^:/?#]+://[^/?#@]*}, "").delete_prefix("/")
+          end
+
+          remainder == canonical_remainder
         end
 
         # Wraps `Discovery.canonicalize_url` so that any URI parsing failure
