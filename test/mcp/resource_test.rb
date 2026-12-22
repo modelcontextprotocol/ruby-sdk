@@ -104,6 +104,23 @@ module MCP
       assert_equal expected, resource.to_h[:annotations]
     end
 
+    test "#to_h serializes annotations given as a Hash" do
+      resource = Resource.new(
+        uri: "file:///test.txt",
+        name: "resource_with_hash_annotations",
+        annotations: { audience: ["user"], last_modified: "2025-01-12T15:00:58Z" },
+      )
+
+      expected = { audience: ["user"], lastModified: "2025-01-12T15:00:58Z" }
+      assert_equal expected, resource.to_h[:annotations]
+    end
+
+    test "annotations given as a Hash are validated" do
+      assert_raises(ArgumentError) do
+        Resource.new(uri: "file:///test.txt", name: "invalid", annotations: { priority: 2 })
+      end
+    end
+
     class UserGuideResource < Resource
       uri "file:///docs/user_guide.md"
       title "User Guide"

@@ -94,6 +94,23 @@ module MCP
       assert_equal expected, resource_template.to_h[:annotations]
     end
 
+    test "#to_h serializes annotations given as a Hash" do
+      resource_template = ResourceTemplate.new(
+        uri_template: "file:///{path}",
+        name: "template_with_hash_annotations",
+        annotations: { audience: ["user"], last_modified: "2025-01-12T15:00:58Z" },
+      )
+
+      expected = { audience: ["user"], lastModified: "2025-01-12T15:00:58Z" }
+      assert_equal expected, resource_template.to_h[:annotations]
+    end
+
+    test "annotations given as a Hash are validated" do
+      assert_raises(ArgumentError) do
+        ResourceTemplate.new(uri_template: "file:///{path}", name: "invalid", annotations: { priority: 2 })
+      end
+    end
+
     class UserProfileTemplate < ResourceTemplate
       uri_template "users://{user_id}/profile"
       title "User Profile"

@@ -229,7 +229,7 @@ module MCP
       @description = description
       @icons = Icon.from_list(icons)
       @mime_type = mime_type
-      @annotations = annotations
+      @annotations = annotations.is_a?(Hash) ? Annotations.new(**annotations) : annotations
       @meta = meta
     end
 
