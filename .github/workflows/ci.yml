@@ -18,7 +18,9 @@ jobs:
           - { ruby: '3.4', os: ubuntu-latest, allowed-failure: false }
           - { ruby: '4.0', os: ubuntu-latest, allowed-failure: false }
           - { ruby: 'head', os: ubuntu-latest, allowed-failure: true }
-    name: Test Ruby ${{ matrix.entry.ruby }}
+          # Windows runs the latest Ruby only: this entry covers the platform, and the entries above cover the Ruby versions.
+          - { ruby: '4.0', os: windows-latest, allowed-failure: true }
+    name: Test Ruby ${{ matrix.entry.ruby }}${{ startsWith(matrix.entry.os, 'windows') && ' on Windows' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
@@ -26,6 +28,8 @@ jobs:
           ruby-version: ${{ matrix.entry.ruby }}
           bundler-cache: true
       - run: bundle exec rake test
+        # The suite takes under a minute, so a test that hangs must not hold the runner for the six-hour default.
+        timeout-minutes: 15
         continue-on-error: ${{ matrix.entry.allowed-failure }}
 
   rubocop:
