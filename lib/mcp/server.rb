@@ -2410,11 +2410,15 @@ module MCP
       end
     end
 
+    # An SEP-2322 `input_required` result asks for input instead of holding contents, so it is returned as it is,
+    # like the one a `resources_read_handler` returns.
     def normalize_resource_contents(result)
-      return RequestBuiltContents.new(normalize_resource_contents(result.contents)) if result.is_a?(RequestBuiltContents)
+      request_built = result.is_a?(RequestBuiltContents)
+      result = result.contents if request_built
+      return result if result.is_a?(InputRequiredResult)
 
-      contents = result.is_a?(Array) ? result : [result]
-      contents.map(&:to_h)
+      contents = (result.is_a?(Array) ? result : [result]).map(&:to_h)
+      request_built ? RequestBuiltContents.new(contents) : contents
     end
 
     def class_based_resources_registered?
