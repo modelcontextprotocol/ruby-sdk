@@ -110,7 +110,9 @@ module MCP
           # - https://www.rfc-editor.org/rfc/rfc8414#section-3.1
           def authorization_server_metadata_urls(issuer_url)
             uri = URI.parse(issuer_url)
-            path = uri.path == "/" ? "" : uri.path.to_s
+            # RFC 8414 Section 3.1 requires any terminating "/" to be removed from the issuer before the well-known
+            # suffix is inserted, so "https://auth.example.com/tenant1/" is probed as "/tenant1", not "/tenant1/".
+            path = uri.path.to_s.sub(%r{(?<!/)/+\z}, "")
             base = base_url(uri)
 
             if path.empty?
