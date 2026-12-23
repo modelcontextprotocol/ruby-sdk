@@ -28,6 +28,9 @@ require "timeout"
 # whenever they happen to be the first to use it.
 Timeout.timeout(1) { nil }
 
+require_relative "test_time_limit"
+Minitest::Test.prepend(TestTimeLimit) if Gem.win_platform?
+
 require_relative "instrumentation_test_helper"
 require_relative "initialize_params_test_helper"
 
