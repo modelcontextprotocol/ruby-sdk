@@ -270,13 +270,13 @@ module MCP
             ensure
               @fetch_mutex.unlock
             end
-          elsif cached && !stale_beyond_bound?(fetched_at)
+          elsif cached && !options[:kid_not_found] && !stale_beyond_bound?(fetched_at)
             cached
           else
-            # Cold start, or a cached set past its stale bound, while another thread performs the fetch: wait for that fetch
-            # instead of failing the request with an empty or outdated key set. A fetch time that moved means the refresh succeeded,
-            # and its set is served the way the fetching thread serves it; an unchanged one means the refresh failed,
-            # and the set it left behind is judged by the bound.
+            # Cold start, a cached set past its stale bound, or one that lacks the token's `kid`, while another thread performs
+            # the fetch: wait for that fetch instead of failing the request with an empty or outdated key set. A fetch time
+            # that moved means the refresh succeeded, and its set is served the way the fetching thread serves it;
+            # an unchanged one means the refresh failed, and the set it left behind is judged by the bound.
             @fetch_mutex.synchronize {}
             fetched, refreshed_at = @state_mutex.synchronize { [@cached_jwks, @jwks_fetched_at] }
             if fetched.nil? || (refreshed_at == fetched_at && stale_beyond_bound?(refreshed_at))
