@@ -18,6 +18,10 @@ module JsonRpcHandler
 
   DEFAULT_ALLOWED_ID_CHARACTERS = /\A[a-zA-Z0-9_-]+\z/.freeze
 
+  # The largest number of messages one batch may hold, the same as in the TypeScript SDK. Each message can get
+  # a response of its own, a malformed one included, so a longer batch is refused as a whole with a single error.
+  MAX_BATCH_LENGTH = 100
+
   # Sentinel return value from a handler. When a handler returns this,
   # `process_request` emits no JSON-RPC response for the request,
   # matching the notification-style semantics (id is ignored).
@@ -32,6 +36,12 @@ module JsonRpcHandler
         message: "Invalid Request",
         data: "Request is an empty array",
       }) if request.empty?
+
+      return error_response(id: :unknown_id, id_validation_pattern: id_validation_pattern, error: {
+        code: ErrorCode::INVALID_REQUEST,
+        message: "Invalid Request",
+        data: "Batch exceeds the maximum of #{MAX_BATCH_LENGTH} messages",
+      }) if request.size > MAX_BATCH_LENGTH
 
       # Handle batch requests
       responses = request.map { |req| process_request(req, id_validation_pattern: id_validation_pattern, &method_finder) }.compact
