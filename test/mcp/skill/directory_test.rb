@@ -114,16 +114,55 @@ module MCP
         end
       end
 
+      test "a file is matched with its path where `File.stat` reports another device than the handle, as on Windows" do
+        with_root do |root|
+          pdf_root(root)
+          real_stat = File.method(:stat)
+          path_stat = Struct.new(:dev, :ino)
+          on_another_device = ->(path) { path_stat.new(real_stat.call(path).dev + 1, real_stat.call(path).ino) }
+
+          skills = File.stub(:stat, on_another_device) { Skill.from_directory(root) }
+
+          assert_equal ["skill://pdf-processing/SKILL.md"], skills.map(&:uri)
+        end
+      end
+
+      test "a file is opened for reading only, with `NONBLOCK` where that is a flag of its own" do
+        with_root do |root|
+          pdf_root(root)
+          real_open = File.method(:open)
+          modes = []
+          recording_open = lambda do |path, mode, &block|
+            modes << mode
+            real_open.call(path, mode, &block)
+          end
+
+          skills = File.stub(:open, recording_open) { Skill.from_directory(root) }
+
+          assert_equal ["skill://pdf-processing/SKILL.md"], skills.map(&:uri)
+          refute_empty(modes)
+
+          # CRuby on Windows defines `NONBLOCK` as 1, the value of `WRONLY`, so there the flag opened every file for writing only.
+          assert(modes.all? { |mode| (mode & (File::WRONLY | File::RDWR)).zero? })
+          assert_equal(0, Skill.send(:nonblock_flag, File::WRONLY))
+
+          # Elsewhere the flag stays, so that a FIFO in place of a file cannot hold the open.
+          assert_equal(0x4000, Skill.send(:nonblock_flag, 0x4000))
+          nonblock = Skill.send(:nonblock_flag, File::NONBLOCK)
+          assert(modes.all? { |mode| mode & nonblock == nonblock })
+        end
+      end
+
       test "a path that no longer names the opened file is refused at construction" do
         with_root do |root|
           pdf_root(root)
-          other = File.stat(__FILE__)
           begin
-            # What `stat` reports for the path differs from the opened handle, as after an intermediate directory swap.
-            File.stubs(:stat).returns(other)
+            # The path names another file than the opened handle, as after an intermediate directory swap.
+            # What is compared has to be the handle and its path: a path compared with itself would check nothing.
+            File.expects(:identical?).with { |handle, named| handle.is_a?(File) && named == handle.path }.returns(false)
             error = assert_raises(ArgumentError) { Skill.from_directory(root) }
           ensure
-            File.unstub(:stat)
+            File.unstub(:identical?)
           end
           assert_equal "#{File.realpath(root)}/pdf-processing/SKILL.md is not the file its path names", error.message
         end
