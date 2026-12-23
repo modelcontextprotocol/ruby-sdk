@@ -348,6 +348,8 @@ module MCP
     #   `notifications/cancelled` to the server and raises `MCP::CancelledError` from this call.
     # @return [MCP::Client::ListToolsResult] Result with `tools` (Array<MCP::Client::Tool>)
     #   and `next_cursor` (String or nil).
+    # @raise [ValidationError] If `tools` in the response is neither absent, `null` nor an Array,
+    #   or one of its elements is not a Hash.
     #
     # @example Iterate all pages
     #   cursor = nil
@@ -362,7 +364,13 @@ module MCP
       response = request(method: "tools/list", params: params, meta: meta, cancellation: cancellation)
       result = result_hash(response)
 
-      tools = (result["tools"] || []).filter_map do |tool|
+      listed = result["tools"]
+      listed = [] if listed.nil?
+      raise ValidationError, "Response validation failed: `tools` is not an array" unless listed.is_a?(Array)
+
+      tools = listed.filter_map do |tool|
+        raise ValidationError, "Response validation failed: a tool in `tools` is not an object" unless tool.is_a?(Hash)
+
         next if exclude_invalid_x_mcp_header?(tool)
 
         Tool.new(
