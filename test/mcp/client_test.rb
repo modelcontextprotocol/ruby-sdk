@@ -527,6 +527,40 @@ module MCP
       )
     end
 
+    def test_tools_excludes_a_definition_whose_x_mcp_header_is_not_valid_utf_8_and_keeps_the_others
+      transport = mock
+      transport.stubs(:modern?).returns(true)
+      mock_response = {
+        "result" => {
+          "tools" => [
+            { "name" => "valid_tool", "inputSchema" => { "type" => "object" } },
+            {
+              "name" => "invalid_tool",
+              "inputSchema" => {
+                "type" => "object",
+                "properties" => { "value" => { "type" => "string", "x-mcp-header" => "Region\xFF" } },
+              },
+            },
+          ],
+        },
+      }
+      transport.expects(:send_request).returns(mock_response).once
+      client = Client.new(transport: transport)
+
+      original_verbose = $VERBOSE
+      $VERBOSE = false
+      tools = nil
+      _out, warning = capture_io { tools = client.tools }
+      $VERBOSE = original_verbose
+
+      assert_equal(["valid_tool"], tools.map(&:name))
+      assert_equal(
+        "MCP::Client: excluding tool \"invalid_tool\" from tools/list: " \
+          "\"value: x-mcp-header `Region\\xFF` is not a valid RFC 9110 token\"\n",
+        warning,
+      )
+    end
+
     def test_tools_exclusion_warning_dumps_a_tool_name_that_is_not_a_string
       transport = mock
       transport.stubs(:modern?).returns(true)

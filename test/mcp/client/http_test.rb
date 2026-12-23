@@ -3635,6 +3635,48 @@ module MCP
         refute(call_headers.key?("Mcp-Param-Region"), "a rejected listing must teach no header declarations")
       end
 
+      def test_a_listing_with_an_x_mcp_header_that_is_not_valid_utf_8_forgets_that_tool_and_learns_the_others
+        tool = ->(name, header) do
+          { name: name, inputSchema: { type: "object", properties: { region: { type: "string", "x-mcp-header": header } } } }
+        end
+        # The second listing carries a byte that is not valid UTF-8, which only a raw body can hold.
+        listings = [
+          { tools: [tool.call("changing", "Region")] }.to_json,
+          { tools: [tool.call("changing", "RegionPLACEHOLDER"), tool.call("steady", "Zone")] }.to_json.sub("PLACEHOLDER", "\xFF"),
+        ]
+        call_headers = {}
+        stubs = Faraday::Adapter::Test::Stubs.new do |stub|
+          stub.post("/") do |env|
+            request = JSON.parse(env.request_body)
+            case request["method"]
+            when "server/discover"
+              discover = { supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, ttlMs: 0, cacheScope: "private" }
+              [200, { "Content-Type" => "application/json" }, { jsonrpc: "2.0", result: discover }.to_json]
+            when "tools/list"
+              [200, { "Content-Type" => "application/json" }, "{\"jsonrpc\":\"2.0\",\"result\":#{listings.shift}}"]
+            else
+              call_headers[request.dig("params", "name")] = env.request_headers
+              [200, { "Content-Type" => "application/json" }, { jsonrpc: "2.0", result: { content: [] } }.to_json]
+            end
+          end
+        end
+        client = HTTP.new(url: url) { |faraday| faraday.adapter(:test, stubs) }
+        client.connect(mode: :modern)
+
+        2.times { |index| client.send_request(request: { jsonrpc: "2.0", id: index, method: "tools/list" }) }
+        ["changing", "steady"].each_with_index do |name, index|
+          client.send_request(request: {
+            jsonrpc: "2.0",
+            id: 10 + index,
+            method: "tools/call",
+            params: { name: name, arguments: { region: "us-west1" } },
+          })
+        end
+
+        refute(call_headers["changing"].keys.any? { |key| key.start_with?("Mcp-Param-") })
+        assert_equal("us-west1", call_headers["steady"]["Mcp-Param-Zone"])
+      end
+
       def test_call_tool_raises_when_the_response_is_not_json_rpc_2_0
         stub_initialize
         stub_notification
