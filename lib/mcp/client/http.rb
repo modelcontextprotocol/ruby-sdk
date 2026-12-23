@@ -236,11 +236,16 @@ module MCP
           end
         end
 
-        # An id the answer could not carry, as `Client::Stdio` skips a ping with one: a number such as `1e400`,
-        # which the parser reads as an infinite Float that JSON cannot represent, or an integer too large to write back
-        # at a reasonable cost.
+        # An id the answer could not carry, as `Client::Stdio` skips a ping with one: an integer too large to write back
+        # at a reasonable cost, or a value JSON cannot write. That is a String that is not valid UTF-8, a number such as
+        # `1e400`, which the parser reads as an infinite Float, and an array or an object that holds either.
         def unwritable_id?(id)
-          JsonRpcHandler.oversized_integer_id?(id) || (id.is_a?(Float) && !id.finite?)
+          return true if JsonRpcHandler.oversized_integer_id?(id)
+
+          JSON.generate(id)
+          false
+        rescue JSON::GeneratorError, JSON::NestingError
+          true
         end
 
         # Bytes the parser has buffered for a not-yet-dispatched event: the partial line
@@ -1282,7 +1287,8 @@ module MCP
             id: message["id"],
             error: {
               code: JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND,
-              message: "Method not found: #{message["method"]}",
+              # A name that is not valid UTF-8 cannot be written as JSON.
+              message: "Method not found: #{message["method"].to_s.scrub}",
             },
           }
         end
