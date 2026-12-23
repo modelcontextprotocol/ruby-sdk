@@ -28,6 +28,8 @@ module MCP
       class << self
         def apply_defaults(requested_schema, content = {})
           filled = content.to_h.transform_keys(&:to_s)
+          return filled unless requested_schema.is_a?(Hash)
+
           properties = requested_schema["properties"] || requested_schema[:properties]
           return filled unless properties.is_a?(Hash)
 

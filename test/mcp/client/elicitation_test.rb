@@ -48,6 +48,13 @@ module MCP
         )
       end
 
+      def test_apply_defaults_returns_the_content_when_the_requested_schema_is_not_an_object
+        # A URL mode request has no `requestedSchema`, and a server can send anything in its place.
+        [nil, "x", 5, true, [1], 1.5].each do |requested_schema|
+          assert_equal({ "name" => "Alice" }, Elicitation.apply_defaults(requested_schema, { name: "Alice" }))
+        end
+      end
+
       def test_apply_defaults_skips_properties_without_a_default
         schema = {
           "type" => "object",
