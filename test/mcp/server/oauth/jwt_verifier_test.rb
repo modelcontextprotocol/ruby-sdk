@@ -427,6 +427,89 @@ module MCP
           holder&.join
         end
 
+        def test_an_unknown_kid_waits_for_the_refetch_another_request_is_making
+          rotated_key = OpenSSL::PKey::RSA.new(2048)
+          rotated_jwk = JWT::JWK.new(rotated_key, { use: "sig", alg: "RS256" })
+          fetching = Queue.new
+          release = Queue.new
+          key_sets = [@jwks, { keys: [@jwk.export, rotated_jwk.export] }]
+          stub = stub_request(:get, JWKS_URI).to_return do
+            key_set = key_sets.shift
+            if key_sets.empty?
+              fetching << true
+              release.pop
+            end
+            { body: JSON.generate(key_set), headers: { "Content-Type" => "application/json" } }
+          end
+          verifier = jwks_verifier
+          verifier.verify(encode(claims))
+          rotated_token = JWT.encode(claims, rotated_key, "RS256", { kid: rotated_jwk[:kid] })
+
+          first = Thread.new { verifier.verify(rotated_token).subject }
+          fetching.pop
+          second = Thread.new do
+            Thread.current.report_on_exception = false
+            verifier.verify(rotated_token).subject
+          end
+          Timeout.timeout(5) { Thread.pass until second.stop? }
+          release << true
+
+          assert_equal(["user-1", "user-1"], [first.value, second.value])
+          assert_requested(stub, times: 2)
+        ensure
+          release << true
+          [first, second].compact.each do |thread|
+            thread.join
+          rescue StandardError
+            nil
+          end
+        end
+
+        def test_an_unknown_kid_rejects_the_token_when_the_in_flight_refetch_fails
+          unknown_key = OpenSSL::PKey::RSA.new(2048)
+          unknown_jwk = JWT::JWK.new(unknown_key, { use: "sig", alg: "RS256" })
+          fetching = Queue.new
+          release = Queue.new
+          responses = [
+            { body: JSON.generate(@jwks), headers: { "Content-Type" => "application/json" } },
+            { status: 500 },
+          ]
+          stub = stub_request(:get, JWKS_URI).to_return do
+            response = responses.shift
+            if responses.empty?
+              fetching << true
+              release.pop
+            end
+            response
+          end
+          verifier = jwks_verifier
+          verifier.verify(encode(claims))
+          unknown_token = JWT.encode(claims, unknown_key, "RS256", { kid: unknown_jwk[:kid] })
+
+          first = Thread.new do
+            Thread.current.report_on_exception = false
+            verifier.verify(unknown_token)
+          end
+          fetching.pop
+          second = Thread.new do
+            Thread.current.report_on_exception = false
+            verifier.verify(unknown_token)
+          end
+          Timeout.timeout(5) { Thread.pass until second.stop? }
+          release << true
+
+          assert_raises(InvalidTokenError) { first.value }
+          assert_raises(InvalidTokenError) { second.value }
+          assert_requested(stub, times: 2)
+        ensure
+          release << true
+          [first, second].compact.each do |thread|
+            thread.join
+          rescue StandardError
+            nil
+          end
+        end
+
         def test_a_failed_refresh_is_not_retried_on_every_request
           stub = stub_request(:get, JWKS_URI).to_return(
             { body: JSON.generate(@jwks), headers: { "Content-Type" => "application/json" } },
