@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "core_ext/abstract_method_error"
 require_relative "prompt/argument"
 require_relative "prompt/message"
 require_relative "prompt/result"
@@ -16,7 +17,7 @@ module MCP
       attr_reader :meta_value
 
       def template(args, server_context: nil)
-        raise NotImplementedError, "Subclasses must implement template"
+        raise AbstractMethodError, "Subclasses must implement template"
       end
 
       def to_h

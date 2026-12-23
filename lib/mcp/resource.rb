@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "core_ext/abstract_method_error"
 require_relative "resource/contents"
 require_relative "resource/embedded"
 
@@ -18,7 +19,7 @@ module MCP
       attr_reader :meta_value
 
       def contents(server_context: nil)
-        raise NotImplementedError, "Subclasses must implement contents"
+        raise AbstractMethodError, "Subclasses must implement contents"
       end
 
       def to_h

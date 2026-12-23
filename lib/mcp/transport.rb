@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "securerandom"
+require_relative "core_ext/abstract_method_error"
 
 module MCP
   class Transport
@@ -12,17 +13,17 @@ module MCP
 
     # Send a response to the client
     def send_response(response)
-      raise NotImplementedError, "Subclasses must implement send_response"
+      raise AbstractMethodError, "Subclasses must implement send_response"
     end
 
     # Open the transport connection
     def open
-      raise NotImplementedError, "Subclasses must implement open"
+      raise AbstractMethodError, "Subclasses must implement open"
     end
 
     # Close the transport connection
     def close
-      raise NotImplementedError, "Subclasses must implement close"
+      raise AbstractMethodError, "Subclasses must implement close"
     end
 
     # Handle a JSON request
@@ -42,12 +43,12 @@ module MCP
     # Send a notification to the client.
     # Returns true if the notification was sent successfully.
     def send_notification(method, params = nil)
-      raise NotImplementedError, "Subclasses must implement send_notification"
+      raise AbstractMethodError, "Subclasses must implement send_notification"
     end
 
     # Send a JSON-RPC request to the client and wait for a response.
     def send_request(method, params = nil)
-      raise NotImplementedError, "Subclasses must implement send_request"
+      raise AbstractMethodError, "Subclasses must implement send_request"
     end
 
     # Whether the transport serves the `subscriptions/listen` notification stream (MCP 2026-07-28, SEP-2575).

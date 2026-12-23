@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../core_ext/abstract_method_error"
+
 module MCP
   class Server
     # Abstract base class that runs the background work behind a task.
@@ -9,7 +11,7 @@ module MCP
     # or provide a custom subclass for job systems like Sidekiq/ActiveJob.
     class TaskExecutor
       def execute(&block)
-        raise NotImplementedError, "Subclasses must implement execute"
+        raise AbstractMethodError, "Subclasses must implement execute"
       end
     end
   end

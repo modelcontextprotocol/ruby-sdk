@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../../core_ext/abstract_method_error"
+
 module MCP
   class Server
     module Transports
@@ -19,14 +21,14 @@ module MCP
         # the priming event that opens a stream, which is stored so that its id is a cursor like any other,
         # but is never replayed.
         def store_event(stream_id, message)
-          raise NotImplementedError, "#{self.class} must implement #store_event"
+          raise AbstractMethodError, "#{self.class} must implement #store_event"
         end
 
         # The events stored on the same stream after the event `last_event_id`, as `[stream_id, events]`
         # where `events` is an Array of `[event_id, message]` pairs in storage order, priming events left out;
         # `nil` when the store does not know `last_event_id`, which includes an event it has since dropped.
         def events_after(last_event_id)
-          raise NotImplementedError, "#{self.class} must implement #events_after"
+          raise AbstractMethodError, "#{self.class} must implement #events_after"
         end
       end
     end

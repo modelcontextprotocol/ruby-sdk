@@ -34,8 +34,9 @@ module MCP
       # and on the work that is scheduled and has not ended.
       DEFAULT_MAX_TASKS = 1000
 
-      # What a tool can raise besides a `StandardError` without the process being at fault: `NotImplementedError` is a `ScriptError`,
-      # and a runaway recursion raises `SystemStackError`. They fail the task like any other exception of the tool.
+      # What a tool can raise besides a `StandardError` without the process being at fault: `AbstractMethodError` is
+      # a `ScriptError`, and a runaway recursion raises `SystemStackError`.
+      # They fail the task like any other exception of the tool.
       WORK_ERRORS = [StandardError, ScriptError, SystemStackError].freeze
 
       class Error < StandardError; end

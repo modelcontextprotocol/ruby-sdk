@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "core_ext/abstract_method_error"
+
 module MCP
   class ResourceTemplate
     class << self
@@ -18,7 +20,7 @@ module MCP
       attr_reader :meta_value
 
       def contents(server_context: nil, **params)
-        raise NotImplementedError, "Subclasses must implement contents"
+        raise AbstractMethodError, "Subclasses must implement contents"
       end
 
       def to_h
