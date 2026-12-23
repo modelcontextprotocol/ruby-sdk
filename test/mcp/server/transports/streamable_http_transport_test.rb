@@ -4895,6 +4895,50 @@ module MCP
           assert_equal("Client returned an error for sampling/createMessage request (code: -1): User rejected", error.message)
         end
 
+        test "send_request returns a client result that has an error member as the result" do
+          init_request = create_rack_request(
+            "POST",
+            "/",
+            { "CONTENT_TYPE" => "application/json" },
+            { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params }.to_json,
+          )
+          session_id = @transport.handle_request(init_request)[1]["mcp-session-id"]
+
+          io = StringIO.new
+          get_request = create_rack_request("GET", "/", { "HTTP_MCP_SESSION_ID" => session_id })
+          response = @transport.handle_request(get_request)
+          response[2].call(io) if response[2].is_a?(Proc)
+
+          sleep(0.1) # Give the stream time to set up.
+
+          results = [{ error: 5 }, { error: nil }, { error: { code: 1, message: "m" } }, { roots: [], error: "x" }]
+          results.each_with_index do |result, index|
+            outcome = Queue.new
+            Thread.new do
+              outcome.push(@transport.send_request("roots/list", nil, session_id: session_id, timeout: 2))
+            rescue => e
+              outcome.push(e)
+            end
+
+            sleep(0.1) # Wait for the request to be sent.
+
+            io.rewind
+            data_lines = io.read.lines.select { |line| line.start_with?("data: ") }
+            request_id = JSON.parse(data_lines[index].sub("data: ", ""))["id"]
+
+            reply = create_rack_request(
+              "POST",
+              "/",
+              { "CONTENT_TYPE" => "application/json", "HTTP_MCP_SESSION_ID" => session_id },
+              { jsonrpc: "2.0", id: request_id, result: result }.to_json,
+            )
+            status, = @transport.handle_request(reply)
+
+            assert_equal(202, status, "result: #{result.inspect}")
+            assert_equal(result, outcome.pop, "result: #{result.inspect}")
+          end
+        end
+
         test "send_request raises on a client error response whose error member is not an object" do
           init_request = create_rack_request(
             "POST",
