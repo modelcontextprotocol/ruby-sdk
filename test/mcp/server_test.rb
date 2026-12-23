@@ -2406,6 +2406,36 @@ module MCP
       assert_equal "defined body", response[:result][:contents].first[:text]
     end
 
+    test "#define_resource and #define_resource_template leave the lists given to the constructor unchanged" do
+      resources = [Resource.new(uri: "shared://res", name: "shared")].freeze
+      templates = [ResourceTemplate.new(uri_template: "shared://{id}", name: "shared")].freeze
+      servers = ["first", "second"].map do |name|
+        server = Server.new(name: name, resources: resources, resource_templates: templates)
+        server.define_resource(uri: "own://#{name}", name: name) { "text" }
+        server.define_resource_template(uri_template: "own://#{name}/{id}", name: name) { |id:| id }
+        server
+      end
+
+      assert_equal(["shared://res", "own://first"], servers[0].resources.map(&:uri))
+      assert_equal(["shared://res", "own://second"], servers[1].resources.map(&:uri))
+      assert_equal(["shared://{id}", "own://first/{id}"], servers[0].resource_templates.map(&:uri_template))
+      assert_equal(["shared://{id}", "own://second/{id}"], servers[1].resource_templates.map(&:uri_template))
+    end
+
+    test "#define_resource and #define_resource_template leave assigned lists unchanged" do
+      resources = [Resource.new(uri: "assigned://res", name: "assigned")]
+      templates = [ResourceTemplate.new(uri_template: "assigned://{id}", name: "assigned")]
+      server = Server.new(name: "assigned")
+      server.resources = resources
+      server.resource_templates = templates
+      server.define_resource(uri: "own://res", name: "own") { "text" }
+      server.define_resource_template(uri_template: "own://{id}", name: "own") { |id:| id }
+
+      assert_equal(["assigned://res"], resources.map(&:uri))
+      assert_equal(["assigned://{id}"], templates.map(&:uri_template))
+      assert_equal(["assigned://res", "own://res"], server.resources.map(&:uri))
+    end
+
     test "#define_resource_template registers a template served by auto-routing" do
       server = Server.new(name: "test_server")
       server.define_resource_template(uri_template: "items://{item_id}", name: "item_template") do |item_id:|
