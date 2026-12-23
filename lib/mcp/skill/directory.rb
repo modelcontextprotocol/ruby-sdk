@@ -206,11 +206,11 @@ module MCP
         open_regular_file(path) do |io, stat|
           # A hard link reaches a file outside the tree the way a symbolic link would, so it is refused rather than
           # skipped, which tells the operator that a file is missing from the manifest. The handle must also be
-          # the file its path names now.
+          # the file its path names now. `File.identical?` is used for that and not a comparison of `stat` values:
+          # on Windows `File.stat` and `IO#stat` report different devices for one file.
           raise FileError, "#{path} has more than one hard link" if stat.nlink > 1
 
-          current = File.stat(path)
-          unless resolved_path?(path) && current.dev == stat.dev && current.ino == stat.ino
+          unless resolved_path?(path) && File.identical?(io, path)
             raise FileError, "#{path} is not the file its path names"
           end
 
@@ -266,9 +266,15 @@ module MCP
       end
 
       def open_flags
-        flags = File::RDONLY | File::NONBLOCK
+        flags = File::RDONLY | nonblock_flag(File::NONBLOCK)
         flags |= File::NOFOLLOW if nofollow_supported?
         flags
+      end
+
+      # `NONBLOCK` keeps the open from waiting for a writer when the path is a FIFO. CRuby on Windows gives it
+      # the value of `WRONLY`, which would open the file for writing only, so it is added only where it is a flag of its own.
+      def nonblock_flag(flag)
+        (flag & (File::WRONLY | File::RDWR)).zero? ? flag : 0
       end
 
       def nofollow_supported?

@@ -576,7 +576,7 @@ module MCP
       Dir.mktmpdir("skills") do |root|
         FileUtils.mkdir_p(File.join(root, "pdf-processing", "references"))
         File.write(File.join(root, "pdf-processing", "SKILL.md"), SKILL_MD)
-        File.write(File.join(root, "pdf-processing", "references", "FORMS.md"), "Forms\n")
+        File.binwrite(File.join(root, "pdf-processing", "references", "FORMS.md"), "Forms\n")
         skills = Skill.from_directory(root)
         duplicate = Resource.new(uri: "skill://pdf-processing/references/FORMS.md", name: "dup")
 
