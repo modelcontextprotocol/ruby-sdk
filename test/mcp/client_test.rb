@@ -458,6 +458,47 @@ module MCP
       assert_equal([], tools)
     end
 
+    def test_list_tools_raises_validation_error_when_tools_is_not_an_array
+      ["tool1", 5, true, false, {}, { "name" => "tool1" }].each do |tools|
+        transport = mock
+        transport.expects(:send_request).returns({ "result" => { "tools" => tools } }).once
+
+        error = assert_raises(Client::ValidationError) { Client.new(transport: transport).list_tools }
+        assert_equal("Response validation failed: `tools` is not an array", error.message)
+      end
+    end
+
+    def test_list_tools_returns_no_tools_when_tools_is_absent_or_null
+      [{}, { "tools" => nil }].each do |result|
+        transport = mock
+        transport.expects(:send_request).returns({ "result" => result }).once
+
+        assert_equal([], Client.new(transport: transport).list_tools.tools)
+      end
+    end
+
+    def test_list_tools_raises_validation_error_when_a_tool_is_not_an_object
+      valid = { "name" => "tool1", "description" => "tool1", "inputSchema" => {} }
+      [nil, "tool2", 5, true, [valid]].each do |tool|
+        transport = mock
+        transport.expects(:send_request).returns({ "result" => { "tools" => [valid, tool] } }).once
+
+        error = assert_raises(Client::ValidationError) { Client.new(transport: transport).list_tools }
+        assert_equal("Response validation failed: a tool in `tools` is not an object", error.message)
+      end
+    end
+
+    def test_tools_raises_validation_error_when_a_later_page_is_not_an_array
+      transport = mock
+      transport.expects(:send_request).twice.returns(
+        { "result" => { "tools" => [{ "name" => "tool1", "description" => "tool1", "inputSchema" => {} }], "nextCursor" => "page2" } },
+        { "result" => { "tools" => "tool2" } },
+      )
+
+      error = assert_raises(Client::ValidationError) { Client.new(transport: transport).tools }
+      assert_equal("Response validation failed: `tools` is not an array", error.message)
+    end
+
     def test_tools_excludes_invalid_x_mcp_header_definitions_on_a_modern_connection
       # SEP-2243: on the modern lifecycle a tool definition violating the `x-mcp-header`
       # constraints MUST be excluded from `tools/list` results, with a warning naming the tool.
