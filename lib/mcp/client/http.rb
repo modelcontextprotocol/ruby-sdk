@@ -1253,7 +1253,8 @@ module MCP
         # Faraday normalizes header names to lowercase.
         session_id = headers[SESSION_ID_HEADER.downcase]
         @session_id ||= session_id unless session_id.to_s.empty?
-        @protocol_version ||= body.is_a?(Hash) ? body.dig("result", "protocolVersion") : nil
+        result = body["result"] if body.is_a?(Hash)
+        @protocol_version ||= result["protocolVersion"] if result.is_a?(Hash)
       end
 
       def clear_session
