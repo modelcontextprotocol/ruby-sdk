@@ -504,6 +504,11 @@ module MCP
         RESPONSE_FRAME_PIECE_BYTES = 64 * 1024
         private_constant :RESPONSE_FRAME_PIECE_BYTES
 
+        # A client's JSON-RPC error on its way to the `send_request` that waits for it. A type of its own,
+        # because a result is handed over as it is and may be an object with an `error` member.
+        ClientErrorReply = Struct.new(:code, :message)
+        private_constant :ClientErrorReply
+
         # The first protocol version whose clients parse an SSE event with empty data, which the priming event of
         # SEP-1699 resumability is. A session that negotiated an earlier version gets no priming event and is never
         # asked to resume, since it would have no event id to come back with; its other events still carry ids.
@@ -1001,8 +1006,8 @@ module MCP
             )
           end
 
-          if response.is_a?(Hash) && response.key?(:error)
-            raise StandardError, "Client returned an error for #{method} request (code: #{response[:error][:code]}): #{response[:error][:message]}"
+          if response.is_a?(ClientErrorReply)
+            raise StandardError, "Client returned an error for #{method} request (code: #{response.code}): #{response.message}"
           end
 
           if response == :session_closed
@@ -2886,7 +2891,7 @@ module MCP
                 # A malformed `error` member still answers the request as an error, rather than raising here and leaving
                 # its `send_request` to wait out its timeout.
                 error = body[:error].is_a?(Hash) ? body[:error] : {}
-                pending_response[:queue].push(error: { code: error[:code], message: error[:message] })
+                pending_response[:queue].push(ClientErrorReply.new(error[:code], error[:message]))
               else
                 pending_response[:queue].push(body[:result])
               end
