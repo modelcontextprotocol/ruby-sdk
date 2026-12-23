@@ -152,7 +152,9 @@ module MCP
         if literal_userinfo?(url)
           raise ArgumentError, "url must not spell out userinfo, only reference a {variable} there: a Server Card is public"
         end
-        unless URL_PATTERN.match?(url)
+
+        # The URL is the receiver so that code scanning does not take it for the pattern.
+        unless url.match?(URL_PATTERN)
           raise ArgumentError, "url must start with http://, https:// or a {variable} and hold no whitespace (got #{url.inspect})"
         end
 
