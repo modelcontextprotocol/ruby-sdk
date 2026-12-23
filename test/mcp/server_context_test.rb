@@ -368,6 +368,16 @@ module MCP
       server_context.notify_log_message(data: "test", level: "error")
     end
 
+    test "ServerContext#notify_log_message drops messages on modern requests whose logLevel is not a level" do
+      [false, true, 5, [], {}, "loud"].each do |log_level|
+        notification_target = mock
+        notification_target.expects(:notify_log_message).never
+        server_context = build_modern_server_context(notification_target, log_level: log_level)
+
+        server_context.notify_log_message(data: "test", level: "error")
+      end
+    end
+
     test "ServerContext#notify_log_message drops messages below the modern request logLevel" do
       notification_target = mock
       notification_target.expects(:notify_log_message).never
