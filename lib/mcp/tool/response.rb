@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../content"
+
 module MCP
   class Tool
     class Response
@@ -31,10 +33,27 @@ module MCP
       end
 
       def to_h
-        result = { content: content, isError: error? }
+        result = { content: serialized_content, isError: error? }
         result[:structuredContent] = @structured_content if @structured_content_provided
         result[:_meta] = meta unless meta.nil?
         result
+      end
+
+      private
+
+      # JSON cannot generate an `MCP::Content` object, so each one is written as the content block it stands for.
+      # Any other item is already in its wire form and is kept as it is.
+      def serialized_content
+        return content unless content.is_a?(Array)
+
+        content.map do |item|
+          case item
+          when Content::Text, Content::Image, Content::Audio, Content::ResourceLink, Content::EmbeddedResource
+            item.to_h
+          else
+            item
+          end
+        end
       end
     end
   end

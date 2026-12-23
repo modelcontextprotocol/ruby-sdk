@@ -457,6 +457,7 @@ end
 
 Tool responses are not limited to text. The `MCP::Content` module provides `Image`, `Audio`, `ResourceLink`, and `EmbeddedResource`
 content types, which serialize to the `image`, `audio`, `resource_link`, and `resource` content blocks defined by the MCP spec.
+`MCP::Tool::Response` takes these objects as they are, or the hashes their `to_h` returns.
 Image and audio data is passed as a base64-encoded string together with its MIME type:
 
 ```ruby

@@ -1292,6 +1292,21 @@ module MCP
       assert_equal "https://json-schema.org/draft/2020-12/schema", tool[:outputSchema][:"$schema"]
     end
 
+    test "#handle_json tools/call writes MCP::Content objects as content blocks" do
+      server = Server.new(name: "test_server")
+      server.define_tool(name: "chart") do
+        Tool::Response.new([Content::Text.new("Here is the chart:"), Content::Image.new("aW1n", "image/png")])
+      end
+
+      request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chart" } }
+      response = JSON.parse(server.handle_json(JSON.generate(request)), symbolize_names: true)
+
+      assert_equal(
+        [{ type: "text", text: "Here is the chart:" }, { type: "image", data: "aW1n", mimeType: "image/png" }],
+        response.dig(:result, :content),
+      )
+    end
+
     test "#handle tools/call executes tool and returns result" do
       tool_name = "test_tool"
       tool_args = { arg: "value" }
