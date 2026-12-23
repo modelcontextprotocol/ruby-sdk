@@ -54,6 +54,12 @@ server = MCP::Server.new(
 )
 ```
 
+A server's configuration is merged with the global one when the server is built. What it sets is used, and what
+it does not set is taken from `MCP.configure`: the exception reporter, `around_request`, the protocol version,
+the tool argument limit, and the flags `validate_tool_call_arguments`, `validate_tool_call_results` and
+`instrument_server_context`. A flag counts as set when it is passed to `MCP::Configuration.new` or assigned,
+also with the value that is its default.
+
 ## Exception Reporter
 
 The exception reporter receives two arguments:
