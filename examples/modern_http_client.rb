@@ -82,8 +82,8 @@ class MCPModernHTTPClient
   def ping
     puts "=== Calling removed method: ping ==="
     @client.ping
-  rescue MCP::Client::RequestHandlerError => e
-    puts "ping was removed by the modern lifecycle (SEP-2575): #{e.message}"
+  rescue MCP::Client::ServerError => e
+    puts "ping was removed by the modern lifecycle (SEP-2575): #{e.message} (#{e.code})"
   end
 
   def close
