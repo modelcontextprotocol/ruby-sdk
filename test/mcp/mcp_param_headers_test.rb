@@ -98,6 +98,18 @@ module MCP
       end
     end
 
+    def test_scan_rejects_an_annotation_name_that_is_not_valid_utf_8
+      # JSON parsing keeps such bytes, so a server can send them.
+      annotation = JSON.parse("{\"x-mcp-header\":\"Region\xFF\"}").fetch("x-mcp-header")
+      scan = McpParamHeaders.scan({
+        "type" => "object",
+        "properties" => { "value" => { "type" => "string", "x-mcp-header" => annotation } },
+      })
+
+      refute_predicate(annotation, :valid_encoding?)
+      assert_equal({ valid: false, reason: "value: x-mcp-header `#{annotation}` is not a valid RFC 9110 token" }, scan)
+    end
+
     def test_scan_rejects_non_primitive_declaring_properties
       [{ "type" => "object" }, { "type" => "array" }, {}].each do |extra|
         scan = McpParamHeaders.scan({

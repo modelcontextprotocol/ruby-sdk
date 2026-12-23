@@ -261,7 +261,8 @@ module MCP
           return "#{path_name(path)}: x-mcp-header MUST be a non-empty string"
         end
 
-        unless RFC9110_TOKEN.match?(annotation)
+        # `match?` raises for a String that is not valid in its encoding.
+        unless annotation.valid_encoding? && RFC9110_TOKEN.match?(annotation)
           return "#{path_name(path)}: x-mcp-header `#{annotation}` is not a valid RFC 9110 token"
         end
 
