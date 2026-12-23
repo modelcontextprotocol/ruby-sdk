@@ -9910,6 +9910,25 @@ module MCP
           assert_equal 2, sse_events(second).count { |event| event["method"] == "notifications/tools/list_changed" }
         end
 
+        test "a stream whose write fails with any error of the system call is dropped and the others are served" do
+          [Errno::ETIMEDOUT, Errno::EHOSTUNREACH, Errno::ENOTCONN, Errno::ECONNABORTED, Errno::EPIPE, Errno::ECONNRESET].each do |error|
+            server = Server.new(name: "test_server")
+            transport = StreamableHTTPTransport.new(server, listen_keepalive_interval: nil)
+            first = open_listen_stream(id: "first", notifications: { toolsListChanged: true }, transport: transport)
+            second = open_listen_stream(id: "second", notifications: { toolsListChanged: true }, transport: transport)
+            first.define_singleton_method(:write) { |_data| raise error }
+
+            2.times { server.notify_tools_list_changed }
+
+            assert_predicate first, :closed?, error.name
+            assert_equal 2, sse_events(second).count { |event| event["method"] == "notifications/tools/list_changed" }, error.name
+            registry = transport.instance_variable_get(:@listen_subscriptions)
+            assert_equal [second], registry.values.map { |entry| entry[:stream] }, error.name
+          ensure
+            transport.close
+          end
+        end
+
         test "a delivery whose write fails leaves closing the stream to the path that removed its entry" do
           io = open_listen_stream(id: "listen-1", notifications: { toolsListChanged: true })
           registry = @transport.instance_variable_get(:@listen_subscriptions)
