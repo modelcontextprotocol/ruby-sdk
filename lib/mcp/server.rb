@@ -254,8 +254,8 @@ module MCP
       @instructions = instructions
       @tools = tools.to_h { |t| [t.name_value, t] }
       @prompts = prompts.to_h { |p| [p.name_value, p] }
-      @resources = resources
-      @resource_templates = resource_templates
+      @resources = resources.dup
+      @resource_templates = resource_templates.dup
       # Skills (SEP-2640): `nil`, whether omitted or supplied, means the extension is not served; an empty Array
       # serves an empty catalog. The file map of directory-backed skills is built once here and never changes.
       @skills_configured = !skills.nil?
@@ -435,13 +435,13 @@ module MCP
 
     def resource_templates=(resource_templates)
       ensure_required_members!(resource_templates, :uriTemplate, :name)
-      @resource_templates = resource_templates
+      @resource_templates = resource_templates.dup
     end
 
     def resources=(resources)
       ensure_required_members!(resources, :uri, :name)
       ensure_no_skill_file_collision!(resources.map(&:uri))
-      @resources = resources
+      @resources = resources.dup
       @resource_index = index_resources_by_uri(resources)
     end
 
