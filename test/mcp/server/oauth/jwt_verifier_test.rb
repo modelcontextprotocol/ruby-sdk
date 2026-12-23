@@ -552,6 +552,31 @@ module MCP
           end
         end
 
+        def test_rejects_claims_that_are_not_valid_utf_8_as_invalid_tokens
+          stub_jwks
+          # JSON keeps such bytes, and the time claims are read before the signature is checked.
+          {
+            "exp" => "Malformed exp claim",
+            "nbf" => "Malformed nbf claim",
+            "scope" => "Malformed scope claim",
+            "scp" => "Malformed scope claim",
+          }.each do |name, message|
+            payload = claims.tap { |c| c.delete("scope") }.merge(name => "PLACEHOLDER")
+            token = hand_signed(JSON.generate(payload).sub("PLACEHOLDER", "1\xFF"))
+
+            error = assert_raises(InvalidTokenError, name) { jwks_verifier.verify(token) }
+
+            assert_equal(message, error.message)
+          end
+
+          payload = claims.merge("scope" => ["mcp:tools", "PLACEHOLDER"])
+          token = hand_signed(JSON.generate(payload).sub("PLACEHOLDER", "mcp:\xFF"))
+
+          error = assert_raises(InvalidTokenError) { jwks_verifier.verify(token) }
+
+          assert_equal("Malformed scope claim", error.message)
+        end
+
         def test_rejects_non_finite_or_negative_numeric_options
           # `jwks_max_stale: nil` used to pass construction and then fail every cached verification on the `ttl + nil` arithmetic.
           [{ leeway: -1 }, { leeway: Float::INFINITY }, { jwks_cache_ttl: Float::NAN }, { jwks_max_stale: -1 }, { jwks_max_stale: nil }, { open_timeout: 0 }, { read_timeout: "5" }].each do |option|
@@ -668,7 +693,7 @@ module MCP
         # `JWT.encode` validates claim types, so a token with a badly typed claim has to be assembled by hand.
         def hand_signed(payload)
           header = urlsafe(JSON.generate(alg: "RS256", kid: @jwk[:kid]))
-          body = urlsafe(JSON.generate(payload))
+          body = urlsafe(payload.is_a?(String) ? payload : JSON.generate(payload))
           signing_input = "#{header}.#{body}"
 
           "#{signing_input}.#{urlsafe(@rsa_key.sign(OpenSSL::Digest.new("SHA256"), signing_input))}"

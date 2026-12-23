@@ -95,7 +95,12 @@ module MCP
         def scopes_from_claims(claims)
           scope = claims["scope"] || claims["scp"]
 
-          scope.is_a?(Array) ? scope.map(&:to_s) : scope.to_s.split
+          scopes = scope.is_a?(Array) ? scope.map(&:to_s) : [scope.to_s]
+
+          # Splitting a String that is not valid UTF-8 raises, and so does matching one, which a `scope_matcher` may do.
+          raise InvalidTokenError, "Malformed scope claim" unless scopes.all?(&:valid_encoding?)
+
+          scope.is_a?(Array) ? scopes : scopes.first.split
         end
 
         # `exp` is a numeric timestamp in a JWT payload and in an introspection response alike, but a lenient authorization server may emit it as
@@ -112,7 +117,9 @@ module MCP
             raise InvalidTokenError, "Malformed exp claim" unless exp.finite?
 
             exp.to_i
-          when /\A\d+\z/
+          when String
+            raise InvalidTokenError, "Malformed exp claim" unless exp.valid_encoding? && exp.match?(/\A\d+\z/)
+
             exp.to_i
           else
             raise InvalidTokenError, "Malformed exp claim"
