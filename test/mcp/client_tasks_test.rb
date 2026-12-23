@@ -112,6 +112,32 @@ module MCP
       client.wait_task(task_id: TASK_ID)
     end
 
+    def test_wait_task_waits_at_most_the_maximum_interval_whatever_the_server_suggests
+      [JSON.parse("1e400"), 10**400, 1e22, 1e25, 86_400_001].each do |poll_interval|
+        transport = mock
+        transport.expects(:send_request).twice.returns(
+          response_with(task_result("working", "pollIntervalMs" => poll_interval)),
+          response_with(task_result("completed", "result" => {})),
+        )
+        client = Client.new(transport: transport)
+        client.expects(:sleep).with(86_400.0).once
+
+        client.wait_task(task_id: TASK_ID)
+      end
+    end
+
+    def test_wait_task_waits_the_minimum_interval_for_a_negative_infinite_suggestion
+      transport = mock
+      transport.expects(:send_request).twice.returns(
+        response_with(task_result("working", "pollIntervalMs" => -JSON.parse("1e400"))),
+        response_with(task_result("completed", "result" => {})),
+      )
+      client = Client.new(transport: transport)
+      client.expects(:sleep).with(Client::MIN_TASK_POLL_INTERVAL_SECONDS).once
+
+      client.wait_task(task_id: TASK_ID)
+    end
+
     def test_wait_task_gives_up_after_its_timeout
       transport = mock
       transport.stubs(:send_request).returns(response_with(task_result("working", "pollIntervalMs" => 20)))

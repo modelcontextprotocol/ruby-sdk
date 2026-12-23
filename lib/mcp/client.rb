@@ -173,6 +173,8 @@ module MCP
     # a server that suggests zero must not turn the wait into a busy loop.
     MIN_TASK_POLL_INTERVAL_SECONDS = 0.1
 
+    MAX_TASK_POLL_INTERVAL_SECONDS = 86_400.0
+
     # Initializes a new MCP::Client instance.
     #
     # @param transport [Object] The transport object to use for communication with the server.
@@ -859,7 +861,7 @@ module MCP
 
         interval_ms = task["pollIntervalMs"]
         interval = interval_ms.is_a?(Numeric) ? interval_ms / 1000.0 : DEFAULT_TASK_POLL_INTERVAL_SECONDS
-        interval = [interval, MIN_TASK_POLL_INTERVAL_SECONDS].max
+        interval = interval.clamp(MIN_TASK_POLL_INTERVAL_SECONDS, MAX_TASK_POLL_INTERVAL_SECONDS)
 
         if deadline
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
