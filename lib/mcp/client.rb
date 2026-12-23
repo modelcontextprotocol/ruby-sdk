@@ -380,7 +380,7 @@ module MCP
 
       ListToolsResult.new(
         tools: tools,
-        next_cursor: result["nextCursor"],
+        next_cursor: next_cursor_of(result),
         meta: result["_meta"],
         ttl_ms: result["ttlMs"],
         cache_scope: result["cacheScope"],
@@ -424,7 +424,7 @@ module MCP
 
       ListResourcesResult.new(
         resources: result["resources"] || [],
-        next_cursor: result["nextCursor"],
+        next_cursor: next_cursor_of(result),
         meta: result["_meta"],
         ttl_ms: result["ttlMs"],
         cache_scope: result["cacheScope"],
@@ -460,7 +460,7 @@ module MCP
 
       ListResourceTemplatesResult.new(
         resource_templates: result["resourceTemplates"] || [],
-        next_cursor: result["nextCursor"],
+        next_cursor: next_cursor_of(result),
         meta: result["_meta"],
         ttl_ms: result["ttlMs"],
         cache_scope: result["cacheScope"],
@@ -496,7 +496,7 @@ module MCP
 
       ListPromptsResult.new(
         prompts: result["prompts"] || [],
-        next_cursor: result["nextCursor"],
+        next_cursor: next_cursor_of(result),
         meta: result["_meta"],
         ttl_ms: result["ttlMs"],
         cache_scope: result["cacheScope"],
@@ -876,6 +876,14 @@ module MCP
       end
 
       raise ValidationError, "Response validation failed: missing or invalid `result`"
+    end
+
+    # The cursor of a paginated result, which the client sends back to ask for the next page.
+    def next_cursor_of(result)
+      cursor = result["nextCursor"]
+      return cursor if cursor.nil? || cursor.is_a?(String)
+
+      raise ValidationError, "Response validation failed: `nextCursor` is not a string"
     end
 
     # Records a handler for one of the three kinds of input a server can ask this client for, and wires it to

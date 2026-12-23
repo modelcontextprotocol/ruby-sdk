@@ -167,6 +167,17 @@ module MCP
       assert_equal({ cursor: "1", _meta: { "x" => 1 } }, transport.requests.last[:params])
     end
 
+    test "list_skills refuses a next cursor that is not a String and remembers nothing from that page" do
+      [false, 5, {}].each do |next_cursor|
+        client, transport = connected_client
+        transport.stubs(:send_request).returns({ "result" => { "skills" => [pdf_entry], "nextCursor" => next_cursor } })
+
+        error = assert_raises(Client::SkillEntryError) { client.list_skills }
+        assert_equal "Response validation failed: `nextCursor` is not a String", error.message
+        assert_refused(:unknown_skill) { client.read_skill_resource(uri: SKILL_URI) }
+      end
+    end
+
     test "list_skills and get_skill validate the result and remember nothing from a malformed one" do
       client, transport = connected_client
 
