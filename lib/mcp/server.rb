@@ -771,7 +771,7 @@ module MCP
       rescue RequestHandlerError => e
         report_exception(e.original_error || e, { request: params })
         false
-      rescue => e
+      rescue *TaskManager::WORK_ERRORS => e
         report_exception(e, { request: params })
         false
       end
@@ -1106,7 +1106,7 @@ module MCP
 
           reported_exception = e
           raise e
-        rescue => e
+        rescue *TaskManager::WORK_ERRORS => e
           report_exception(e, { request: request })
           instrumentation_data.merge!(error: :internal_error)
           next cancelled_response(cancellation, instrumentation_data) if cancellation&.cancelled?
@@ -1765,7 +1765,7 @@ module MCP
       # `OAuth::InsufficientScopeError` so `require_scopes!` failures keep their
       # scope-naming message instead of the generic internal-error shape.
       raise
-    rescue => e
+    rescue *TaskManager::WORK_ERRORS => e
       # `e.message` is deliberately not included: it can carry internals (class, method
       # and host names) that must not reach untrusted clients (CWE-209). The original
       # exception still reaches `configuration.exception_reporter` via `original_error`.

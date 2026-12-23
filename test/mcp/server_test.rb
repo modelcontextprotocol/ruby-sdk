@@ -1478,6 +1478,46 @@ module MCP
       assert_equal({ content: [{ type: "text", content: "OK" }], isError: false }, response[:result])
     end
 
+    test "#handle answers a handler that raises outside StandardError with an internal error and reports it" do
+      reported = []
+      configuration = Configuration.new(exception_reporter: ->(exception, _context) { reported << exception.class })
+      server = Server.new(
+        name: "test_server",
+        tools: [Tool.define(name: "without_a_block")],
+        prompts: [Class.new(Prompt) { prompt_name("without_a_template") }],
+        resources: [
+          Class.new(Resource) do
+            uri("unimplemented://res")
+            resource_name("unimplemented")
+          end,
+        ],
+        configuration: configuration,
+      )
+      server.define_tool(name: "not_implemented") { |**| raise NotImplementedError, "later" }
+      server.define_tool(name: "missing_gem") { |**| raise LoadError, "cannot load such file -- missing" }
+      server.define_tool(name: "too_deep") { |**| raise SystemStackError, "stack level too deep" }
+      server.define_custom_method(method_name: "custom/later") { |_params| raise NotImplementedError, "later" }
+      requests = {
+        { method: "tools/call", params: { name: "without_a_block" } } => [NotImplementedError, "Internal error calling tool without_a_block"],
+        { method: "tools/call", params: { name: "not_implemented" } } => [NotImplementedError, "Internal error calling tool not_implemented"],
+        { method: "tools/call", params: { name: "missing_gem" } } => [LoadError, "Internal error calling tool missing_gem"],
+        { method: "tools/call", params: { name: "too_deep" } } => [SystemStackError, "Internal error calling tool too_deep"],
+        { method: "prompts/get", params: { name: "without_a_template" } } => [NotImplementedError, "Internal error handling prompts/get request"],
+        { method: "resources/read", params: { uri: "unimplemented://res" } } => [NotImplementedError, "Internal error handling resources/read request"],
+        { method: "custom/later", params: {} } => [NotImplementedError, "Internal error handling custom/later request"],
+      }
+
+      requests.each_with_index do |(request, (exception_class, data)), index|
+        reported.clear
+
+        response = server.handle({ jsonrpc: "2.0", id: index }.merge(request))
+
+        assert_equal({ code: -32603, message: "Internal error", data: data }, response[:error], request.inspect)
+        assert_equal([exception_class], reported, request.inspect)
+      end
+      assert_equal({}, server.handle({ jsonrpc: "2.0", id: "after", method: "ping" })[:result])
+    end
+
     test "#handle tools/call returns protocol error in JSON-RPC format if the tool raises an uncaught exception" do
       request = {
         jsonrpc: "2.0",

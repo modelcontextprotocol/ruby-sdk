@@ -272,6 +272,29 @@ module MCP
           end
         end
 
+        test "open answers a tool that raises NotImplementedError with an internal error and keeps reading" do
+          @server.define_tool(name: "not_implemented") { |**| raise NotImplementedError, "later" }
+          frames = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"not_implemented\"}}\n" \
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
+          input = StringIO.new(frames)
+          output = StringIO.new
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = input
+            $stdout = output
+            @transport.open
+
+            responses = output.string.lines.map { |line| JSON.parse(line, symbolize_names: true) }
+            assert_equal(-32603, responses[0].dig(:error, :code))
+            assert_equal({ jsonrpc: "2.0", id: 2, result: {} }, responses[1])
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+          end
+        end
+
         test "open answers a frame starting with an invalid byte with -32700 and keeps reading" do
           frames = "\xFF[]\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
           input = StringIO.new(frames.dup.force_encoding(Encoding::UTF_8))
