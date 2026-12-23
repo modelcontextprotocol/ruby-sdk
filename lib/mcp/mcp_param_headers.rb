@@ -314,11 +314,12 @@ module MCP
       end
 
       # Schemas and arguments arrive with string keys off the wire but may carry symbol keys when constructed in Ruby;
-      # read both forms like the SDK's other readers.
+      # read both forms like the SDK's other readers. `to_sym` raises for a key that is not valid in its encoding.
       def read(hash, key)
         value = hash[key]
+        return value unless value.nil? && key.valid_encoding?
 
-        value.nil? ? hash[key.to_sym] : value
+        hash[key.to_sym]
       end
 
       def key?(hash, key)
