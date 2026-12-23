@@ -49,6 +49,42 @@ module MCP
         assert_equal [event], received
       end
 
+      test "a raising listener is reported through the given exception reporter" do
+        global = []
+        MCP.configuration.stubs(:exception_reporter).returns(->(error, _context) { global << error })
+        reported = []
+        bus = SubscriptionBus.new(exception_reporter: ->(error, context) { reported << [error.message, context] })
+        received = []
+        bus.subscribe { raise "listener boom" }
+        bus.subscribe { |event| received << event }
+        event = Subscriptions::ToolsListChanged.new
+
+        bus.publish(event)
+
+        assert_equal [["listener boom", { error: "SubscriptionBus listener failed" }]], reported
+        assert_empty global
+        assert_equal [event], received
+      end
+
+      test "the bus a transport builds for itself reports through the configuration of its server" do
+        global = []
+        MCP.configuration.stubs(:exception_reporter).returns(->(error, _context) { global << error })
+        reported = []
+        server = Server.new(name: "bus_test", configuration: MCP::Configuration.new)
+        transport = Transports::StreamableHTTPTransport.new(server)
+        # Assigned after the transport is built: the bus looks the reporter up on each report.
+        server.configuration.exception_reporter = ->(error, _context) { reported << error.message }
+        bus = transport.instance_variable_get(:@subscription_bus)
+        bus.subscribe { raise "listener boom" }
+
+        bus.publish(Subscriptions::ToolsListChanged.new)
+
+        assert_equal ["listener boom"], reported
+        assert_empty global
+      ensure
+        transport&.close
+      end
+
       test "a raising listener is reported and does not stop delivery to the remaining listeners" do
         bus = SubscriptionBus.new
         received = []

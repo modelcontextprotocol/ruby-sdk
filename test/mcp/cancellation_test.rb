@@ -27,6 +27,33 @@ module MCP
       assert_equal "first", cancellation.reason
     end
 
+    test "#cancel reports a callback that raises through the given exception reporter and runs the remaining ones" do
+      global = []
+      MCP.configuration.stubs(:exception_reporter).returns(->(error, _context) { global << error })
+      reported = []
+      cancellation = Cancellation.new(exception_reporter: ->(error, context) { reported << [error.message, context] })
+      ran = []
+      cancellation.on_cancel { raise "callback failed" }
+      cancellation.on_cancel { ran << :second }
+
+      cancellation.cancel
+
+      assert_equal [["callback failed", { error: "Cancellation callback failed" }]], reported
+      assert_empty global
+      assert_equal [:second], ran
+    end
+
+    test "#cancel reports a callback that raises through the global exception reporter when none is given" do
+      global = []
+      MCP.configuration.stubs(:exception_reporter).returns(->(error, _context) { global << error.message })
+      cancellation = Cancellation.new
+      cancellation.on_cancel { raise "callback failed" }
+
+      cancellation.cancel
+
+      assert_equal ["callback failed"], global
+    end
+
     test "#on_cancel fires once on cancellation" do
       cancellation = Cancellation.new
       fired = []

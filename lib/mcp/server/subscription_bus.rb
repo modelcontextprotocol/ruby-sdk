@@ -27,8 +27,13 @@ module MCP
     # delivery may still run after unregistering; the transport tolerates that through each stream's closed check.
     # `publish` runs on the notifier's thread, so a broker round trip belongs behind a timeout; a `publish` that raises
     # is reported by the transport without failing the notifier.
+    #
+    # `exception_reporter` receives what a listener raises; without one the global `MCP.configuration` reporter does.
+    # The bus a transport builds for itself reports to the server of that transport. A bus shared by several servers
+    # belongs to none of them, so pass the reporter it should use.
     class SubscriptionBus
-      def initialize
+      def initialize(exception_reporter: nil)
+        @exception_reporter = exception_reporter
         @mutex = Mutex.new
         @listeners = {}
       end
@@ -62,7 +67,8 @@ module MCP
       private
 
       def report_listener_error(error)
-        MCP.configuration.exception_reporter.call(error, { error: "SubscriptionBus listener failed" })
+        exception_reporter = @exception_reporter || MCP.configuration.exception_reporter
+        exception_reporter.call(error, { error: "SubscriptionBus listener failed" })
       rescue StandardError
         nil
       end
