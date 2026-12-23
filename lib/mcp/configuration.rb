@@ -45,6 +45,12 @@ module MCP
       end
     end
 
+    # Room for an array of twenty thousand values, which a simple schema validates in a fraction of a second.
+    DEFAULT_MAX_TOOL_CALL_ARGUMENT_ELEMENTS = 25_000
+
+    NOT_GIVEN = Object.new.freeze
+    private_constant :NOT_GIVEN
+
     attr_writer :exception_reporter, :around_request
 
     # @deprecated Use {#around_request=} instead. `instrumentation_callback`
@@ -54,7 +60,8 @@ module MCP
     attr_writer :instrumentation_callback
 
     def initialize(exception_reporter: nil, around_request: nil, instrumentation_callback: nil, protocol_version: nil,
-      validate_tool_call_arguments: true, validate_tool_call_results: false, instrument_server_context: false)
+      validate_tool_call_arguments: true, validate_tool_call_results: false, instrument_server_context: false,
+      max_tool_call_argument_elements: NOT_GIVEN)
       @exception_reporter = exception_reporter
       @around_request = around_request
       @instrumentation_callback = instrumentation_callback
@@ -69,6 +76,7 @@ module MCP
       @validate_tool_call_arguments = validate_tool_call_arguments
       @validate_tool_call_results = validate_tool_call_results
       @instrument_server_context = instrument_server_context
+      self.max_tool_call_argument_elements = max_tool_call_argument_elements unless NOT_GIVEN.equal?(max_tool_call_argument_elements)
     end
 
     def protocol_version=(protocol_version)
@@ -97,6 +105,15 @@ module MCP
       validate_value_of_validate_tool_call_results!(validate_tool_call_results)
 
       @validate_tool_call_results = validate_tool_call_results
+    end
+
+    # The largest number of array elements and object members, combined and at every depth, that the `arguments` of
+    # one `tools/call` may contain. A call over it is answered with a tool execution error, and the tool does not run.
+    # `nil` removes the limit.
+    def max_tool_call_argument_elements=(max_tool_call_argument_elements)
+      validate_value_of_max_tool_call_argument_elements!(max_tool_call_argument_elements)
+
+      @max_tool_call_argument_elements = max_tool_call_argument_elements
     end
 
     # The pin scopes the `initialize` handshake, so an unset pin reads as the version that handshake
@@ -144,6 +161,18 @@ module MCP
     attr_reader :validate_tool_call_arguments
     attr_reader :validate_tool_call_results
 
+    def max_tool_call_argument_elements
+      max_tool_call_argument_elements? ? @max_tool_call_argument_elements : DEFAULT_MAX_TOOL_CALL_ARGUMENT_ELEMENTS
+    end
+
+    # Whether the limit was set, to `nil` included, so that merging a configuration that leaves it out keeps the other's.
+    # An unset limit has no instance variable, which a configuration restored from a dump still tells from `nil`.
+    #
+    # @api private
+    def max_tool_call_argument_elements?
+      instance_variable_defined?(:@max_tool_call_argument_elements)
+    end
+
     def instrument_server_context?
       !!@instrument_server_context
     end
@@ -186,7 +215,7 @@ module MCP
       validate_tool_call_arguments = other.validate_tool_call_arguments
       validate_tool_call_results = other.validate_tool_call_results
 
-      Configuration.new(
+      merged = Configuration.new(
         exception_reporter: exception_reporter,
         around_request: around_request,
         instrumentation_callback: instrumentation_callback,
@@ -195,6 +224,9 @@ module MCP
         validate_tool_call_results: validate_tool_call_results,
         instrument_server_context: other.instrument_server_context?,
       )
+      limited = [other, self].find(&:max_tool_call_argument_elements?)
+      merged.max_tool_call_argument_elements = limited.max_tool_call_argument_elements if limited
+      merged
     end
 
     private
@@ -234,6 +266,14 @@ module MCP
     def validate_value_of_instrument_server_context!(instrument_server_context)
       unless instrument_server_context.is_a?(TrueClass) || instrument_server_context.is_a?(FalseClass)
         raise ArgumentError, "instrument_server_context must be a boolean"
+      end
+    end
+
+    def validate_value_of_max_tool_call_argument_elements!(max_tool_call_argument_elements)
+      return if max_tool_call_argument_elements.nil?
+
+      if !max_tool_call_argument_elements.is_a?(Integer) || max_tool_call_argument_elements <= 0
+        raise ArgumentError, "max_tool_call_argument_elements must be a positive Integer or nil"
       end
     end
 

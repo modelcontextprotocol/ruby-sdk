@@ -72,6 +72,26 @@ module MCP
         assert_nil(input_schema.validate_arguments(foo: "bar"))
       end
 
+      test "validate_arguments reports up to ten errors and says when there are more" do
+        input_schema = InputSchema.new(properties: { tags: { type: "array", items: { type: "string" } } })
+        errors = Array.new(10) { |index| "value at `/tags/#{index}` is not a string" }
+
+        ten = assert_raises(InputSchema::ValidationError) { input_schema.validate_arguments({ tags: [0] * 10 }) }
+        eleven = assert_raises(InputSchema::ValidationError) { input_schema.validate_arguments({ tags: [0] * 11 }) }
+
+        assert_equal "Invalid arguments: #{errors.join(", ")}", ten.message
+        assert_equal "Invalid arguments: #{errors.join(", ")}, further errors omitted", eleven.message
+      end
+
+      test "validate_arguments cuts an error that is longer than 1,000 characters" do
+        input_schema = InputSchema.new(additionalProperties: { type: "string" })
+        key = "k" * 2_000
+
+        error = assert_raises(InputSchema::ValidationError) { input_schema.validate_arguments({ key.to_sym => 0 }) }
+
+        assert_equal "Invalid arguments: #{"value at `/#{key}"[0, 985]}... (truncated)", error.message
+      end
+
       test "missing_required_arguments returns an array of missing required arguments" do
         input_schema = InputSchema.new(properties: { message: { type: "string" } }, required: ["message"])
         assert_equal ["message"], input_schema.missing_required_arguments({})

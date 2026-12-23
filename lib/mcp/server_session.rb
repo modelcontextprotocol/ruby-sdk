@@ -10,6 +10,10 @@ module MCP
   class ServerSession
     ERAS = [:legacy, :modern].freeze
 
+    # A form holds a few fields, so this is only a bound on what validating a reply can cost.
+    MAX_ELICITATION_CONTENT_ELEMENTS = Configuration::DEFAULT_MAX_TOOL_CALL_ARGUMENT_ELEMENTS
+    private_constant :MAX_ELICITATION_CONTENT_ELEMENTS
+
     attr_reader :session_id, :client, :logging_message_notification, :protocol_version
 
     # Connection-era lock of the dual-era serving model (SEP-2575): `nil` until the first era-distinctive message succeeds,
@@ -446,6 +450,10 @@ module MCP
 
       content = result.fetch(:content) { result["content"] }
       return if content.nil?
+
+      if JsonElements.exceed?(content, MAX_ELICITATION_CONTENT_ELEMENTS)
+        raise Server::ValidationError, "Response validation failed: `content` contains more than the maximum of #{MAX_ELICITATION_CONTENT_ELEMENTS} elements"
+      end
 
       Tool::OutputSchema.new(requested_schema).validate_result(content)
     rescue Tool::OutputSchema::ValidationError => e

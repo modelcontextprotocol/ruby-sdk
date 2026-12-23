@@ -383,6 +383,16 @@ module MCP
       response = @server.handle(tool_call(name: "echo", arguments: {}))
       assert response.dig(:result, :isError)
       assert_match(/Missing required arguments/, response.dig(:result, :content, 0, :text))
+
+      server = Server.new(
+        name: "tasks_test_server",
+        tools: [@echo_tool],
+        task_augmentation: ->(_request) { true },
+        configuration: Configuration.new(max_tool_call_argument_elements: 1),
+      )
+      response = server.handle(tool_call(arguments: { text: "hi", more: "x" }))
+      assert response.dig(:result, :isError)
+      assert_match(/more than the maximum of 1 elements/, response.dig(:result, :content, 0, :text))
     end
 
     test "a server without task support answers -32601 for tasks methods" do

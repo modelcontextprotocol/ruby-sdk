@@ -164,6 +164,27 @@ delivered = JSON.parse(JSON.generate(arguments), symbolize_names: true)
 MyTool.call(**delivered, server_context: nil)
 ```
 
+## Limits on Tool Arguments
+
+The `arguments` of one `tools/call` may contain up to 25,000 elements: array elements and object members, combined and at every depth.
+A call over the limit is answered with a tool execution error that names it, and the tool does not run.
+Validating arguments takes memory for every element that the schema describes, on the order of a kilobyte each,
+and that again for each alternative of an `anyOf` or `oneOf` that is tried, so a schema with many alternatives needs a lower limit.
+Set the limit just above the largest arguments your tools need, or to `nil` for no limit:
+
+```ruby
+configuration = MCP::Configuration.new(max_tool_call_argument_elements: 10_000)
+server = MCP::Server.new(name: "example_server", tools: [MyTool], configuration: configuration)
+```
+
+The size of the whole request is limited separately; see [Request Size Limits](/server/transports/#request-size-limits).
+
+When arguments do not match the input schema, the answer names the missing required arguments,
+or describes at most ten errors, each cut at 1,000 characters, and says so when further ones were omitted.
+
+The structured content that a tool returns is not counted, also when the tool builds it from what the client sent,
+and `validate_tool_call_results`, when it is enabled, validates all of what a successful call returns.
+
 ## Tool Annotations
 
 Tools can include annotations that provide additional metadata about their behavior. The following annotations are supported:

@@ -3868,6 +3868,73 @@ module MCP
       })
     end
 
+    test "tools/call refuses arguments with more elements than max_tool_call_argument_elements and does not run the tool" do
+      calls = 0
+      configuration = Configuration.new(max_tool_call_argument_elements: 4)
+      configuration.instrumentation_callback = instrumentation_helper.callback
+      server = Server.new(name: "test_server", configuration: configuration)
+      server.define_tool(name: "tag", input_schema: { properties: { tags: { type: "array" } } }) do |**|
+        calls += 1
+        Tool::Response.new([{ type: "text", text: "OK" }])
+      end
+      call = ->(tags) do
+        server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tag", arguments: { tags: tags } } })[:result]
+      end
+
+      # `tags` itself is one of the four.
+      refute call.call([1, 2, 3])[:isError]
+      assert_equal 1, calls
+
+      [[1, 2, 3, 4], [[1, 2, 3]], [{ a: 1, b: 2, c: 3 }]].each do |tags|
+        result = call.call(tags)
+
+        assert result[:isError], tags.inspect
+        assert_equal(
+          "Invalid arguments: the arguments contain more than the maximum of 4 elements",
+          result[:content][0][:text],
+        )
+        assert_instrumentation_data({
+          method: "tools/call",
+          tool_name: "tag",
+          tool_arguments: { tags: tags },
+          error: :too_many_argument_elements,
+        })
+      end
+      assert_equal 1, calls
+    end
+
+    test "tools/call applies max_tool_call_argument_elements without argument validation, and nil removes it" do
+      run = ->(**options) do
+        server = Server.new(name: "test_server", configuration: Configuration.new(**options))
+        server.define_tool(name: "tag", input_schema: { properties: { tags: { type: "array" } } }) do |**|
+          Tool::Response.new([{ type: "text", text: "OK" }])
+        end
+        params = { name: "tag", arguments: { tags: [1] * 25_000 } }
+        server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: params }).dig(:result, :isError)
+      end
+
+      assert run.call
+      assert run.call(validate_tool_call_arguments: false)
+      refute run.call(validate_tool_call_arguments: false, max_tool_call_argument_elements: nil)
+    end
+
+    test "tools/call answers with a short text however many arguments do not match and however long their keys are" do
+      server = Server.new(name: "test_server")
+      server.define_tool(
+        name: "tag",
+        input_schema: { additionalProperties: { type: "array", items: { type: "string" } } },
+      ) { |**| flunk }
+
+      [{ tags: [0] * 1_000 }, { ("k" * 100_000).to_sym => [0] * 100 }].each do |arguments|
+        result = server.handle(
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tag", arguments: arguments } },
+        )[:result]
+
+        assert result[:isError]
+        assert_operator result[:content][0][:text].length, :<, 11_000
+      end
+    end
+
     test "tools/call returns tool execution error for nested schema validation failure" do
       server = Server.new(
         tools: [ComplexTypesTool],

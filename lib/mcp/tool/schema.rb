@@ -148,6 +148,12 @@ module MCP
       MAX_SCHEMA_DEPTH = 64
       MAX_SUBSCHEMA_COUNT = 10_000
 
+      # Bounds on what a failed validation reports. There is an error for every value that does not match, and each repeats
+      # the whole path of its value, so the text would otherwise grow with both the number of values and the length of the keys.
+      MAX_REPORTED_ERRORS = 10
+      MAX_REPORTED_ERROR_LENGTH = 1_000
+      TRUNCATION_MARK = "... (truncated)"
+
       # Reference keywords whose targets the SDK refuses to dereference. Both `$ref` and `$dynamicRef` may carry
       # an absolute URI under JSON Schema 2020-12, so a non-same-document value is an external reference.
       REFERENCE_KEYWORDS = [:"$ref", :"$dynamicRef"].freeze
@@ -251,7 +257,16 @@ module MCP
       end
 
       def fully_validate(data)
-        schemer.validate(stringify(data)).map { |validation_error| validation_error.fetch("error") }
+        errors = schemer.validate(stringify(data)).first(MAX_REPORTED_ERRORS + 1)
+        messages = errors.first(MAX_REPORTED_ERRORS).map { |validation_error| truncate_error(validation_error.fetch("error")) }
+        messages << "further errors omitted" if errors.size > MAX_REPORTED_ERRORS
+        messages
+      end
+
+      def truncate_error(message)
+        return message if message.length <= MAX_REPORTED_ERROR_LENGTH
+
+        "#{message[0, MAX_REPORTED_ERROR_LENGTH - TRUNCATION_MARK.length]}#{TRUNCATION_MARK}"
       end
 
       def validate_schema!

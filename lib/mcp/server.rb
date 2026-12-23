@@ -1709,6 +1709,13 @@ module MCP
 
       instrumentation_data.merge!(tool_name: tool_name, tool_arguments: arguments)
 
+      max_elements = configuration.max_tool_call_argument_elements
+      if max_elements && JsonElements.exceed?(arguments, max_elements)
+        instrumentation_data.merge!(error: :too_many_argument_elements)
+
+        return error_tool_response("Invalid arguments: the arguments contain more than the maximum of #{max_elements} elements")
+      end
+
       if tool.input_schema&.missing_required_arguments?(arguments)
         instrumentation_data.merge!(error: :missing_required_arguments)
 

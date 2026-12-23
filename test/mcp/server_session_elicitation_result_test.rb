@@ -76,6 +76,22 @@ module MCP
       assert_same(@transport.reply, create_form(schema: { type: "object", properties: {} }))
     end
 
+    test "accepted form content with more than 25,000 elements is refused before it is compared with the schema" do
+      schema = { type: "object", properties: { tags: { type: "array", items: { type: "string", enum: ["x"] } } } }
+      # `tags` itself is one element.
+      @transport.reply = { action: "accept", content: { tags: ["x"] * 24_999 } }
+      assert_same(@transport.reply, create_form(schema: schema))
+
+      @transport.reply = { action: "accept", content: { tags: ["x"] * 25_000 } }
+      Tool::OutputSchema.any_instance.expects(:validate_result).never
+      error = assert_raises(Server::ValidationError) { create_form(schema: schema) }
+
+      assert_equal(
+        "Response validation failed: `content` contains more than the maximum of 25000 elements",
+        error.message,
+      )
+    end
+
     test "a valid accepted form reply is returned unchanged" do
       @transport.reply = { action: "accept", content: CONTENT, _meta: { source: "test" } }
 
