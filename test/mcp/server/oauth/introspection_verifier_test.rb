@@ -185,6 +185,20 @@ module MCP
           assert_equal("Malformed exp claim", error.message)
         end
 
+        def test_rejects_exp_and_scope_members_that_are_not_valid_utf_8_as_an_invalid_token
+          { "exp" => "Malformed exp claim", "scope" => "Malformed scope claim" }.each do |name, message|
+            stub_request(:post, ENDPOINT).to_return(
+              status: 200,
+              body: %({"active":true,"aud":"#{AUDIENCE}","#{name}":"1\xFF"}),
+              headers: { "Content-Type" => "application/json" },
+            )
+
+            error = assert_raises(InvalidTokenError, name) { verifier.verify("opaque-token") }
+
+            assert_equal(message, error.message)
+          end
+        end
+
         def test_requires_positive_finite_timeouts
           [{ open_timeout: 0 }, { read_timeout: Float::INFINITY }].each do |option|
             assert_raises(ArgumentError, option.inspect) do

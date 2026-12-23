@@ -173,13 +173,14 @@ module MCP
         # The jwt gem calls `to_i` on `exp` and `nbf` while verifying, so a claim of the wrong type raises inside the gem
         # instead of failing the token. The unverified payload is inspected first: a claim that is neither a finite number
         # nor a digit string makes the token invalid, the same answer `expiry_from_claims` gives an introspection response.
+        # A String that is not valid UTF-8 is no digit string, and matching it would raise.
         def validate_time_claims!(token)
           payload, header = unverified_segments(token)
           raise InvalidTokenError, "Invalid token" unless payload.is_a?(Hash) && header.is_a?(Hash)
 
           NUMERIC_DATE_CLAIMS.each do |name|
             value = payload[name]
-            next if value.nil? || (value.is_a?(Numeric) && value.finite?) || (value.is_a?(String) && value.match?(/\A\d+\z/))
+            next if value.nil? || (value.is_a?(Numeric) && value.finite?) || (value.is_a?(String) && value.valid_encoding? && value.match?(/\A\d+\z/))
 
             raise InvalidTokenError, "Malformed #{name} claim"
           end
