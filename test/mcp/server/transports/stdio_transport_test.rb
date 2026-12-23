@@ -1179,6 +1179,57 @@ module MCP
           assert_equal JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND, responses[0].dig(:error, :code)
         end
 
+        test "a modern connection is sent none of the notifications that need a subscription" do
+          server = @server
+
+          @server.define_tool(name: "change") do |server_context:, **|
+            server.notify_tools_list_changed
+            server.notify_prompts_list_changed
+            server.notify_resources_list_changed
+            server_context.notify_resources_updated(uri: "file:///a")
+            Tool::Response.new([{ type: "text", text: "changed" }])
+          end
+
+          meta = { "io.modelcontextprotocol/protocolVersion" => "2026-07-28", "io.modelcontextprotocol/clientCapabilities" => {} }
+
+          # The connection is modern from its first modern request that succeeds, here `server/discover`.
+          frames = [
+            { jsonrpc: "2.0", id: 1, method: "server/discover", params: { _meta: meta } },
+            { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "change", arguments: {}, _meta: meta } },
+          ]
+
+          lines = run_transport_session(frames)
+
+          assert_equal([1, 2], lines.map { |line| line[:id] })
+          assert_empty(lines.map { |line| line[:method] }.compact)
+          assert_equal("changed", lines[1].dig(:result, :content, 0, :text))
+          refute(@transport.send_notification(Methods::NOTIFICATIONS_TOOLS_LIST_CHANGED))
+          refute(@transport.send_notification(Methods::NOTIFICATIONS_TOOLS_LIST_CHANGED.to_sym))
+        end
+
+        test "a legacy connection is sent the list changed notifications" do
+          server = @server
+          @server.define_tool(name: "change") do |**|
+            server.notify_tools_list_changed
+            server.notify_prompts_list_changed
+            server.notify_resources_list_changed
+            Tool::Response.new([{ type: "text", text: "changed" }])
+          end
+          frames = [
+            { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } },
+            { jsonrpc: "2.0", method: "notifications/initialized" },
+            { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "change", arguments: {} } },
+          ]
+
+          lines = run_transport_session(frames)
+
+          assert_equal(
+            ["notifications/tools/list_changed", "notifications/prompts/list_changed", "notifications/resources/list_changed"],
+            lines.map { |line| line[:method] }.compact,
+          )
+          assert_equal([1, 2], lines.map { |line| line[:id] }.compact)
+        end
+
         test "#send_request raises on a modern-locked session" do
           run_transport_session([modern_tools_list_request(id: 1)])
 
