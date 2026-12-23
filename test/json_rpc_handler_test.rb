@@ -920,6 +920,33 @@ describe JsonRpcHandler do
         }
       end
 
+      it "answers a batch of 100 messages and refuses a longer one with a single error, running none of it" do
+        calls = 0
+        register("count") { calls += 1 }
+        message = { jsonrpc: "2.0", id: 1, method: "count" }
+
+        handle [message] * 100
+
+        assert_equal 100, @response.size
+        assert_equal 100, calls
+
+        handle [message] * 101
+
+        assert_rpc_error expected_error: {
+          code: -32600,
+          message: "Invalid Request",
+          data: "Batch exceeds the maximum of 100 messages",
+        }
+        refute @response.key?(:id)
+        assert_equal 100, calls
+      end
+
+      it "refuses a longer batch from handle_json whatever its elements are" do
+        handle_json(JSON.generate([0] * 101))
+
+        assert_equal "Batch exceeds the maximum of 100 messages", @response.dig(:error, :data)
+      end
+
       it "returns an array of Response objects" do
         register("add") { |params| params[:a] + params[:b] }
         register("mul") { |params| params[:a] * params[:b] }
