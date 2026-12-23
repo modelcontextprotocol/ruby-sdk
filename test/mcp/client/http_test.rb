@@ -1222,6 +1222,50 @@ module MCP
         refute(call_headers.key?("Mcp-Param-NullVal"), "a null argument must omit its header")
       end
 
+      def test_a_call_without_an_argument_whose_name_is_not_valid_utf_8_is_sent_with_the_other_headers
+        tool = {
+          name: "regional",
+          inputSchema: {
+            type: "object",
+            properties: {
+              regionPLACEHOLDER: { type: "string", "x-mcp-header": "Region" },
+              tier: { type: "string", "x-mcp-header": "Tier" },
+            },
+          },
+        }
+
+        # The property name carries a byte that is not valid UTF-8, which only a raw body can hold.
+        listing = { tools: [tool] }.to_json.sub("PLACEHOLDER", "\xFF")
+        call_headers = nil
+        stubs = Faraday::Adapter::Test::Stubs.new do |stub|
+          stub.post("/") do |env|
+            case JSON.parse(env.request_body)["method"]
+            when "server/discover"
+              discover = { supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, ttlMs: 0, cacheScope: "private" }
+              [200, { "Content-Type" => "application/json" }, { jsonrpc: "2.0", result: discover }.to_json]
+            when "tools/list"
+              [200, { "Content-Type" => "application/json" }, "{\"jsonrpc\":\"2.0\",\"result\":#{listing}}"]
+            else
+              call_headers = env.request_headers
+              [200, { "Content-Type" => "application/json" }, { jsonrpc: "2.0", result: { content: [] } }.to_json]
+            end
+          end
+        end
+        client = HTTP.new(url: url) { |faraday| faraday.adapter(:test, stubs) }
+        client.connect(mode: :modern)
+
+        client.send_request(request: { jsonrpc: "2.0", id: 1, method: "tools/list" })
+        client.send_request(request: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "regional", arguments: { tier: "gold" } },
+        })
+
+        assert_equal(["Mcp-Param-Tier"], call_headers.keys.select { |key| key.start_with?("Mcp-Param-") })
+        assert_equal("gold", call_headers["Mcp-Param-Tier"])
+      end
+
       def test_send_request_mirrors_nothing_for_a_tool_with_an_invalid_x_mcp_header_declaration
         # An invalid tool definition (here a case-insensitive duplicate) mirrors nothing rather than
         # emitting a partial or malformed header set.

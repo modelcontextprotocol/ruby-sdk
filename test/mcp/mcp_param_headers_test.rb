@@ -197,6 +197,29 @@ module MCP
       assert_equal({ "Mcp-Param-Region" => "us-east1" }, headers)
     end
 
+    def test_build_omits_the_header_of_an_absent_argument_whose_name_is_not_valid_utf_8_and_builds_the_others
+      # JSON parsing keeps such bytes, so a server can name a property this way.
+      schema = JSON.parse(<<~JSON)
+        {
+          "type": "object",
+          "properties": {
+            "region\xFF": { "type": "string", "x-mcp-header": "Region" },
+            "options": { "type": "object", "properties": { "zone\xFF": { "type": "string", "x-mcp-header": "Zone" } } },
+            "tier": { "type": "string", "x-mcp-header": "Tier" }
+          }
+        }
+      JSON
+      scan = McpParamHeaders.scan(schema)
+
+      assert(scan[:valid], scan[:reason])
+      assert_equal(["Region", "Zone", "Tier"], scan[:declarations].map { |declaration| declaration[:header_name] })
+      assert_equal({ "Mcp-Param-Tier" => "gold" }, McpParamHeaders.build(scan[:declarations], { "tier" => "gold" }))
+      region = schema["properties"].keys.first
+      assert_equal({ "Mcp-Param-Tier" => "gold" }, McpParamHeaders.build(scan[:declarations], { region => nil, "tier" => "gold" }))
+      assert_equal({ "Mcp-Param-Region" => "us-west1", "Mcp-Param-Tier" => "gold" }, McpParamHeaders.build(scan[:declarations], { region => "us-west1", "tier" => "gold" }))
+      assert_equal({ "Mcp-Param-Tier" => "gold" }, McpParamHeaders.build(scan[:declarations], { tier: "gold", options: { zone: "a" } }))
+    end
+
     def test_build_omits_values_that_cannot_be_represented_as_utf_8
       declarations = [{ path: ["blob"], header_name: "Blob", type: "string" }]
       binary = (+"\xff\xfe").force_encoding(Encoding::ASCII_8BIT)
