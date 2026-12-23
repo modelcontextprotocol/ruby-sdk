@@ -1866,6 +1866,57 @@ module MCP
         assert_equal({ "content" => [] }, response["result"])
       end
 
+      def test_send_request_raises_for_a_request_json_cannot_write
+        # A cursor as JSON parsing hands it over: bytes that are not valid UTF-8, or a number too large for a Float.
+        ["cursor\xFF", JSON.parse("1e400")].each do |cursor|
+          request = { jsonrpc: "2.0", id: "test_id", method: "tools/list", params: { cursor: cursor } }
+
+          # Nothing is sent: a POST would match no stub, which WebMock raises on.
+          error = assert_raises(RequestHandlerError) { client.send_request(request: request) }
+
+          assert_equal("The tools/list request cannot be written as JSON", error.message)
+          assert_equal(:internal_error, error.error_type)
+          assert_equal({ method: "tools/list", params: { cursor: cursor } }, error.request)
+          assert_kind_of(JSON::GeneratorError, error.original_error)
+        end
+      end
+
+      def test_send_notification_raises_for_a_notification_json_cannot_write
+        notification = { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "token\xFF", progress: 1 } }
+
+        error = assert_raises(RequestHandlerError) { client.send_notification(notification: notification) }
+
+        assert_equal("The notifications/progress notification cannot be written as JSON", error.message)
+        assert_kind_of(JSON::GeneratorError, error.original_error)
+      end
+
+      def test_an_answer_to_a_server_request_that_json_cannot_write_is_sent_as_an_internal_error
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "some_tool", arguments: {} } }
+        tool_result = { jsonrpc: "2.0", id: "test_id", result: { content: [] } }
+        sse_body = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots/list\"}\n\n" \
+          "data: #{tool_result.to_json}\n\n"
+        stub_request(:post, url).with(body: request.to_json).to_return(
+          status: 200,
+          headers: { "Content-Type" => "text/event-stream" },
+          body: sse_body,
+        )
+        answer = stub_request(:post, url).with(
+          body: { jsonrpc: "2.0", id: 7, error: { code: -32603, message: "Internal error" } }.to_json,
+        ).to_return(status: 202, body: "")
+        client.on_server_request("roots/list") { |_params| { roots: [{ uri: "file:///root\xFF" }] } }
+
+        original_verbose = $VERBOSE
+        $VERBOSE = false
+        response = nil
+        _out, warning = capture_io { response = client.send_request(request: request) }
+        $VERBOSE = original_verbose
+
+        # The call was sent and answered, so it returns its result.
+        assert_equal({ "content" => [] }, response["result"])
+        assert_requested(answer)
+        assert_equal("MCP::Client::HTTP: the answer to a server request cannot be written as JSON: JSON::GeneratorError\n", warning)
+      end
+
       def test_a_server_request_whose_id_cannot_be_written_back_is_not_answered
         request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "some_tool", arguments: {} } }
         tool_result = { jsonrpc: "2.0", id: "test_id", result: { content: [] } }

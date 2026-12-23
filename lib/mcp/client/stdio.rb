@@ -463,6 +463,14 @@ module MCP
         json = JSON.generate(message)
         @stdin.puts(json)
         @stdin.flush
+      rescue JSON::GeneratorError => e
+        # As in `MCP::Client::HTTP`: a value a server sent goes back to it, and JSON cannot write every value it parsed.
+        raise RequestHandlerError.new(
+          "The #{message[:method] || message["method"]} message cannot be written as JSON",
+          {},
+          error_type: :internal_error,
+          original_error: e,
+        )
       rescue IOError, Errno::EPIPE => e
         raise RequestHandlerError.new(
           "Failed to write to server process",
