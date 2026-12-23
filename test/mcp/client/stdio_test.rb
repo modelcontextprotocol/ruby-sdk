@@ -275,10 +275,7 @@ module MCP
         assert_empty(response.dig("result", "tools"))
       ensure
         server_thread.join
-        stdin_read.close unless stdin_read.closed?
-        stdin_write.close
-        stdout_read.close
-        stdout_write.close
+        close_pipes(stdin_read, stdin_write, stdout_read, stdout_write)
       end
 
       def test_a_ping_with_a_malformed_id_is_not_answered
@@ -1315,7 +1312,8 @@ module MCP
 
         Open3.stubs(:popen3).returns([stdin_write, stdout_read, stderr_read, mock_wait_thread])
 
-        transport = Stdio.new(command: "ruby", args: ["server.rb"], read_timeout: 0.01)
+        # The handshake shares the timeout, so it has to leave a slow machine time to answer it.
+        transport = Stdio.new(command: "ruby", args: ["server.rb"], read_timeout: 0.5)
 
         request = {
           jsonrpc: "2.0",
@@ -1353,9 +1351,10 @@ module MCP
         assert_equal("Timed out waiting for server response", error.message)
         assert_equal(:internal_error, error.error_type)
       ensure
+        # Closed first: a server thread still waiting for a line would otherwise never be joined.
+        stdin_write.close
         server_thread.join
         stdin_read.close
-        stdin_write.close
         stdout_read.close
         stdout_write.close
       end
@@ -1883,9 +1882,7 @@ module MCP
         assert_nil(transport.server_info)
       ensure
         server_thread.join
-        [stdin_read, stdin_write, stdout_read, stdout_write].each do |io|
-          io.close unless io.closed?
-        end
+        close_pipes(stdin_read, stdin_write, stdout_read, stdout_write)
       end
 
       def test_connect_can_be_retried_after_failed_handshake
@@ -2541,6 +2538,16 @@ module MCP
         server_thread&.join
         [stdin_read, stdin_write, stdout_read, stdout_write, stderr_read].each do |io|
           io.close unless io.closed?
+        end
+      end
+
+      # Closes the pipes of a test whose server side closed its end early. The write end may still hold the bytes
+      # of a write that failed, and closing it then raises on Windows, where the bytes are flushed once more.
+      def close_pipes(*pipes)
+        pipes.each do |pipe|
+          pipe.close unless pipe.closed?
+        rescue Errno::EPIPE
+          nil
         end
       end
 
