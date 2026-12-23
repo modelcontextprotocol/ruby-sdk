@@ -1643,7 +1643,15 @@ module MCP
               "Token endpoint response is not a JSON object (got #{parsed.class})."
           end
 
+          unless access_token_syntax?(parsed["access_token"])
+            raise AuthorizationError, "Token endpoint response has no `access_token` that is a valid token."
+          end
+
           parsed
+        end
+
+        def access_token_syntax?(token)
+          token.is_a?(String) && token.valid_encoding? && token.match?(/\A[\x20-\x7E]+\z/)
         end
 
         # Surface only RFC 6749 §5.2 diagnostic fields, never the raw response,
