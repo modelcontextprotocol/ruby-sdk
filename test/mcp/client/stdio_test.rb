@@ -1359,6 +1359,53 @@ module MCP
         stdout_write.close
       end
 
+      def test_send_request_raises_for_a_request_json_cannot_write_and_the_connection_stays_usable
+        stdin_read, stdin_write = IO.pipe
+        stdout_read, stdout_write = IO.pipe
+        stderr_read, _ = IO.pipe
+
+        Open3.stubs(:popen3).returns([stdin_write, stdout_read, stderr_read, mock_wait_thread])
+
+        transport = Stdio.new(command: "ruby", args: ["server.rb"])
+
+        server_thread = Thread.new do
+          init_request = JSON.parse(stdin_read.gets)
+          result = { protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "test-server", version: "1.0.0" } }
+          stdout_write.puts(JSON.generate({ jsonrpc: "2.0", id: init_request["id"], result: result }))
+          stdout_write.flush
+          stdin_read.gets
+
+          # No line arrives when the client fails before it asks.
+          if (line = stdin_read.gets)
+            request = JSON.parse(line)
+            stdout_write.puts(JSON.generate({ jsonrpc: "2.0", id: request["id"], result: { method: request["method"] } }))
+            stdout_write.flush
+          end
+        end
+
+        transport.connect
+        # A cursor as JSON parsing hands it over: bytes that are not valid UTF-8, or a number too large for a Float.
+        ["cursor\xFF", JSON.parse("1e400")].each do |cursor|
+          error = assert_raises(RequestHandlerError) do
+            transport.send_request(request: { jsonrpc: "2.0", id: "unwritable", method: "tools/list", params: { cursor: cursor } })
+          end
+
+          assert_equal("The tools/list message cannot be written as JSON", error.message)
+          assert_equal(:internal_error, error.error_type)
+          assert_kind_of(JSON::GeneratorError, error.original_error)
+        end
+
+        response = transport.send_request(request: { jsonrpc: "2.0", id: "next", method: "ping" })
+
+        assert_equal({ "method" => "ping" }, response["result"])
+      ensure
+        stdin_write.close
+        server_thread.join
+        stdin_read.close
+        stdout_read.close
+        stdout_write.close
+      end
+
       def test_send_request_raises_error_when_stdin_is_closed
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe

@@ -474,6 +474,15 @@ module MCP
           capture_mcp_param_declarations(method, params, body)
 
           body
+        rescue JSON::GeneratorError => e
+          # A value a server sent, such as a cursor or a `requestState`, goes back to it in the next request. JSON parsing
+          # keeps bytes that are not valid UTF-8 and reads `1e400` as an infinite number, and neither can be written.
+          raise RequestHandlerError.new(
+            "The #{method} request cannot be written as JSON",
+            { method: method, params: params },
+            error_type: :internal_error,
+            original_error: e,
+          )
         rescue MessageTooLargeError => e
           raise RequestHandlerError.new(
             e.message,
@@ -570,6 +579,13 @@ module MCP
           client.post("", notification, session_headers) { |req| req.options.on_data = bounded_on_data }
         end
         nil
+      rescue JSON::GeneratorError => e
+        raise RequestHandlerError.new(
+          "The #{method} notification cannot be written as JSON",
+          { method: method },
+          error_type: :internal_error,
+          original_error: e,
+        )
       rescue MessageTooLargeError => e
         raise RequestHandlerError.new(e.message, { method: method }, error_type: :internal_error)
       rescue Faraday::Error => e
@@ -1291,6 +1307,24 @@ module MCP
       end
 
       def send_client_response(response)
+        post_client_response(response)
+      rescue JSON::GeneratorError => e
+        # What a handler returned cannot be written as JSON. The server is answered as for a handler that raises,
+        # and the request this stream belongs to goes on: it was sent, so it must not look as if it had failed to be.
+        warn("MCP::Client::HTTP: the answer to a server request cannot be written as JSON: #{e.class}")
+        begin
+          post_client_response({
+            jsonrpc: JsonRpcHandler::Version::V2_0,
+            id: response[:id],
+            error: { code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR, message: "Internal error" },
+          })
+        rescue JSON::GeneratorError
+          # The id itself cannot be written, so there is no answer to give.
+          nil
+        end
+      end
+
+      def post_client_response(response)
         redacting_authorization_header do
           client.post("", response, session_headers) { |req| req.options.on_data = bounded_on_data }
         end
