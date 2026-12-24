@@ -23,6 +23,7 @@ http_transport = MCP::Client::HTTP.new(
 )
 
 client = MCP::Client.new(transport: http_transport)
+client.connect
 client.tools # will make the call using Bearer auth
 ```
 
@@ -223,7 +224,9 @@ end
 # In a request that talks to the MCP server:
 transport = MCP::Client::HTTP.new(url: server_url, oauth: mcp_oauth_provider(current_user))
 begin
-  tools = MCP::Client.new(transport: transport).tools
+  client = MCP::Client.new(transport: transport)
+  client.connect
+  tools = client.tools
 rescue MCP::Client::OAuth::Flow::AuthorizationPendingError => e
   redirect_to(e.authorization_url.to_s, allow_other_host: true)
 end
@@ -384,6 +387,7 @@ To add middleware to the OAuth flow's connection, or to swap its adapter, pass `
 provider = MCP::Client::OAuth::ClientCredentialsProvider.new(
   client_id: "my-service",
   client_secret: ENV.fetch("MCP_CLIENT_SECRET"),
+  issuer: "https://auth.example.com",
   http_client_customizer: ->(faraday) { faraday.use MyApp::Middleware::HttpRecorder },
 )
 ```
