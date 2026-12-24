@@ -38,6 +38,13 @@ module MCP
 
       private
 
+      def apply_default_root_type!
+        super
+        return if @schema[:type] == "object"
+
+        raise ArgumentError, "Invalid JSON Schema: the root of an input schema must have type \"object\" (got #{@schema[:type].inspect})."
+      end
+
       # The result, its declarations and their paths are frozen, since every call of the tool shares them.
       def scan_mcp_param_headers
         scan = McpParamHeaders.scan(to_h)
