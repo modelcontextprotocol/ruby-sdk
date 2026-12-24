@@ -7,7 +7,7 @@ module MCP
 
       def initialize(text, annotations: nil, meta: nil)
         @text = text
-        @annotations = annotations
+        @annotations = Annotations.from(annotations)
         @meta = meta
       end
 
@@ -22,7 +22,7 @@ module MCP
       def initialize(data, mime_type, annotations: nil, meta: nil)
         @data = data
         @mime_type = mime_type
-        @annotations = annotations
+        @annotations = Annotations.from(annotations)
         @meta = meta
       end
 
@@ -37,7 +37,7 @@ module MCP
       def initialize(data, mime_type, annotations: nil, meta: nil)
         @data = data
         @mime_type = mime_type
-        @annotations = annotations
+        @annotations = Annotations.from(annotations)
         @meta = meta
       end
 
@@ -63,7 +63,7 @@ module MCP
 
       def initialize(resource, annotations: nil, meta: nil)
         @resource = resource
-        @annotations = annotations
+        @annotations = Annotations.from(annotations)
         @meta = meta
       end
 

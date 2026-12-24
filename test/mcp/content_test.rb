@@ -16,10 +16,10 @@ module MCP
       end
 
       test "#to_h with annotations" do
-        image = Image.new("base64data", "image/png", annotations: { role: "thumbnail" })
+        image = Image.new("base64data", "image/png", annotations: { audience: ["user"] })
         result = image.to_h
 
-        assert_equal({ role: "thumbnail" }, result[:annotations])
+        assert_equal({ audience: ["user"] }, result[:annotations])
       end
 
       test "#to_h serializes annotations given as MCP::Annotations" do
@@ -30,6 +30,25 @@ module MCP
           { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
           image.to_h[:annotations],
         )
+      end
+
+      test "annotations given as a Hash are serialized as an Annotations instance is" do
+        expected = { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" }
+
+        [{ last_modified: "2025-01-12T15:00:58Z" }, { lastModified: "2025-01-12T15:00:58Z" }].each do |last_modified|
+          image = Image.new("base64data", "image/png", annotations: { audience: ["user"], priority: 0.5 }.merge(last_modified))
+
+          assert_kind_of Annotations, image.annotations
+          assert_equal expected, image.to_h[:annotations]
+        end
+      end
+
+      test "annotations given as a Hash are validated" do
+        error = assert_raises(ArgumentError) do
+          Image.new("base64data", "image/png", annotations: { priority: 2 })
+        end
+
+        assert_equal "The value of priority must be between 0 and 1.", error.message
       end
 
       test "#to_h without annotations omits the key" do
@@ -64,10 +83,10 @@ module MCP
       end
 
       test "#to_h with annotations" do
-        audio = Audio.new("base64data", "audio/wav", annotations: { role: "recording" })
+        audio = Audio.new("base64data", "audio/wav", annotations: { audience: ["user"] })
         result = audio.to_h
 
-        assert_equal({ role: "recording" }, result[:annotations])
+        assert_equal({ audience: ["user"] }, result[:annotations])
       end
 
       test "#to_h serializes annotations given as MCP::Annotations" do
@@ -78,6 +97,25 @@ module MCP
           { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
           audio.to_h[:annotations],
         )
+      end
+
+      test "annotations given as a Hash are serialized as an Annotations instance is" do
+        expected = { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" }
+
+        [{ last_modified: "2025-01-12T15:00:58Z" }, { lastModified: "2025-01-12T15:00:58Z" }].each do |last_modified|
+          audio = Audio.new("base64data", "audio/wav", annotations: { audience: ["user"], priority: 0.5 }.merge(last_modified))
+
+          assert_kind_of Annotations, audio.annotations
+          assert_equal expected, audio.to_h[:annotations]
+        end
+      end
+
+      test "annotations given as a Hash are validated" do
+        error = assert_raises(ArgumentError) do
+          Audio.new("base64data", "audio/wav", annotations: { priority: 2 })
+        end
+
+        assert_equal "The value of priority must be between 0 and 1.", error.message
       end
 
       test "#to_h without annotations omits the key" do
@@ -121,10 +159,10 @@ module MCP
           { uri: "test://x" }
         end
 
-        embedded = EmbeddedResource.new(resource, annotations: { role: "data" })
+        embedded = EmbeddedResource.new(resource, annotations: { audience: ["user"] })
         result = embedded.to_h
 
-        assert_equal({ role: "data" }, result[:annotations])
+        assert_equal({ audience: ["user"] }, result[:annotations])
       end
 
       test "#to_h serializes annotations given as MCP::Annotations" do
@@ -140,6 +178,35 @@ module MCP
           { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
           embedded.to_h[:annotations],
         )
+      end
+
+      test "annotations given as a Hash are serialized as an Annotations instance is" do
+        resource = Object.new
+        def resource.to_h
+          { uri: "test://x" }
+        end
+
+        expected = { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" }
+
+        [{ last_modified: "2025-01-12T15:00:58Z" }, { lastModified: "2025-01-12T15:00:58Z" }].each do |last_modified|
+          embedded = EmbeddedResource.new(resource, annotations: { audience: ["user"], priority: 0.5 }.merge(last_modified))
+
+          assert_kind_of Annotations, embedded.annotations
+          assert_equal expected, embedded.to_h[:annotations]
+        end
+      end
+
+      test "annotations given as a Hash are validated" do
+        resource = Object.new
+        def resource.to_h
+          { uri: "test://x" }
+        end
+
+        error = assert_raises(ArgumentError) do
+          EmbeddedResource.new(resource, annotations: { priority: 2 })
+        end
+
+        assert_equal "The value of priority must be between 0 and 1.", error.message
       end
 
       test "#to_h without annotations omits the key" do
@@ -268,6 +335,25 @@ module MCP
           { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
           text.to_h[:annotations],
         )
+      end
+
+      test "annotations given as a Hash are serialized as an Annotations instance is" do
+        expected = { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" }
+
+        [{ last_modified: "2025-01-12T15:00:58Z" }, { lastModified: "2025-01-12T15:00:58Z" }].each do |last_modified|
+          text = Text.new("hello", annotations: { audience: ["user"], priority: 0.5 }.merge(last_modified))
+
+          assert_kind_of Annotations, text.annotations
+          assert_equal expected, text.to_h[:annotations]
+        end
+      end
+
+      test "annotations given as a Hash are validated" do
+        error = assert_raises(ArgumentError) do
+          Text.new("hello", annotations: { priority: 2 })
+        end
+
+        assert_equal "The value of priority must be between 0 and 1.", error.message
       end
 
       test "#to_h without annotations omits the key" do

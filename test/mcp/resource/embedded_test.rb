@@ -26,7 +26,7 @@ module MCP
         embedded = Resource::Embedded.new(resource: resource, annotations: annotations)
 
         assert_equal resource, embedded.resource
-        assert_equal annotations, embedded.annotations
+        assert_equal annotations, embedded.annotations.to_h
       end
 
       test "initializes with annotations as nil when not provided" do
@@ -93,6 +93,29 @@ module MCP
           { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" },
           embedded.to_h[:annotations],
         )
+      end
+
+      test "annotations given as a Hash are serialized as an Annotations instance is" do
+        resource = Resource.new(uri: "file:///test.txt", name: "test_resource")
+
+        expected = { audience: ["user"], priority: 0.5, lastModified: "2025-01-12T15:00:58Z" }
+
+        [{ last_modified: "2025-01-12T15:00:58Z" }, { lastModified: "2025-01-12T15:00:58Z" }].each do |last_modified|
+          embedded = Resource::Embedded.new(resource: resource, annotations: { audience: ["user"], priority: 0.5 }.merge(last_modified))
+
+          assert_kind_of Annotations, embedded.annotations
+          assert_equal expected, embedded.to_h[:annotations]
+        end
+      end
+
+      test "annotations given as a Hash are validated" do
+        resource = Resource.new(uri: "file:///test.txt", name: "test_resource")
+
+        error = assert_raises(ArgumentError) do
+          Resource::Embedded.new(resource: resource, annotations: { priority: 2 })
+        end
+
+        assert_equal "The value of priority must be between 0 and 1.", error.message
       end
 
       test "#to_h handles resource with all optional fields" do
