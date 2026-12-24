@@ -631,6 +631,7 @@ module MCP
           end
 
           if prm
+            ensure_resource_named!(prm)
             authorization_server = advertised_authorization_server(prm)
             ensure_secure_url!(authorization_server, label: "PRM `authorization_servers` entry")
             ensure_routable_destination!(
@@ -719,6 +720,12 @@ module MCP
           return if returned == "#{expected}/"
 
           ensure_issuer_matches!(expected: expected, returned: returned)
+        end
+
+        def ensure_resource_named!(prm)
+          return if non_empty_string?(prm["resource"])
+
+          raise AuthorizationError, "Protected resource metadata `resource` is not a non-empty string (got #{prm["resource"].class})."
         end
 
         # Reads `authorization_servers` from a PRM document and returns the entry to use, raising `AuthorizationError` for any of
@@ -1171,9 +1178,9 @@ module MCP
         # the authorization server's idea of the resource identifier and is sent
         # exactly as published: servers compare it as a string, so another spelling
         # of the same URL (without its trailing slash, say) names an unknown resource.
-        # When PRM omits it, the canonicalized MCP server URL is used.
+        # Without PRM (the legacy path), the canonicalized MCP server URL is used.
         #
-        # Either way, we validate that PRM's `resource` covers the MCP server URL
+        # We validate that PRM's `resource` covers the MCP server URL
         # the client is actually talking to (same origin, with PRM's path as a prefix of
         # the server URL's path) to prevent a malicious or misconfigured PRM from
         # redirecting credentials to a different audience.

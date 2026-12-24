@@ -5104,49 +5104,23 @@ module MCP
           assert_match(/resource/i, error.message)
         end
 
-        def test_run_strips_userinfo_from_resource_parameter_when_server_url_carries_credentials
+        def test_run_strips_userinfo_and_keeps_the_query_in_resource_derived_from_the_server_url
           # `Discovery.canonicalize_url` drops `user:pass@`, so the RFC 8707
           # `resource` parameter sent on both the authorization request and
-          # the token exchange must contain only the origin + path: shipping
-          # the raw URL would hand the user's credentials to the authorization
-          # server.
-          stub_request(:get, @prm_url).to_return(
-            status: 200,
-            headers: { "Content-Type" => "application/json" },
-            body: JSON.generate(authorization_servers: [@auth_base]),
+          # the token exchange must not contain it: shipping the raw URL would
+          # hand the user's credentials to the authorization server.
+          # The query may name a tenant and is kept.
+          stub_legacy_metadata_with_prefixed_endpoints(issuer: "https://srv.example.com")
+          holder = {}
+
+          Flow.new(provider: build_legacy_discovery_provider(holder)).run!(
+            server_url: "https://hunter2:t0psecret@srv.example.com/mcp?tenant=1",
           )
 
-          captured_url = nil
-          provider = Provider.new(
-            client_metadata: {
-              redirect_uris: ["http://localhost:0/callback"],
-              grant_types: ["authorization_code"],
-              response_types: ["code"],
-              token_endpoint_auth_method: "none",
-            },
-            redirect_uri: "http://localhost:0/callback",
-            redirect_handler: ->(url) { captured_url = url },
-            callback_handler: -> {
-              [
-                "test-auth-code",
-                URI.decode_www_form(captured_url.query).to_h.fetch("state"),
-              ]
-            },
-          )
-
-          Flow.new(provider: provider).run!(
-            server_url: "https://hunter2:t0psecret@srv.example.com/mcp",
-            resource_metadata_url: @prm_url,
-          )
-
-          query = URI.decode_www_form(captured_url.query).to_h
-          assert_equal("https://srv.example.com/mcp", query["resource"])
-          refute_includes(query["resource"], "hunter2")
-          refute_includes(query["resource"], "t0psecret")
-
-          assert_requested(:post, "#{@auth_base}/token") do |req|
-            form = URI.decode_www_form(req.body).to_h
-            form["resource"] == "https://srv.example.com/mcp"
+          query = URI.decode_www_form(holder[:authorization_url].query).to_h
+          assert_equal("https://srv.example.com/mcp?tenant=1", query["resource"])
+          assert_requested(:post, "https://srv.example.com/oauth/token") do |req|
+            URI.decode_www_form(req.body).to_h["resource"] == "https://srv.example.com/mcp?tenant=1"
           end
         end
 
@@ -5314,37 +5288,34 @@ module MCP
           assert_not_requested(:post, "#{@auth_base}/token")
         end
 
-        def test_run_sends_server_url_as_resource_when_prm_omits_it
-          stub_request(:get, @prm_url).to_return(
-            status: 200,
-            headers: { "Content-Type" => "application/json" },
-            body: JSON.generate(authorization_servers: [@auth_base]),
-          )
+        def test_run_and_refresh_refuse_prm_that_names_no_resource
+          [{}, { resource: nil }, { resource: false }, { resource: "" }, { resource: 5 }, { resource: ["https://srv.example.com/mcp"] }].each do |member|
+            stub_request(:get, @prm_url).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate({ authorization_servers: [@auth_base] }.merge(member)),
+            )
+            provider = ssrf_test_provider
+            provider.save_client_information("client_id" => "client", "issuer" => @auth_base)
+            provider.save_tokens("access_token" => "old", "refresh_token" => "refresh", "issuer" => @auth_base)
+            flow = Flow.new(provider: provider)
 
-          state_holder = {}
-          provider = Provider.new(
-            client_metadata: {
-              redirect_uris: ["http://localhost:0/callback"],
-              grant_types: ["authorization_code"],
-              response_types: ["code"],
-              token_endpoint_auth_method: "none",
-            },
-            redirect_uri: "http://localhost:0/callback",
-            redirect_handler: ->(url) {
-              state_holder[:url] = url
-              state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
-            },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
-          )
+            [:run!, :refresh!].each do |method|
+              error = assert_raises(Flow::AuthorizationError, member.inspect) do
+                flow.public_send(method, server_url: @server_url, resource_metadata_url: @prm_url)
+              end
 
-          Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
-
-          query = URI.decode_www_form(state_holder[:url].query).to_h
-          assert_equal("https://srv.example.com/mcp", query["resource"])
-
-          assert_requested(:post, "#{@auth_base}/token") do |req|
-            URI.decode_www_form(req.body).to_h["resource"] == "https://srv.example.com/mcp"
+              assert_equal(
+                "Protected resource metadata `resource` is not a non-empty string (got #{member[:resource].class}).",
+                error.message,
+              )
+            end
           end
+
+          # Neither the authorization server of the document nor anything at the root of the host is asked.
+          assert_requested(:get, @prm_url, times: 12)
+          assert_not_requested(:get, @as_metadata_url)
+          assert_not_requested(:any, %r{\Ahttps://srv\.example\.com/(?!\.well-known/oauth-protected-resource/mcp)})
         end
 
         private

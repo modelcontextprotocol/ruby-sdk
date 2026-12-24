@@ -758,17 +758,14 @@ module MCP
               body: JSON.generate(jsonrpc: "2.0", id: "1", result: { ok: true }),
             )
 
-          stub_request(:get, @prm_url).to_return(
-            status: 200,
-            headers: { "Content-Type" => "application/json" },
-            body: JSON.generate(authorization_servers: [@auth_base]),
-          )
+          # Without Protected Resource Metadata, `resource` comes from the MCP URL itself.
+          stub_request(:get, %r{\Ahttps://srv\.example\.com/\.well-known/oauth-protected-resource}).to_return(status: 404)
 
-          stub_request(:get, "#{@auth_base}/.well-known/oauth-authorization-server").to_return(
+          stub_request(:get, "https://srv.example.com/.well-known/oauth-authorization-server").to_return(
             status: 200,
             headers: { "Content-Type" => "application/json" },
             body: JSON.generate(
-              issuer: @auth_base,
+              issuer: "https://srv.example.com",
               authorization_endpoint: "#{@auth_base}/authorize",
               token_endpoint: "#{@auth_base}/token",
               registration_endpoint: "#{@auth_base}/register",
@@ -1365,21 +1362,14 @@ module MCP
               body: JSON.generate(jsonrpc: "2.0", id: "1", result: { ok: true }),
             )
 
-          stub_request(:get, @prm_url).to_return(
-            status: 200,
-            headers: { "Content-Type" => "application/json" },
-            body: JSON.generate(
-              # PRM is allowed to omit `resource`; the client falls back to its
-              # canonical MCP URL (query and all).
-              authorization_servers: [@auth_base],
-            ),
-          )
+          # Without Protected Resource Metadata, `resource` comes from the MCP URL itself.
+          stub_request(:get, %r{\Ahttps://srv\.example\.com/\.well-known/oauth-protected-resource}).to_return(status: 404)
 
-          stub_request(:get, "#{@auth_base}/.well-known/oauth-authorization-server").to_return(
+          stub_request(:get, "https://srv.example.com/.well-known/oauth-authorization-server").to_return(
             status: 200,
             headers: { "Content-Type" => "application/json" },
             body: JSON.generate(
-              issuer: @auth_base,
+              issuer: "https://srv.example.com",
               authorization_endpoint: "#{@auth_base}/authorize",
               token_endpoint: "#{@auth_base}/token",
               registration_endpoint: "#{@auth_base}/register",
