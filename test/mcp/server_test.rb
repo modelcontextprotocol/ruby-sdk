@@ -1942,6 +1942,35 @@ module MCP
       assert_instrumentation_data({ method: "resources/read", resource_uri: "https://test_resource.invalid" })
     end
 
+    test "#resources_read_handler contents are written like the contents of a class-based resource" do
+      item = { uri: "x://a", mimeType: "text/plain", text: "hello" }
+      text = -> { Resource::TextContents.new(uri: "x://a", mime_type: "text/plain", text: "hello") }
+      blob = Resource::BlobContents.new(uri: "x://a", mime_type: "image/png", data: "aGk=")
+      {
+        [text.call] => [item],
+        text.call => [item],
+        [item] => [item],
+        item => [item],
+        [text.call, item, blob] => [item, item, blob.to_h],
+        { contents: [text.call], ttlMs: 5 } => [item],
+        { "contents" => text.call } => [item],
+        [] => [],
+      }.each do |returned, contents|
+        by_handler = Server.new(name: "test", resources: [Resource.new(uri: "x://a", name: "a")])
+        by_handler.resources_read_handler { |_params| returned }
+
+        response = by_handler.handle({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "x://a" } })
+
+        assert_equal(contents, response.dig(:result, :contents), returned.inspect)
+        next if returned.is_a?(Hash) && returned.key?(:ttlMs)
+
+        # The same value from a class-based resource, where the server always wrote it this way.
+        by_class = Server.new(name: "test", resources: [Resource.define(uri: "x://a", name: "a") { returned.is_a?(Hash) && (returned[:contents] || returned["contents"]) || returned }])
+        class_response = by_class.handle({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "x://a" } })
+        assert_equal(class_response.dig(:result, :contents), response.dig(:result, :contents), returned.inspect) unless returned == []
+      end
+    end
+
     test "#resources_read_handler sets the resources/read handler" do
       @server.resources_read_handler do |request|
         {
@@ -1962,7 +1991,7 @@ module MCP
 
       response = @server.handle(request)
       assert_equal(
-        { contents: { uri: "https://test_resource.invalid/my_resource", mimeType: "text/plain", text: "Lorem ipsum dolor sit amet" } },
+        { contents: [{ uri: "https://test_resource.invalid/my_resource", mimeType: "text/plain", text: "Lorem ipsum dolor sit amet" }] },
         response[:result],
       )
     end

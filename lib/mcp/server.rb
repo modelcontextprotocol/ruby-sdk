@@ -667,7 +667,8 @@ module MCP
     # of the server alone: it says `"private"` unless the block returns a full result Hash that states `cacheScope`.
     #
     # @yield [params] The request params containing `:uri`.
-    # @yieldreturn [Array<Hash>, Hash] Resource contents.
+    # @yieldreturn [Array<Hash, MCP::Resource::Contents>, Hash, MCP::Resource::Contents] Resource contents:
+    #   content items as Hashes or content objects, or one of them.
     def resources_read_handler(&block)
       @handlers[Methods::RESOURCES_READ] = block
     end
@@ -2450,11 +2451,21 @@ module MCP
       else
         { contents: handler_result }
       end
+      result = result.merge(contents: read_handler_contents(result[:contents]))
 
       stamped = apply_cache_metadata(result)
       return stamped unless request_built && !result.key?(:cacheScope) && stamped[:cacheScope] == "public"
 
       stamped.merge(cacheScope: "private")
+    end
+
+    # What a handler returned as contents, written the way the `contents` of a class-based resource is:
+    # one item is wrapped in an Array, and a content object is written as its Hash.
+    def read_handler_contents(contents)
+      return contents if contents.nil?
+
+      items = contents.is_a?(Array) ? contents : [contents]
+      items.map { |item| item.is_a?(Resource::Contents) ? item.to_h : item }
     end
 
     # Adds the SEP-2549 cache hints (`ttlMs`, `cacheScope`) to a result. Emission is opt-in: nothing is added
