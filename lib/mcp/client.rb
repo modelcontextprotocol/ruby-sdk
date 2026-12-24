@@ -839,7 +839,8 @@ module MCP
         when "completed"
           return task
         when "failed"
-          raise TaskFailedError.new("Task #{task_id} failed: #{task.dig("error", "message")}", task: task)
+          error = task["error"]
+          raise TaskFailedError.new("Task #{task_id} failed: #{error["message"] if error.is_a?(Hash)}", task: task)
         when "cancelled"
           raise TaskCancelledError.new("Task #{task_id} was cancelled", task: task)
         when "input_required"

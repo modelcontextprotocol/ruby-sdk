@@ -135,6 +135,19 @@ module MCP
       assert_match(/kaboom/, error.message)
     end
 
+    def test_wait_task_raises_task_failed_error_when_the_error_of_the_task_is_not_an_object
+      ["kaboom", 5, 1.5, true, false, [1], []].each do |task_error|
+        transport = mock
+        transport.expects(:send_request).returns(response_with(task_result("failed", "error" => task_error))).once
+
+        error = assert_raises(Client::TaskFailedError) do
+          Client.new(transport: transport).wait_task(task_id: TASK_ID)
+        end
+        assert_equal("Task #{TASK_ID} failed: ", error.message)
+        assert_equal(task_error, error.error)
+      end
+    end
+
     def test_wait_task_raises_task_cancelled_error
       transport = mock
       transport.expects(:send_request).returns(response_with(task_result("cancelled"))).once
