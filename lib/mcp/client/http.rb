@@ -333,6 +333,7 @@ module MCP
         @connected = false
         @server_request_handlers = {}
         @listener_thread = nil
+        @listener_authorization = nil
         @modern_client_info = nil
         @modern_capabilities = nil
         @mcp_param_declarations = {}
@@ -444,6 +445,8 @@ module MCP
         step_up_retried = false
 
         begin
+          resume_listening
+
           # The response is consumed incrementally so that an SSE stream the server holds open
           # (or closes early per SEP-1699) can be handled. Every request, `initialize` included,
           # aborts once its response event arrives: `SSEStream` has already captured the response
@@ -1090,6 +1093,18 @@ module MCP
         @listener_thread = Thread.new { listen_for_server_requests }
       end
 
+      # Reopens a listening stream that ended while the access token was another one: the listener cannot renew a token,
+      # so it ends when the server keeps refusing an expired one. `send_request` calls this before every attempt, whoever
+      # renewed the token (its own OAuth flow, or `Flow#finish!`), and before the request goes out, because the server may need
+      # the stream to answer it (e.g. a tools/call awaiting elicitation).
+      def resume_listening
+        return unless @listener_thread
+
+        # Reading the token goes through the application's storage, so `close` may have run by the time it returns.
+        token_changed = session_headers["Authorization"] != @listener_authorization
+        start_listening if token_changed && connected?
+      end
+
       def stop_listening
         @listener_thread&.kill
         @listener_thread = nil
@@ -1110,8 +1125,10 @@ module MCP
 
         loop do
           begin
+            listener_headers = session_headers
+            @listener_authorization = listener_headers["Authorization"]
             client.get("") do |request|
-              request.headers.update(session_headers)
+              request.headers.update(listener_headers)
               request.headers["Accept"] = SSE_ACCEPT_HEADER
               request.headers[LAST_EVENT_ID_HEADER] = stream.last_event_id if stream.last_event_id
               request.options.read_timeout = SSE_LISTENER_READ_TIMEOUT
