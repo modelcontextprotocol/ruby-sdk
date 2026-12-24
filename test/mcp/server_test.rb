@@ -4028,6 +4028,38 @@ module MCP
       assert_equal "allowed", response.dig(:result, :content, 0, :text)
     end
 
+    test "tools/call passes an empty argument hash to a positional parameter" do
+      tool = Tool.define(name: "count") do |arguments|
+        Tool::Response.new([{ type: "text", text: arguments.fetch(:limit, 10).to_s }])
+      end
+      with_context = Tool.define(name: "count_with_context") do |arguments, server_context:|
+        Tool::Response.new([{ type: "text", text: [arguments, server_context.class].inspect }])
+      end
+      server = Server.new(tools: [tool, with_context])
+
+      [{ name: "count", arguments: {} }, { name: "count" }].each do |params|
+        response = server.handle(modern_request("tools/call", params))
+
+        assert_equal "10", response.dig(:result, :content, 0, :text)
+      end
+      response = server.handle(modern_request("tools/call", { name: "count_with_context", arguments: {} }))
+
+      assert_equal "[{}, MCP::ServerContext]", response.dig(:result, :content, 0, :text)
+    end
+
+    test "tools/call passes every argument to a positional parameter next to server_context" do
+      received = nil
+      tool = Tool.define(name: "count") do |arguments, server_context:|
+        received = [arguments, server_context.class]
+        Tool::Response.new([])
+      end
+      server = Server.new(tools: [tool])
+
+      server.handle(modern_request("tools/call", { name: "count", arguments: { limit: 5, server_context: "spoofed" } }))
+
+      assert_equal([{ limit: 5, server_context: "spoofed" }, ServerContext], received)
+    end
+
     test "tools/call leaves out additional properties for a tool with positional and keyword parameters" do
       tool = Tool.define(name: "mixed") do |*_rest, value:|
         Tool::Response.new([{ type: "text", text: value }])

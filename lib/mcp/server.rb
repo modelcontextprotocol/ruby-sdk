@@ -2697,9 +2697,26 @@ module MCP
           auth_info: auth_info,
           task: task,
         )
-        tool.call(**args, server_context: server_context)
+        call_tool_method(tool, args, server_context: server_context)
       else
-        tool.call(**args)
+        call_tool_method(tool, args)
+      end
+    end
+
+    def call_tool_method(tool, args, **keywords)
+      if takes_argument_hash?(tool.method(:call))
+        tool.call(args, **keywords)
+      else
+        tool.call(**args, **keywords)
+      end
+    end
+
+    def takes_argument_hash?(method_object)
+      parameters = method_object.parameters
+      return false unless parameters.one? { |type, _name| type == :req }
+
+      parameters.none? do |type, name|
+        type == :keyrest || ((type == :key || type == :keyreq) && name != :server_context)
       end
     end
 
@@ -2709,6 +2726,7 @@ module MCP
     def declared_keyword_arguments(method_object, args)
       parameters = method_object.parameters
       return args if parameters.any? { |type, _name| type == :keyrest }
+      return args if takes_argument_hash?(method_object)
 
       names = parameters.filter_map { |type, name| name if type == :key || type == :keyreq }
       return args if names.empty? && parameters.any? { |type, _name| [:req, :opt, :rest].include?(type) }
