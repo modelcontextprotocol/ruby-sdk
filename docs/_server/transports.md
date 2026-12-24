@@ -51,10 +51,10 @@ transport.open
 
 `StdioTransport.new` accepts an optional `max_line_bytes:` keyword that caps the byte length of a single newline-delimited request frame. A frame that reaches this limit without a newline is rejected and the connection is closed, preventing unbounded memory growth from a peer that never emits a newline. It defaults to `4 * 1024 * 1024` (4 MiB).
 
-You can run this script and then type in requests to the server at the command line.
+Save the script as `server.rb`, run it, and type in requests to the server at the command line.
 
 ```console
-$ ruby examples/stdio_server.rb
+$ ruby server.rb
 {"jsonrpc":"2.0","id":"1","method":"ping"}
 {"jsonrpc":"2.0","id":"2","method":"tools/list"}
 {"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"example_tool","arguments":{"message":"Hello"}}}
@@ -241,8 +241,10 @@ This mode is suitable for simple tool servers that do not need server-initiated 
 
 {: .note }
 > Like [stateless mode](#stateless-mode), this option applies to handshake-lifecycle clients only.
-> Requests of the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) of MCP 2026-07-28 ignore `enable_json_response:`
-> and are served as SSE-framed single exchanges, so request-scoped notifications still reach the client.
+> Requests of the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) of MCP 2026-07-28 ignore `enable_json_response:`:
+> a request such as `tools/call` whose handler sends notifications for it is answered with an SSE stream that carries them ahead of the result,
+> as is one that [`stream_request_notifications:`](#streaming-request-notifications) streams,
+> and one to which neither applies with a single JSON object, so request-scoped notifications still reach the client.
 
 ### Streaming Request Notifications
 

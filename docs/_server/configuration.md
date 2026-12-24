@@ -50,7 +50,7 @@ configuration.around_request = ->(data, &request_handler) {
 
 server = MCP::Server.new(
   # ... all other options
-  configuration:,
+  configuration: configuration,
 )
 ```
 
