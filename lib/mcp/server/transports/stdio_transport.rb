@@ -50,7 +50,7 @@ module MCP
               @server.configuration.exception_reporter.call(e, { error: "stdio frame exceeds limit" })
               break
             end
-            break if line.nil?
+            break if line.nil? || !@open
 
             line = strip_frame(line)
 
@@ -182,6 +182,8 @@ module MCP
             # A frame that is not an object is not a reply; it is answered like any other frame, as `open` does.
             if parsed.is_a?(Hash) && !parsed.key?(:method) && @client_replies.key?(parsed[:id])
               @client_replies[parsed[:id]] = parsed
+            elsif !@open
+              raise "Transport closed while waiting for response to #{method} request."
             else
               response = @session ? dispatch_with_era(parsed) : @server.handle(parsed)
               send_response(response) if response

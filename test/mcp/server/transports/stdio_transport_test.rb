@@ -877,6 +877,71 @@ module MCP
           assert_equal([1, nil], written.lines.map { |line| JSON.parse(line)["id"] })
         end
 
+        test "open runs no frame that it reads after the transport was closed" do
+          calls = 0
+          @server.define_tool(name: "count") do |**|
+            calls += 1
+            Tool::Response.new([])
+          end
+          stdin_read, stdin_write = IO.pipe
+          stdout_read, stdout_write = IO.pipe
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = stdin_read
+            $stdout = stdout_write
+            thread = Thread.new { @transport.open }
+            stdin_write.puts(JSON.generate({ jsonrpc: "2.0", id: 1, method: "ping" }))
+            assert_equal({ jsonrpc: "2.0", id: 1, result: {} }, JSON.parse(stdout_read.gets, symbolize_names: true))
+
+            @transport.close
+            stdin_write.puts(JSON.generate({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "count", arguments: {} } }))
+
+            assert(thread.join(5), "open did not return")
+            stdout_write.close
+            assert_nil(stdout_read.gets)
+            assert_equal(0, calls)
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+            [stdin_read, stdin_write, stdout_read, stdout_write].each { |io| io.close unless io.closed? }
+          end
+        end
+
+        test "send_request runs no frame that it reads after the transport was closed" do
+          calls = 0
+          @server.define_tool(name: "count") do |**|
+            calls += 1
+            Tool::Response.new([])
+          end
+          transport = @transport
+          frame = JSON.generate({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "count", arguments: {} } }) + "\n"
+          input = Object.new
+          input.define_singleton_method(:gets) do |*|
+            transport.close
+            frame
+          end
+          output = StringIO.new
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = input
+            $stdout = output
+            @transport.instance_variable_set(:@open, true)
+
+            error = assert_raises(RuntimeError) { @transport.send_request("roots/list") }
+
+            assert_equal("Transport closed while waiting for response to roots/list request.", error.message)
+            assert_equal(0, calls)
+            assert_equal(1, output.string.lines.size)
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+          end
+        end
+
         test "send_request raises when transport is closed while waiting" do
           reader, writer = IO.pipe
           output = StringIO.new
