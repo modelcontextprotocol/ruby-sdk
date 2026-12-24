@@ -2198,6 +2198,118 @@ module MCP
           other&.kill
         end
 
+        def test_listener_is_not_reopened_after_a_405_when_the_token_changes
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+          refused = stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer old" }).to_return(status: 405)
+
+          client = connect_with_ended_listener(build_refreshable_listener_provider)
+          listener = client.instance_variable_get(:@listener).thread
+          2.times { client.send_request(request: tools_list_request) }
+
+          assert_same(listener, client.instance_variable_get(:@listener).thread)
+          assert_requested(refused, times: 1)
+          assert_not_requested(reopened)
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_listener_is_reopened_after_a_405_to_the_answer_to_a_server_request
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+          request = JSON.generate(jsonrpc: "2.0", id: 7, method: "elicitation/create", params: {})
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer old" }).to_return(
+            status: 200,
+            headers: { "Content-Type" => "text/event-stream" },
+            body: "event: message\ndata: #{request}\n\n",
+          )
+          answered = stub_request(:post, @mcp_url).with(body: hash_including("id" => 7)).to_return(status: 405)
+
+          client = connect_with_ended_listener(provider)
+          assert_requested(answered)
+          refute(client.instance_variable_get(:@listener).refused)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_listener_is_reopened_after_a_405_from_the_token_storage
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          client.stubs(:sleep)
+          client.connect
+          on_next_token_read(provider) { raise Faraday::ClientError.new("storage", { status: 405 }) }
+          client.on_server_request("elicitation/create") { { action: "decline" } }
+          listener = client.instance_variable_get(:@listener)
+          wait_until { !listener.thread.alive? }
+
+          refute(listener.refused)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_a_405_is_forgotten_when_a_listener_is_started_again
+          stub_listener_mcp_session("old")
+          stub_request(:get, @mcp_url).to_return(status: 405)
+
+          client = connect_with_ended_listener(build_refreshable_listener_provider)
+          assert(client.instance_variable_get(:@listener).refused)
+          stub_request(:get, @mcp_url).to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "")
+          client.on_server_request("sampling/createMessage") { {} }
+
+          refute(client.instance_variable_get(:@listener).refused)
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_a_405_that_a_stopped_listener_records_late_is_not_held_against_the_next_session
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+          stub_request(:delete, @mcp_url).to_return(status: 200)
+
+          client = connect_with_ended_listener(provider)
+          stopped = client.instance_variable_get(:@listener)
+          client.close
+          client.connect
+          listener = client.instance_variable_get(:@listener).thread
+          wait_until { !listener.alive? }
+          stopped.refused = true
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_listener_is_not_reopened_when_another_is_refused_while_the_token_is_read
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+
+          client = connect_with_ended_listener(provider)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          other = HTTP.const_get(:Listener).new(Thread.new {}.tap(&:join), "Bearer old", true)
+          on_next_token_read(provider) { client.instance_variable_set(:@listener, other) }
+          client.send_request(request: tools_list_request)
+
+          assert_same(other, client.instance_variable_get(:@listener))
+          assert_not_requested(reopened)
+        ensure
+          client.send(:stop_listening)
+        end
+
         def test_close_forgets_the_token_the_listener_sent
           stub_listener_mcp_session("old")
           stub_request(:get, @mcp_url).to_return(status: 405)

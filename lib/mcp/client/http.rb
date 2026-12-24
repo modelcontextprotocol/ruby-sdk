@@ -285,9 +285,9 @@ module MCP
 
       # One for each listening stream, which writes to its own only: a stream that was stopped cannot change
       # what is known of the stream after it.
-      Listener = Struct.new(:thread, :authorization) do
+      Listener = Struct.new(:thread, :authorization, :refused) do
         def inspect
-          "#<#{self.class.name} thread=#{thread.inspect} authorization=#{authorization.nil? ? "nil" : "[present]"}>"
+          "#<#{self.class.name} thread=#{thread.inspect} authorization=#{authorization.nil? ? "nil" : "[present]"} refused=#{refused.inspect}>"
         end
         alias_method :to_s, :inspect
 
@@ -1115,13 +1115,14 @@ module MCP
       # Like the TypeScript and Python SDK clients, the GET is fired without waiting for it to be established.
       #
       # `resume_listening` passes `reopening` and the `authorization` it read: nothing is started when the listener
-      # that is the current one once the lock is held has sent that header already, or when there is none any more.
+      # that is the current one once the lock is held has sent that header already or was answered with 405,
+      # or when there is none any more.
       def start_listening(reopening: false, authorization: nil)
         @listener_mutex.synchronize do
           session_mark = @session_mark
           current = @listener
           next if !connected? || current&.thread&.alive?
-          next if reopening && (current.nil? || current.authorization == authorization)
+          next if reopening && (current.nil? || current.refused || current.authorization == authorization)
 
           listener = Listener.new
           listener.thread = Thread.new { listen_for_server_requests(listener) }
@@ -1142,7 +1143,7 @@ module MCP
       # the stream to answer it (e.g. a tools/call awaiting elicitation).
       def resume_listening
         listener = @listener
-        return if listener.nil? || listener.thread.alive?
+        return if listener.nil? || listener.thread.alive? || listener.refused
 
         # Reading the token goes through the application's storage, so `close` may have run by the time it returns.
         authorization = session_headers["Authorization"]
@@ -1161,23 +1162,27 @@ module MCP
       # server requests that cannot be delivered count, and stop the listener once they reach `MAX_RECONNECTION_ATTEMPTS`.
       # A 405 stops immediately without retrying, since it is the spec's answer from a server that offers no listening stream.
       def listen_for_server_requests(listener)
-        # Stays true when delivering an answer raises: the error then surfaces from the GET, although its stream did not drop.
-        answering = false
+        # Whether an error raised at this point is the GET's own. One may also come from the POST that answers
+        # a server request, which is made inside the GET although its stream did not drop, or from a token storage
+        # that is reached over HTTP.
+        get_pending = false
         stream = SSEStream.new(
           abortable: false,
           max_message_bytes: @max_message_bytes,
           on_request: lambda do |message|
-            answering = true
+            get_pending = false
             dispatch_server_request(message)
-            answering = false
+            get_pending = true
           end,
         )
         consecutive_failures = 0
 
         loop do
           begin
+            get_pending = false
             listener_headers = session_headers
             listener.authorization = listener_headers["Authorization"]
+            get_pending = true
             client.get("") do |request|
               request.headers.update(listener_headers)
               request.headers["Accept"] = SSE_ACCEPT_HEADER
@@ -1191,9 +1196,12 @@ module MCP
             # Reconnecting would let the server stream the same over-limit event again, so stop listening instead of retrying.
             break
           rescue Faraday::Error => e
-            break if e.response&.dig(:status) == 405
+            if e.response&.dig(:status) == 405
+              listener.refused = true if get_pending
+              break
+            end
 
-            if stream.received_data? && !answering
+            if stream.received_data? && get_pending
               consecutive_failures = 0
             else
               consecutive_failures += 1
@@ -1203,7 +1211,6 @@ module MCP
           end
 
           stream.reset_parser!
-          answering = false
 
           sleep(reconnection_delay_seconds(stream))
         end
