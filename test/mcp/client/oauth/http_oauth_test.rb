@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "event_stream_parser"
 require "json"
 require "webmock/minitest"
 require "faraday"
@@ -2075,6 +2076,143 @@ module MCP
           assert_equal(@auth_base, provider.tokens["issuer"])
         end
 
+        def test_listener_reopens_after_oauth_token_renewal
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+
+          client = connect_with_ended_listener(build_refreshable_listener_provider)
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client&.send(:stop_listening)
+        end
+
+        def test_listener_reopens_after_oauth_step_up
+          provider = build_step_up_provider
+          stub_step_up_authorization_server
+          stub_listener_mcp_session("initial-token")
+
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer initial-token" }, body: hash_including("method" => "tools/list"))
+            .to_return(
+              status: 403,
+              headers: {
+                "WWW-Authenticate" => %(Bearer error="insufficient_scope", scope="admin", resource_metadata="#{@prm_url}"),
+              },
+            )
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer escalated-token" }, body: hash_including("method" => "tools/list"))
+            .to_return { |request| json_rpc_response(request, tools: []) }
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer initial-token" }).to_return(status: 403)
+          reopened = stub_request(:get, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer escalated-token" })
+            .to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "")
+
+          client = connect_with_ended_listener(provider)
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client&.send(:stop_listening)
+        end
+
+        def test_listener_reopens_after_pending_authorization_is_finished
+          redirected_to = nil
+          provider = Provider.new(
+            client_metadata: { redirect_uris: ["https://app.example.com/callback"], token_endpoint_auth_method: "none" },
+            redirect_uri: "https://app.example.com/callback",
+            redirect_handler: ->(url) { redirected_to = url },
+          )
+          provider.save_client_information("client_id" => "client", "token_endpoint_auth_method" => "none")
+          provider.save_tokens("access_token" => "old", "token_type" => "Bearer")
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+
+          client = connect_with_ended_listener(provider)
+
+          assert_raises(Flow::AuthorizationPendingError) { client.send_request(request: tools_list_request) }
+          Flow.new(provider: provider).finish!(
+            server_url: @mcp_url,
+            callback_params: {
+              "code" => "code",
+              "state" => URI.decode_www_form(redirected_to.query).to_h.fetch("state"),
+              "iss" => @auth_base,
+            },
+          )
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client&.send(:stop_listening)
+        end
+
+        def test_listener_stays_ended_while_the_token_is_the_one_it_was_refused_with
+          stub_listener_mcp_session("old")
+          refused = stub_request(:get, @mcp_url).to_return(status: 401)
+          stub_request(:post, @mcp_url)
+            .with(body: hash_including("method" => "tools/list"))
+            .to_return { |request| json_rpc_response(request, tools: []) }
+
+          client = connect_with_ended_listener(build_refreshable_listener_provider)
+          listener = client.instance_variable_get(:@listener_thread)
+          2.times { client.send_request(request: tools_list_request) }
+
+          assert_same(listener, client.instance_variable_get(:@listener_thread))
+          assert_requested(refused, times: HTTP::MAX_RECONNECTION_ATTEMPTS)
+        ensure
+          client&.send(:stop_listening)
+        end
+
+        def test_listener_is_not_reopened_when_the_client_closes_while_the_token_is_read
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+          stub_request(:delete, @mcp_url).to_return(status: 200)
+
+          client = connect_with_ended_listener(provider)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          on_next_token_read(provider) { client.close }
+          client.send_request(request: tools_list_request)
+
+          assert_nil(client.instance_variable_get(:@listener_thread))
+          assert_not_requested(reopened)
+        ensure
+          client&.send(:stop_listening)
+        end
+
+        def test_listener_is_reopened_once_when_another_request_reopens_it_while_the_token_is_read
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          stub_listener_token_expiry
+
+          client = connect_with_ended_listener(provider)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          other = Thread.new { sleep }
+          on_next_token_read(provider) { client.instance_variable_set(:@listener_thread, other) }
+          client.send_request(request: tools_list_request)
+
+          assert_same(other, client.instance_variable_get(:@listener_thread))
+        ensure
+          client&.send(:stop_listening)
+          other&.kill
+        end
+
+        def test_listener_is_not_opened_by_requests_of_a_client_without_handlers
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          stub_listener_token_expiry
+
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          client.connect
+          client.send_request(request: tools_list_request)
+
+          assert_equal("new", provider.access_token)
+          assert_nil(client.instance_variable_get(:@listener_thread))
+        ensure
+          client&.send(:stop_listening)
+        end
+
         private
 
         # Stubs PRM, AS metadata, /register, and /token so a full authorization
@@ -2168,6 +2306,125 @@ module MCP
             callback_handler: -> { ["code", "state"] },
             http_client_customizer: http_client_customizer,
           )
+        end
+
+        def build_refreshable_listener_provider
+          storage = InMemoryStorage.new
+          storage.save_client_information("client_id" => "client", "token_endpoint_auth_method" => "none")
+          storage.save_tokens("access_token" => "old", "refresh_token" => "refresh", "token_type" => "Bearer")
+          Provider.new(
+            client_metadata: { redirect_uris: ["http://localhost:0/callback"], token_endpoint_auth_method: "none" },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(_url) { flunk("interactive authorization should not run") },
+            callback_handler: -> {},
+            storage: storage,
+          )
+        end
+
+        def stub_listener_oauth_refresh_server
+          json_headers = { "Content-Type" => "application/json" }
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: json_headers,
+            body: JSON.generate(resource: @mcp_url, authorization_servers: [@auth_base]),
+          )
+          stub_request(:get, "#{@auth_base}/.well-known/oauth-authorization-server").to_return(
+            status: 200,
+            headers: json_headers,
+            body: JSON.generate(
+              issuer: @auth_base,
+              authorization_endpoint: "#{@auth_base}/authorize",
+              token_endpoint: "#{@auth_base}/token",
+              response_types_supported: ["code"],
+              grant_types_supported: ["authorization_code", "refresh_token"],
+              code_challenge_methods_supported: ["S256"],
+            ),
+          )
+          stub_request(:post, "#{@auth_base}/token").to_return(
+            status: 200,
+            headers: json_headers,
+            body: JSON.generate(access_token: "new", token_type: "Bearer", refresh_token: "next"),
+          )
+        end
+
+        # The server accepts "old" for the handshake only and "new" from then on. Returns the stub of the reopened stream.
+        def stub_listener_token_expiry
+          stub_listener_mcp_session("old")
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer old" }, body: hash_including("method" => "tools/list"))
+            .to_return(status: 401, headers: { "WWW-Authenticate" => %(Bearer resource_metadata="#{@prm_url}") })
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer new" }, body: hash_including("method" => "tools/list"))
+            .to_return { |request| json_rpc_response(request, tools: []) }
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer old" }).to_return(status: 401)
+          stub_request(:get, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer new" })
+            .to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "")
+        end
+
+        # Connects a client with a handler and waits until the server's refusals have ended its listening stream.
+        def connect_with_ended_listener(provider)
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          client.stubs(:sleep)
+          client.on_server_request("elicitation/create") { { action: "decline" } }
+          client.connect
+          listener = client.instance_variable_get(:@listener_thread)
+          wait_until { !listener.alive? }
+          client
+        end
+
+        # Runs the block once, inside the next read of the access token.
+        def on_next_token_read(provider, &block)
+          provider.define_singleton_method(:access_token) do
+            hook = block
+            block = nil
+            hook&.call
+            super()
+          end
+        end
+
+        def tools_list_request
+          { jsonrpc: "2.0", id: "1", method: "tools/list" }
+        end
+
+        def times_requested(stub)
+          WebMock::RequestRegistry.instance.times_executed(stub.request_pattern)
+        end
+
+        def stub_listener_mcp_session(token)
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer #{token}" }, body: hash_including("method" => "initialize"))
+            .to_return do |request|
+              json_rpc_response(
+                request,
+                protocolVersion: "2025-11-25",
+                capabilities: {},
+                serverInfo: { name: "s", version: "1" },
+              )
+            end
+          stub_request(:post, @mcp_url)
+            .with(
+              headers: { "Authorization" => "Bearer #{token}" },
+              body: hash_including("method" => "notifications/initialized"),
+            )
+            .to_return(status: 202)
+        end
+
+        def json_rpc_response(request, result)
+          id = JSON.parse(request.body)["id"]
+          {
+            status: 200,
+            headers: { "Content-Type" => "application/json", "Mcp-Session-Id" => "session" },
+            body: JSON.generate(jsonrpc: "2.0", id: id, result: result),
+          }
+        end
+
+        def wait_until(timeout: 5)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+          until yield
+            flunk("Timed out waiting for condition") if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+            sleep(0.01)
+          end
         end
       end
     end
