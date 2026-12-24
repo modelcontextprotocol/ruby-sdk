@@ -216,6 +216,58 @@ module MCP
       assert_raises(ArgumentError) { Apps.html_contents(uri: "ui://weather/dashboard", html: "<html></html>", meta: "custom") }
     end
 
+    test ".html_resource and .html_contents refuse HTML that cannot be sent as UTF-8" do
+      document = "<html><body>caf\u00E9</body></html>"
+      # What `File.read` gives without a UTF-8 locale, what `File.binread` gives, and bytes that are no UTF-8 at all.
+      refused = [
+        document.dup.force_encoding(Encoding::US_ASCII),
+        document.b,
+        "<html>\xFF</html>".dup.force_encoding(Encoding::UTF_8),
+      ]
+      refused.each do |html|
+        error = assert_raises(ArgumentError, html.encoding.to_s) do
+          Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard", html: html)
+        end
+        assert_equal(
+          "html cannot be sent as UTF-8 text (got a String tagged #{html.encoding}); read a file with `File.read(path, encoding: \"UTF-8\")`",
+          error.message,
+        )
+        assert_raises(ArgumentError, html.encoding.to_s) { Apps.html_contents(uri: "ui://weather/dashboard", html: html) }
+      end
+    end
+
+    test ".html_resource serves HTML of every encoding that converts to UTF-8" do
+      document = "<html><body>caf\u00E9</body></html>"
+      served = [
+        document,
+        document.encode(Encoding::ISO_8859_1),
+        document.encode(Encoding::Windows_1252),
+        document.encode(Encoding::UTF_16LE),
+        "<html></html>".b,
+        "<html></html>".dup.force_encoding(Encoding::US_ASCII),
+      ]
+      served.each do |html|
+        resource = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard", html: html)
+        server = Server.new(name: "apps", resources: [resource])
+
+        response = server.handle_json(JSON.generate({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "ui://weather/dashboard" } }))
+
+        assert_equal(html.encode(Encoding::UTF_8), JSON.parse(response).dig("result", "contents", 0, "text"), html.encoding.to_s)
+      end
+    end
+
+    test ".html_resource refuses HTML from a block that cannot be sent as UTF-8 when it is read" do
+      resource = Apps.html_resource(uri: "ui://weather/dashboard", name: "dashboard") { "<html>caf\u00E9</html>".b }
+      reported = []
+      configuration = Configuration.new(exception_reporter: ->(exception, _context) { reported << exception })
+      server = Server.new(name: "apps", resources: [resource], configuration: configuration)
+
+      response = server.handle({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "ui://weather/dashboard" } })
+
+      assert_equal(-32603, response.dig(:error, :code))
+      assert(reported.any? { |exception| exception.message.include?("html cannot be sent as UTF-8 text") }, reported.map(&:message).inspect)
+    end
+
     test ".html_resource builds a class-based resource that lists and serves the template" do
       resource = Apps.html_resource(
         uri: "ui://weather/dashboard",
