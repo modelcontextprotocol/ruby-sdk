@@ -1990,6 +1990,49 @@ module MCP
         end
       end
 
+      def test_a_server_request_whose_id_holds_what_json_cannot_write_is_not_answered
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "some_tool", arguments: {} } }
+        tool_result = { jsonrpc: "2.0", id: "test_id", result: { content: [] } }
+
+        # A String that is not valid UTF-8, on its own or inside an array or an object, and a number inside an array
+        # that JSON cannot write.
+        ["\"s\xFF\"", "[\"s\xFF\"]", "{\"a\":\"s\xFF\"}", "[1e400]"].product(["ping", "elicitation/create"]).each do |id, method|
+          sse_body = "data: {\"jsonrpc\":\"2.0\",\"id\":#{id},\"method\":\"#{method}\",\"params\":{}}\n\n" \
+            "data: #{tool_result.to_json}\n\n"
+          stub_request(:post, url).with(body: request.to_json).to_return(
+            status: 200,
+            headers: { "Content-Type" => "text/event-stream" },
+            body: sse_body.b,
+          )
+
+          # Any answer would be a POST that no stub matches, which WebMock raises on.
+          response = client.send_request(request: request)
+
+          assert_equal({ "content" => [] }, response["result"], "id: #{id.b.inspect}, method: #{method}")
+        end
+      end
+
+      def test_a_server_request_whose_method_is_not_valid_utf_8_is_answered_with_method_not_found
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "some_tool", arguments: {} } }
+        tool_result = { jsonrpc: "2.0", id: "test_id", result: { content: [] } }
+        sse_body = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots\xFF/list\"}\n\n" \
+          "data: #{tool_result.to_json}\n\n"
+        stub_request(:post, url).with(body: request.to_json).to_return(
+          status: 200,
+          headers: { "Content-Type" => "text/event-stream" },
+          body: sse_body.b,
+        )
+        answer = stub_request(:post, url).with do |req|
+          body = JSON.parse(req.body)
+          body["id"] == 7 && body.dig("error", "code") == -32601 && body.dig("error", "message").start_with?("Method not found: roots")
+        end.to_return(status: 202, body: "")
+
+        response = client.send_request(request: request)
+
+        assert_equal({ "content" => [] }, response["result"])
+        assert_requested(answer)
+      end
+
       def test_send_request_skips_a_response_carrying_another_request_id
         request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "some_tool", arguments: {} } }
         other_result = { jsonrpc: "2.0", id: "other_id", result: { content: [{ type: "text", text: "other" }] } }
