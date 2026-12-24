@@ -248,7 +248,7 @@ This mode is suitable for simple tool servers that do not need server-initiated 
 
 ### Streaming Request Notifications
 
-On the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) of MCP 2026-07-28, the notifications a handler emits ride
+On the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) of MCP 2026-07-28, the progress and log notifications a handler emits ride
 the response of its own request. By default the transport collects them (up to 1,000 per request) and sends them together with
 the result once the handler returns. Set `stream_request_notifications: true` to deliver them as they are emitted instead,
 so a client sees the progress of a long-running call while it runs:

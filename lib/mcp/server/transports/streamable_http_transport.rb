@@ -558,6 +558,10 @@ module MCP
           Methods::NOTIFICATIONS_RESOURCES_LIST_CHANGED => :resourcesListChanged,
         }.freeze
 
+        # The change notifications, which a modern client receives only on a `subscriptions/listen` stream it opened.
+        CHANGE_NOTIFICATIONS = [*LISTEN_FILTER_FIELDS.keys, Methods::NOTIFICATIONS_RESOURCES_UPDATED].freeze
+        private_constant :CHANGE_NOTIFICATIONS
+
         # JSON-RPC error codes that surface as HTTP 400 on the modern path. `-32601` maps to 404
         # (disambiguating an unknown method from a legacy HTTP+SSE 404) and everything else, including internal errors,
         # stays 200, matching the Python SDK's status ladder.
@@ -747,8 +751,7 @@ module MCP
         def send_notification(method, params = nil, session_id: nil, related_request_id: nil)
           # `subscriptions/listen` streams (SEP-2575) receive matching change notifications regardless of the delivery below:
           # a resource updated by one session's tool call changed globally, so modern subscribers hear about it too.
-          # Runs before the per-request sink and the stateless guard because the listen registry does not depend on sessions,
-          # and a sink capturing the notification for its own response stream must not hide it from other subscriptions.
+          # Runs before the per-request sink and the stateless guard because the listen registry does not depend on sessions.
           # The change goes through the subscription bus rather than straight to the streams: the in-process default delivers
           # back synchronously, while an external bus also carries it to the streams other workers hold.
           # A custom bus that raises (a broker outage, say) is reported like a raising listener or unsubscribe,
@@ -784,6 +787,10 @@ module MCP
           # counted: each write waits for the peer, within `stream_write_timeout:`, so nothing accumulates here.
           sink = @mutex.synchronize { session_id && @modern_request_sinks[session_id] }
           if sink
+            # Published to the `subscriptions/listen` streams above. The response stream of a request carries only
+            # notifications that relate to that request, such as progress and log messages.
+            return true if CHANGE_NOTIFICATIONS.include?(method)
+
             return false if sink.is_a?(Array) && sink.size >= MAX_MODERN_REQUEST_NOTIFICATIONS
 
             begin
