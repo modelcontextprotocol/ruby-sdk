@@ -219,6 +219,13 @@ module MCP
         assert schema.to_h.key?(:allOf)
       end
 
+      test "rejects a root type other than object" do
+        [{ type: "array", items: { type: "string" } }, { type: "string" }, { type: ["object", "null"] }].each do |schema|
+          error = assert_raises(ArgumentError) { InputSchema.new(schema) }
+          assert_includes error.message, "Invalid JSON Schema"
+        end
+      end
+
       test "== compares two input schemas with the same properties, required fields" do
         schema1 = InputSchema.new(properties: { foo: { type: "string" } }, required: ["foo"])
         schema2 = InputSchema.new(properties: { foo: { type: "string" } }, required: ["foo"])
