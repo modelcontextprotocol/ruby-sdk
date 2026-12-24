@@ -2589,6 +2589,109 @@ module MCP
         client.close
       end
 
+      def test_listener_keeps_reconnecting_when_open_streams_drop
+        event = "id: 1\nretry: 100\ndata: \n\n"
+        open_and_drop = lambda do |socket|
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+          socket.write("#{event.bytesize.to_s(16)}\r\n#{event}\r\n")
+        end
+
+        with_listener_streams(open_and_drop) do |listener_client, opened|
+          wait_until { opened.size >= 4 }
+
+          assert_predicate(listener_client.instance_variable_get(:@listener_thread), :alive?)
+        end
+      end
+
+      def test_listener_stops_when_streams_drop_without_ever_carrying_data
+        drop_before_data = lambda do |socket|
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        end
+
+        with_listener_streams(drop_before_data) do |listener_client, opened|
+          listener = listener_client.instance_variable_get(:@listener_thread)
+          wait_until { !listener.alive? }
+
+          assert_equal(HTTP::MAX_RECONNECTION_ATTEMPTS, opened.size)
+        end
+      end
+
+      def test_listener_resets_failure_count_after_dropped_open_stream_and_stops_on_later_failures
+        event = "id: 1\nretry: 100\ndata: \n\n"
+        refuse = ->(socket) { socket.write("HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n") }
+        open_and_drop = lambda do |socket|
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+          socket.write("#{event.bytesize.to_s(16)}\r\n#{event}\r\n")
+        end
+
+        with_listener_streams(refuse, open_and_drop, refuse) do |listener_client, opened|
+          listener = listener_client.instance_variable_get(:@listener_thread)
+          wait_until { !listener.alive? }
+
+          assert_equal(4, opened.size)
+        end
+      end
+
+      def test_listener_stops_when_error_responses_carry_event_stream_data
+        error_event = "data: error\n\n"
+        error_stream = lambda do |socket|
+          socket.write("HTTP/1.1 500 Error\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+          socket.write("#{error_event.bytesize.to_s(16)}\r\n#{error_event}\r\n0\r\n\r\n")
+        end
+
+        with_listener_streams(error_stream) do |listener_client, opened|
+          listener = listener_client.instance_variable_get(:@listener_thread)
+          wait_until { !listener.alive? }
+
+          assert_equal(HTTP::MAX_RECONNECTION_ATTEMPTS, opened.size)
+        end
+      end
+
+      def test_listener_stops_when_answers_to_server_requests_cannot_be_delivered
+        request = "data: #{{ jsonrpc: "2.0", id: "e1", method: "elicitation/create", params: {} }.to_json}\n\n"
+        open_and_ask = lambda do |socket|
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+          socket.write("#{request.bytesize.to_s(16)}\r\n#{request}\r\n0\r\n\r\n")
+        end
+
+        with_listener_streams(open_and_ask, answer_status: "500 Error") do |listener_client, opened|
+          listener = listener_client.instance_variable_get(:@listener_thread)
+          wait_until { !listener.alive? }
+
+          assert_equal(HTTP::MAX_RECONNECTION_ATTEMPTS, opened.size)
+        end
+      end
+
+      def test_listener_keeps_reconnecting_when_open_streams_drop_after_an_answered_request
+        request = "data: #{{ jsonrpc: "2.0", id: "e1", method: "elicitation/create", params: {} }.to_json}\n\n"
+        open_ask_and_drop = lambda do |socket|
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+          socket.write("#{request.bytesize.to_s(16)}\r\n#{request}\r\n")
+        end
+
+        with_listener_streams(open_ask_and_drop) do |listener_client, opened|
+          wait_until { opened.size >= 4 }
+
+          assert_predicate(listener_client.instance_variable_get(:@listener_thread), :alive?)
+        end
+      end
+
+      def test_listener_keeps_reconnecting_when_open_streams_drop_after_an_undelivered_answer
+        request = "data: #{{ jsonrpc: "2.0", id: "e1", method: "elicitation/create", params: {} }.to_json}\n\n"
+        write_stream = lambda do |socket, event|
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+          socket.write("#{event.bytesize.to_s(16)}\r\n#{event}\r\n")
+        end
+        open_and_ask = ->(socket) { write_stream.call(socket, request) }
+        open_and_drop = ->(socket) { write_stream.call(socket, ": keepalive\n\n") }
+
+        with_listener_streams(open_and_ask, open_and_drop, answer_status: "500 Error") do |listener_client, opened|
+          wait_until { opened.size >= 5 }
+
+          assert_predicate(listener_client.instance_variable_get(:@listener_thread), :alive?)
+        end
+      end
+
       def test_captures_session_id_and_protocol_version_on_initialize
         stub_request(:post, url)
           .to_return(
@@ -4061,6 +4164,80 @@ module MCP
 
       def requested?(stub)
         WebMock::RequestRegistry.instance.times_executed(stub.request_pattern).positive?
+      end
+
+      # Serves each listener GET over a real loopback socket with the next entry in `streams`
+      # (repeating the last one), closing the socket afterward so truncated streams trigger
+      # real adapter disconnects. `answer_status` is the status sent for the client's
+      # answers to server requests.
+      def with_listener_streams(*streams, answer_status: "202 Accepted")
+        require "socket"
+
+        WebMock.disable!
+        server = TCPServer.new("127.0.0.1", 0)
+        opened = []
+        acceptor = Thread.new do
+          loop do
+            socket = server.accept
+            begin
+              request_line = socket.gets
+              next unless request_line
+
+              headers = {}
+              while (line = socket.gets) && line != "\r\n"
+                name, value = line.split(": ", 2)
+                headers[name.downcase] = value&.strip
+              end
+              content_length = headers["content-length"].to_i
+              body = content_length.positive? ? socket.read(content_length) : ""
+
+              if request_line.start_with?("GET")
+                stream = streams[opened.size] || streams.last
+                opened << request_line
+                stream.call(socket)
+              elsif request_line.start_with?("POST")
+                parsed = JSON.parse(body)
+                if parsed["method"] == "initialize"
+                  payload = {
+                    jsonrpc: "2.0",
+                    id: parsed["id"],
+                    result: { protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "s", version: "1" } },
+                  }.to_json
+                  socket.write(
+                    "HTTP/1.1 200 OK\r\n" \
+                      "Content-Type: application/json\r\n" \
+                      "Mcp-Session-Id: listener-session\r\n" \
+                      "Content-Length: #{payload.bytesize}\r\n" \
+                      "Connection: close\r\n\r\n#{payload}",
+                  )
+                else
+                  status = parsed.key?("method") ? "202 Accepted" : answer_status
+                  socket.write("HTTP/1.1 #{status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                end
+              elsif request_line.start_with?("DELETE")
+                socket.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+              end
+            rescue IOError, SystemCallError
+              nil
+            ensure
+              socket.close unless socket.closed?
+            end
+          end
+        rescue IOError, SystemCallError
+          nil
+        end
+
+        listener_client = HTTP.new(url: "http://127.0.0.1:#{server.addr[1]}/mcp")
+        listener_client.stubs(:sleep)
+        listener_client.connect
+        listener_client.on_server_request("elicitation/create") { { action: "decline" } }
+        yield listener_client, opened
+      ensure
+        listener_client&.close
+        acceptor&.kill
+        acceptor&.join(1)
+        server&.close unless server&.closed?
+        WebMock.enable!
       end
 
       # Builds an `HTTP` client over the Faraday test adapter for the SEP-2243 mirroring tests:

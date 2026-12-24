@@ -142,12 +142,18 @@ module MCP
           @last_event_id = nil
           @retry_ms = nil
           @response_headers = nil
+          @received_data = false
         end
 
         # Whether the server sent a SEP-1699 priming event (any event carrying an id),
         # which marks the stream as resumable after a graceful close.
         def primed?
           !@last_event_id.nil?
+        end
+
+        # Whether the current connection carried any non-error event stream bytes, comments included.
+        def received_data?
+          @received_data
         end
 
         # Faraday `on_data` streaming callback. SSE chunks are parsed incrementally;
@@ -158,6 +164,7 @@ module MCP
           proc do |chunk, _received_bytes, env|
             @response_headers ||= env.response_headers if env
             if event_stream?(env)
+              @received_data = true unless error_status?(env)
               feed(chunk)
               raise StreamAbort if @abortable && @response && !error_status?(env)
 
@@ -188,6 +195,7 @@ module MCP
         # so a partial line from the previous stream cannot corrupt the next one.
         def reset_parser!
           @parser = nil
+          @received_data = false
         end
 
         # Parses an SSE body that was delivered outside the streaming callback:
@@ -1095,16 +1103,22 @@ module MCP
         @listener_thread = nil
       end
 
-      # Reconnection semantics match the TypeScript and Python SDK clients: a stream that was established and
-      # then closed gracefully is retried indefinitely after the server's `retry:` interval (SSE semantics),
-      # while consecutive connection failures - HTTP errors and idle read timeouts both count - stop the listener
-      # once they reach `MAX_RECONNECTION_ATTEMPTS`; a successful stream in between resets the count.
+      # A stream that closed gracefully, or that dropped after it carried event stream data, is retried indefinitely
+      # after the server's `retry:` interval (SSE semantics), and resets the count of consecutive failures.
+      # HTTP errors, connections that end or time out before any event stream data arrives, and answers to
+      # server requests that cannot be delivered count, and stop the listener once they reach `MAX_RECONNECTION_ATTEMPTS`.
       # A 405 stops immediately without retrying, since it is the spec's answer from a server that offers no listening stream.
       def listen_for_server_requests
+        # Stays true when delivering an answer raises: the error then surfaces from the GET, although its stream did not drop.
+        answering = false
         stream = SSEStream.new(
           abortable: false,
           max_message_bytes: @max_message_bytes,
-          on_request: ->(message) { dispatch_server_request(message) },
+          on_request: lambda do |message|
+            answering = true
+            dispatch_server_request(message)
+            answering = false
+          end,
         )
         consecutive_failures = 0
 
@@ -1125,12 +1139,17 @@ module MCP
           rescue Faraday::Error => e
             break if e.response&.dig(:status) == 405
 
-            consecutive_failures += 1
+            if stream.received_data? && !answering
+              consecutive_failures = 0
+            else
+              consecutive_failures += 1
 
-            break if consecutive_failures >= MAX_RECONNECTION_ATTEMPTS
+              break if consecutive_failures >= MAX_RECONNECTION_ATTEMPTS
+            end
           end
 
           stream.reset_parser!
+          answering = false
 
           sleep(reconnection_delay_seconds(stream))
         end
