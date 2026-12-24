@@ -7863,6 +7863,50 @@ module MCP
           assert_equal 1, frames.last["id"]
         end
 
+        test "modern POST leaves a resource update to the subscriptions/listen streams" do
+          body = {
+            jsonrpc: "2.0",
+            method: "tools/call",
+            id: 1,
+            params: {
+              name: "update",
+              arguments: {},
+              _meta: {
+                progressToken: "tok-1",
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+              },
+            },
+          }.to_json
+
+          [false, true].each do |stream_request_notifications|
+            server = Server.new(name: "updates", capabilities: { tools: {}, resources: { subscribe: true } })
+            server.define_tool(name: "update") do |server_context:|
+              server_context.notify_resources_updated(uri: "file:///a.txt")
+              server_context.report_progress(1)
+              Tool::Response.new([{ type: "text", text: "updated" }])
+            end
+            transport = StreamableHTTPTransport.new(server, stream_request_notifications: stream_request_notifications)
+            listen_io = open_listen_stream(
+              id: "listen-1",
+              notifications: { resourceSubscriptions: ["file:///a.txt"] },
+              transport: transport,
+            )
+
+            response = transport.handle_request(modern_rack_request(body))
+            io = StringIO.new
+            stream_request_notifications ? response[2].call(io) : io.write(response[2][0])
+
+            assert_equal ["notifications/progress", nil], sse_events(io).map { |event| event["method"] }
+            assert_equal(
+              ["notifications/subscriptions/acknowledged", "notifications/resources/updated"],
+              sse_events(listen_io).map { |event| event["method"] },
+            )
+          ensure
+            transport&.close
+          end
+        end
+
         test "modern POST bounds the buffered notifications per request" do
           # The sink holds notifications in memory until the handler returns, so a handler
           # emitting in proportion to client input must not grow one request without bound.
