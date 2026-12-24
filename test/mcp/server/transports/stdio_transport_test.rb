@@ -852,6 +852,31 @@ module MCP
           end
         end
 
+        test "send_response keeps the message of another thread out of a message that is written in pieces" do
+          written = "".dup
+          started = Queue.new
+          output = StringIO.new
+          output.define_singleton_method(:puts) do |text|
+            written << text[0, text.size / 2]
+            started << true
+            sleep(0.1)
+            written << text[(text.size / 2)..-1] << "\n"
+          end
+          original_stdout = $stdout
+
+          begin
+            $stdout = output
+            first = Thread.new { @transport.send_response({ jsonrpc: "2.0", id: 1, result: { text: "x" * 100 } }) }
+            started.pop
+            second = Thread.new { @transport.send_response({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }) }
+            [first, second].each(&:join)
+          ensure
+            $stdout = original_stdout
+          end
+
+          assert_equal([1, nil], written.lines.map { |line| JSON.parse(line)["id"] })
+        end
+
         test "send_request raises when transport is closed while waiting" do
           reader, writer = IO.pipe
           output = StringIO.new

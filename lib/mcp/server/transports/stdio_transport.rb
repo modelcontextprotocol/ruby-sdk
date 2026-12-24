@@ -30,6 +30,7 @@ module MCP
           @max_line_bytes = max_line_bytes
           # The client's reply to each request `send_request` waits for, by request id; `nil` until it arrives.
           @client_replies = {}
+          @write_mutex = Mutex.new
           $stdin.set_encoding("UTF-8")
           $stdout.set_encoding("UTF-8")
         end
@@ -84,8 +85,10 @@ module MCP
 
         def send_response(message)
           json_message = message.is_a?(String) ? message : JSON.generate(message)
-          $stdout.puts(json_message)
-          $stdout.flush
+          @write_mutex.synchronize do
+            $stdout.puts(json_message)
+            $stdout.flush
+          end
         end
 
         # The error answering a frame whose handling failed. It carries the request id when the frame was
