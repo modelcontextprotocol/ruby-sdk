@@ -443,6 +443,149 @@ module MCP
         assert_equal({ "jsonrpc" => "2.0", "result" => { "tools" => [] } }, response)
       end
 
+      def test_a_modern_request_answered_with_a_json_rpc_error_in_a_400_or_404_returns_that_error
+        stub_discover
+        client.connect(mode: :modern)
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "nope" } }
+        {
+          400 => { code: -32602, message: "Invalid params", data: "Tool not found: nope" },
+          404 => { code: -32601, message: "Method not found" },
+        }.each do |status, error|
+          [{ id: "test_id" }, { id: nil }, {}].each do |id|
+            stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }.to_return(
+              status: status,
+              headers: { "Content-Type" => "application/json" },
+              body: { jsonrpc: "2.0", error: error }.merge(id).to_json,
+            )
+
+            response = client.send_request(request: request)
+
+            assert_equal(JSON.parse(error.to_json), response["error"], "status: #{status}, id: #{id.inspect}")
+          end
+        end
+      end
+
+      def test_a_client_on_a_modern_connection_raises_server_error_for_a_json_rpc_error_in_a_400
+        stub_discover
+        stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }.to_return do |req|
+          error = { code: -32602, message: "Invalid params", data: "Tool not found: nope" }
+          {
+            status: 400,
+            headers: { "Content-Type" => "application/json" },
+            body: { jsonrpc: "2.0", id: JSON.parse(req.body)["id"], error: error }.to_json,
+          }
+        end
+        mcp_client = MCP::Client.new(transport: client)
+        mcp_client.connect(mode: :modern)
+
+        error = assert_raises(MCP::Client::ServerError) { mcp_client.call_tool(name: "nope") }
+
+        assert_equal(-32602, error.code)
+        assert_equal("Invalid params", error.message)
+        assert_equal("Tool not found: nope", error.data)
+      end
+
+      def test_a_modern_request_answered_with_a_400_or_404_that_holds_no_json_rpc_error_for_it_raises_as_before
+        stub_discover
+        client.connect(mode: :modern)
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "nope" } }
+        bodies = [
+          "",
+          "Bad Request",
+          { jsonrpc: "2.0", id: "another_id", error: { code: -32602, message: "Invalid params" } }.to_json,
+          { jsonrpc: "2.0", id: "test_id", error: "Invalid params" }.to_json,
+          { jsonrpc: "2.0", id: "test_id", error: { code: "-32602", message: "Invalid params" } }.to_json,
+          { id: "test_id", error: { code: -32602, message: "Invalid params" } }.to_json,
+          { jsonrpc: "2.0", id: "test_id", result: {}, error: { code: -32602, message: "Invalid params" } }.to_json,
+          [1].to_json,
+        ]
+        { 400 => [:bad_request, "The tools/call request is invalid"], 404 => [:not_found, "The tools/call request is not found"] }.each do |status, (error_type, message)|
+          bodies.each do |body|
+            stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }.to_return(
+              status: status,
+              headers: { "Content-Type" => "application/json" },
+              body: body,
+            )
+
+            error = assert_raises(RequestHandlerError, "status: #{status}, body: #{body}") { client.send_request(request: request) }
+
+            assert_equal(message, error.message)
+            assert_equal(error_type, error.error_type)
+          end
+        end
+      end
+
+      def test_a_404_on_a_modern_request_that_carried_a_session_id_stays_the_session_expired_signal
+        # A session id the transport holds from an earlier `initialize` is still sent after a modern `connect`.
+        stub_initialize
+        client.send_request(request: { jsonrpc: "2.0", id: "init", method: "initialize", params: {} })
+        stub_discover
+        client.connect(mode: :modern)
+        assert_equal("session-abc", client.session_id)
+        stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }.to_return(
+          status: 404,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", id: "test_id", error: { code: -32601, message: "Method not found" } }.to_json,
+        )
+
+        assert_raises(SessionExpiredError) do
+          client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "nope" } })
+        end
+
+        assert_nil(client.session_id)
+      end
+
+      def test_connect_modern_names_the_json_rpc_error_of_a_discovery_refused_with_a_400
+        stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "server/discover" }.to_return do |req|
+          {
+            status: 400,
+            headers: { "Content-Type" => "application/json" },
+            body: { jsonrpc: "2.0", id: JSON.parse(req.body)["id"], error: { code: -32602, message: "Unsupported protocol version" } }.to_json,
+          }
+        end
+
+        error = assert_raises(RequestHandlerError) { client.connect(mode: :modern) }
+
+        assert_equal("Server discovery failed: Unsupported protocol version", error.message)
+        refute_predicate(client, :connected?)
+      end
+
+      def test_a_modern_error_body_is_read_from_either_form_of_a_faraday_error_response
+        stub_discover
+        client.connect(mode: :modern)
+        body = { "jsonrpc" => "2.0", "id" => "test_id", "error" => { "code" => -32602, "message" => "Invalid params" } }
+        response_object = Struct.new(:body).new(JSON.generate(body))
+        {
+          { body: JSON.generate(body) } => body,
+          { body: body } => body,
+          response_object => body,
+          nil => nil,
+          { body: (+"\xFF\xFE{").force_encoding(Encoding::UTF_16LE) } => nil,
+        }.each do |response, expected|
+          error = Faraday::BadRequestError.new("the server responded with status 400", response)
+
+          if expected.nil?
+            assert_nil(client.send(:modern_error_response, nil, error, "test_id"), response.inspect)
+          else
+            assert_equal(expected, client.send(:modern_error_response, nil, error, "test_id"), response.inspect)
+          end
+        end
+      end
+
+      def test_a_legacy_request_answered_with_a_json_rpc_error_in_a_400_raises_as_before
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/list" }
+        stub_request(:post, url).with(body: request.to_json).to_return(
+          status: 400,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", error: { code: -32600, message: "Missing session ID" } }.to_json,
+        )
+
+        error = assert_raises(RequestHandlerError) { client.send_request(request: request) }
+
+        assert_equal("The tools/list request is invalid", error.message)
+        assert_equal(:bad_request, error.error_type)
+      end
+
       def test_send_request_raises_bad_request_error
         request = {
           jsonrpc: "2.0",

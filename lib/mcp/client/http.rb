@@ -495,6 +495,9 @@ module MCP
             error_type: :internal_error,
           )
         rescue Faraday::BadRequestError => e
+          error_response = modern_error_response(stream, e, request_id)
+          return error_response if error_response
+
           raise RequestHandlerError.new(
             "The #{method} request is invalid",
             { method: method, params: params },
@@ -538,6 +541,10 @@ module MCP
             original_error: e,
           )
         rescue Faraday::ResourceNotFound => e
+          # A request that carried a session id reads a 404 as the end of that session, whatever its body.
+          error_response = modern_error_response(stream, e, request_id) unless @session_id
+          return error_response if error_response
+
           # Per spec, 404 is the session-expired signal only when the request
           # actually carried an `Mcp-Session-Id`. A 404 without a session attached
           # (e.g. wrong URL or a stateless server) surfaces as a generic not-found.
@@ -1196,6 +1203,32 @@ module MCP
         raise LoadError, "The 'faraday' gem is required to use the MCP client HTTP transport. " \
           "Add it to your Gemfile: gem 'faraday', '>= 2.0'" \
           "See https://rubygems.org/gems/faraday for more details."
+      end
+
+      # The JSON-RPC error a 2026-07-28 server sends as the body of a 400 or a 404, to be returned as the response
+      # of the request. `nil` when the body is not such an error for this request, which leaves the status to speak.
+      def modern_error_response(stream, error, request_id)
+        return unless modern? && request_id
+
+        text = stream && !stream.buffer.empty? ? stream.buffer : error_response_body(error)
+        body = text.is_a?(String) ? JSON.parse(text) : text
+        return unless body.is_a?(Hash) && JsonRpcHandler.valid_version?(body["jsonrpc"]) && !body.key?("result")
+        return unless body["error"].is_a?(Hash) && body["error"]["code"].is_a?(Integer)
+
+        # A server that refused the request before it read the id answers with `null`, or with no id.
+        return unless body["id"].nil? || body["id"] == request_id
+
+        body
+      rescue JSON::ParserError, EncodingError
+        nil
+      end
+
+      # A middleware raises with the response as a Hash; a customizer's may hand over the `Faraday::Response` itself.
+      def error_response_body(error)
+        response = error.response
+        return response[:body] if response.is_a?(Hash)
+
+        response.body if response.respond_to?(:body)
       end
 
       # Determines the logical JSON-RPC body of the exchange after the POST stream finished
