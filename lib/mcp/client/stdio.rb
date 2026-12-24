@@ -553,12 +553,16 @@ module MCP
         # A frame carrying `method` is a request or notification, never the awaited response,
         # whatever its id says: JSON-RPC id spaces are per sender, so a server-chosen ping id
         # may legitimately collide with the awaited one. Pings are answered;
-        # other server-to-client requests over stdio stay unsupported as documented,
-        # and notifications carry no id.
+        # other server-to-client requests over stdio stay unsupported as documented and are refused,
+        # so that the server does not wait for an answer; notifications carry no id.
         if parsed.is_a?(Hash) && parsed.key?("method")
           # A JSON-RPC id is a String or a Number, and `jsonrpc` is "2.0"; the reference SDKs reject
-          # other shapes at schema validation, so a ping carrying one is skipped rather than echoed back.
-          answer_ping(parsed) if answerable_ping?(parsed)
+          # other shapes at schema validation, so a request carrying one is skipped rather than echoed back.
+          if answerable_ping?(parsed)
+            answer_ping(parsed)
+          elsif answerable_request?(parsed)
+            refuse_server_request(parsed)
+          end
           return
         end
 
@@ -600,7 +604,20 @@ module MCP
       end
 
       def answerable_ping?(parsed)
-        parsed["method"] == MCP::Methods::PING && json_rpc_id?(parsed["id"]) && JsonRpcHandler.valid_version?(parsed["jsonrpc"])
+        parsed["method"] == MCP::Methods::PING && answerable_request?(parsed)
+      end
+
+      def answerable_request?(parsed)
+        json_rpc_id?(parsed["id"]) && JsonRpcHandler.valid_version?(parsed["jsonrpc"])
+      end
+
+      def refuse_server_request(parsed)
+        error = { code: JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND, message: "Method not found" }
+        @write_mutex.synchronize do
+          write_message({ jsonrpc: JsonRpcHandler::Version::V2_0, id: parsed["id"], error: error })
+        end
+      rescue RequestHandlerError
+        # Best effort, as for a pong.
       end
 
       # An id the pong could not write back is skipped too: a String that is not valid UTF-8,

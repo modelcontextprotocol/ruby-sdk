@@ -79,9 +79,9 @@ The stdio transport automatically handles:
 - Answering server `ping` requests; see [Answering Server Pings](/client/ping/#answering-server-pings)
 
 {: .note }
-> `ping` is the only server-to-client request answered over stdio. A wire-level `elicitation/create`
-> or `sampling/createMessage` is ignored on this transport, so a server that sends one waits for an answer
-> that never comes; use Streamable HTTP for those, as described below. The SEP-2322 `input_required` route,
+> `ping` is the only server-to-client request served over stdio. A wire-level `elicitation/create`,
+> `sampling/createMessage` or `roots/list` is answered with `-32601` Method not found on this transport,
+> as soon as the client reads it, which it does while it waits for a response; use Streamable HTTP for those, as described below. The SEP-2322 `input_required` route,
 > which is how the modern lifecycle asks for the same input, works on every transport, so `on_elicitation`
 > and `on_sampling` handlers still fire over stdio; see [Multi Round-Trip Requests](/client/mrtr/).
 
