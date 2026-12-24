@@ -2906,6 +2906,43 @@ module MCP
           assert_match(/Token endpoint response is not a JSON object/i, error.message)
         end
 
+        def test_run_refuses_a_token_response_without_an_access_token_that_is_a_token
+          state_holder = {}
+          provider_options = {
+            client_metadata: {
+              redirect_uris: ["http://localhost:0/callback"],
+              grant_types: ["authorization_code"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
+            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+          }
+
+          # A line break would be sent as part of the `Authorization` header, and JSON keeps bytes that are not valid UTF-8.
+          members = ["\"secret\\r\\nmore\"", "\"secret\xFF\"", "\"\"", "5", "[\"secret\"]", "null"].map do |access_token|
+            "\"access_token\":#{access_token},"
+          end
+
+          # RFC 6749 Section 5.1 requires the member, so a response without it is refused the same way.
+          [*members, ""].each do |access_token|
+            stub_request(:post, "#{@auth_base}/token").to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: "{#{access_token}\"token_type\":\"Bearer\"}".b,
+            )
+            provider = Provider.new(**provider_options)
+
+            error = assert_raises(Flow::AuthorizationError, access_token.b.inspect) do
+              Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_equal("Token endpoint response has no `access_token` that is a valid token.", error.message)
+            assert_nil(provider.tokens)
+          end
+        end
+
         def test_run_treats_whitespace_only_stored_client_id_as_unregistered
           # `"   "` (whitespace only) is just as meaningless as `""`.
           # The check on stored client_information must trigger DCR rather than
