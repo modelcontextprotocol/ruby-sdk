@@ -490,7 +490,7 @@ module MCP
         REQUIRED_POST_ACCEPT_TYPES_SSE = ["application/json", "text/event-stream"].freeze
         REQUIRED_POST_ACCEPT_TYPES_JSON = ["application/json"].freeze
         REQUIRED_GET_ACCEPT_TYPES = ["text/event-stream"].freeze
-        STREAM_WRITE_ERRORS = [IOError, Errno::EPIPE, Errno::ECONNRESET].freeze
+        STREAM_WRITE_ERRORS = [IOError, SystemCallError].freeze
 
         # Raised from a write the transport pushes onto an SSE stream when it has not finished within `stream_write_timeout:` seconds.
         # An `IOError`, so every path that drops a stream on a failed write drops this one the same way.
