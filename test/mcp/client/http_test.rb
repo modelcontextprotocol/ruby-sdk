@@ -1246,7 +1246,7 @@ module MCP
         client.expects(:sleep).with(HTTP::MIN_RECONNECTION_DELAY_MS / 1000.0).at_least_once
         client.connect
         client.on_server_request("elicitation/create") { { action: "decline" } }
-        listener = client.instance_variable_get(:@listener_thread)
+        listener = client.instance_variable_get(:@listener).thread
 
         wait_until { !listener.alive? }
       ensure
@@ -2537,7 +2537,7 @@ module MCP
         client.stubs(:sleep)
         client.connect
         client.on_server_request("elicitation/create") { { action: "decline" } }
-        listener = client.instance_variable_get(:@listener_thread)
+        listener = client.instance_variable_get(:@listener).thread
 
         wait_until { !listener.alive? }
 
@@ -2560,7 +2560,7 @@ module MCP
         client.stubs(:sleep)
         client.connect
         client.on_server_request("elicitation/create") { { action: "decline" } }
-        listener = client.instance_variable_get(:@listener_thread)
+        listener = client.instance_variable_get(:@listener).thread
 
         wait_until { !listener.alive? }
 
@@ -2580,7 +2580,7 @@ module MCP
         client.stubs(:sleep)
         client.connect
         client.on_server_request("elicitation/create") { { action: "decline" } }
-        listener = client.instance_variable_get(:@listener_thread)
+        listener = client.instance_variable_get(:@listener).thread
 
         wait_until { !listener.alive? }
 
@@ -2599,7 +2599,7 @@ module MCP
         with_listener_streams(open_and_drop) do |listener_client, opened|
           wait_until { opened.size >= 4 }
 
-          assert_predicate(listener_client.instance_variable_get(:@listener_thread), :alive?)
+          assert_predicate(listener_client.instance_variable_get(:@listener).thread, :alive?)
         end
       end
 
@@ -2609,7 +2609,7 @@ module MCP
         end
 
         with_listener_streams(drop_before_data) do |listener_client, opened|
-          listener = listener_client.instance_variable_get(:@listener_thread)
+          listener = listener_client.instance_variable_get(:@listener).thread
           wait_until { !listener.alive? }
 
           assert_equal(HTTP::MAX_RECONNECTION_ATTEMPTS, opened.size)
@@ -2625,7 +2625,7 @@ module MCP
         end
 
         with_listener_streams(refuse, open_and_drop, refuse) do |listener_client, opened|
-          listener = listener_client.instance_variable_get(:@listener_thread)
+          listener = listener_client.instance_variable_get(:@listener).thread
           wait_until { !listener.alive? }
 
           assert_equal(4, opened.size)
@@ -2640,7 +2640,7 @@ module MCP
         end
 
         with_listener_streams(error_stream) do |listener_client, opened|
-          listener = listener_client.instance_variable_get(:@listener_thread)
+          listener = listener_client.instance_variable_get(:@listener).thread
           wait_until { !listener.alive? }
 
           assert_equal(HTTP::MAX_RECONNECTION_ATTEMPTS, opened.size)
@@ -2655,7 +2655,7 @@ module MCP
         end
 
         with_listener_streams(open_and_ask, answer_status: "500 Error") do |listener_client, opened|
-          listener = listener_client.instance_variable_get(:@listener_thread)
+          listener = listener_client.instance_variable_get(:@listener).thread
           wait_until { !listener.alive? }
 
           assert_equal(HTTP::MAX_RECONNECTION_ATTEMPTS, opened.size)
@@ -2672,7 +2672,7 @@ module MCP
         with_listener_streams(open_ask_and_drop) do |listener_client, opened|
           wait_until { opened.size >= 4 }
 
-          assert_predicate(listener_client.instance_variable_get(:@listener_thread), :alive?)
+          assert_predicate(listener_client.instance_variable_get(:@listener).thread, :alive?)
         end
       end
 
@@ -2688,7 +2688,7 @@ module MCP
         with_listener_streams(open_and_ask, open_and_drop, answer_status: "500 Error") do |listener_client, opened|
           wait_until { opened.size >= 5 }
 
-          assert_predicate(listener_client.instance_variable_get(:@listener_thread), :alive?)
+          assert_predicate(listener_client.instance_variable_get(:@listener).thread, :alive?)
         end
       end
 

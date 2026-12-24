@@ -283,6 +283,20 @@ module MCP
       end
       private_constant :SSEStream
 
+      # One for each listening stream, which writes to its own only: a stream that was stopped cannot change
+      # what is known of the stream after it.
+      Listener = Struct.new(:thread, :authorization) do
+        def inspect
+          "#<#{self.class.name} thread=#{thread.inspect} authorization=#{authorization.nil? ? "nil" : "[present]"}>"
+        end
+        alias_method :to_s, :inspect
+
+        def pretty_print(printer)
+          printer.text(inspect)
+        end
+      end
+      private_constant :Listener
+
       attr_reader :url, :session_id, :protocol_version, :server_info, :oauth
 
       def initialize(
@@ -340,8 +354,9 @@ module MCP
         @server_info = nil
         @connected = false
         @server_request_handlers = {}
-        @listener_thread = nil
-        @listener_authorization = nil
+        @session_mark = Object.new
+        @listener = nil
+        @listener_mutex = Mutex.new
         @modern_client_info = nil
         @modern_capabilities = nil
         @mcp_param_declarations = {}
@@ -1083,22 +1098,42 @@ module MCP
       end
 
       def clear_session
-        stop_listening
+        # In this order: a start that reads the new mark then finds the session closed, and one that read the mark before
+        # finds it replaced.
+        @connected = false
+        @session_mark = Object.new
         @session_id = nil
         @protocol_version = nil
         @server_info = nil
-        @connected = false
         @modern_client_info = nil
         @modern_capabilities = nil
+        stop_listening
       end
 
       # Opens the standalone GET SSE listening stream on a background thread so server-to-client requests
       # can arrive while the main thread is blocked on its own request (e.g. a tools/call awaiting elicitation).
       # Like the TypeScript and Python SDK clients, the GET is fired without waiting for it to be established.
-      def start_listening
-        return if @listener_thread&.alive?
+      #
+      # `resume_listening` passes `reopening` and the `authorization` it read: nothing is started when the listener
+      # that is the current one once the lock is held has sent that header already, or when there is none any more.
+      def start_listening(reopening: false, authorization: nil)
+        @listener_mutex.synchronize do
+          session_mark = @session_mark
+          current = @listener
+          next if !connected? || current&.thread&.alive?
+          next if reopening && (current.nil? || current.authorization == authorization)
 
-        @listener_thread = Thread.new { listen_for_server_requests }
+          listener = Listener.new
+          listener.thread = Thread.new { listen_for_server_requests(listener) }
+          @listener = listener
+
+          # `close` takes no lock, since it may run in a signal handler, so it may have come in at any point since the mark was read,
+          # and a `connect` may have followed it: the listener is then one of a session that has ended.
+          unless @session_mark.equal?(session_mark)
+            listener.thread.kill
+            @listener = nil
+          end
+        end
       end
 
       # Reopens a listening stream that ended while the access token was another one: the listener cannot renew a token,
@@ -1106,16 +1141,18 @@ module MCP
       # renewed the token (its own OAuth flow, or `Flow#finish!`), and before the request goes out, because the server may need
       # the stream to answer it (e.g. a tools/call awaiting elicitation).
       def resume_listening
-        return unless @listener_thread
+        listener = @listener
+        return if listener.nil? || listener.thread.alive?
 
         # Reading the token goes through the application's storage, so `close` may have run by the time it returns.
-        token_changed = session_headers["Authorization"] != @listener_authorization
-        start_listening if token_changed && connected?
+        authorization = session_headers["Authorization"]
+        start_listening(reopening: true, authorization: authorization) if authorization != listener.authorization
       end
 
       def stop_listening
-        @listener_thread&.kill
-        @listener_thread = nil
+        listener = @listener
+        @listener = nil
+        listener&.thread&.kill
       end
 
       # A stream that closed gracefully, or that dropped after it carried event stream data, is retried indefinitely
@@ -1123,7 +1160,7 @@ module MCP
       # HTTP errors, connections that end or time out before any event stream data arrives, and answers to
       # server requests that cannot be delivered count, and stop the listener once they reach `MAX_RECONNECTION_ATTEMPTS`.
       # A 405 stops immediately without retrying, since it is the spec's answer from a server that offers no listening stream.
-      def listen_for_server_requests
+      def listen_for_server_requests(listener)
         # Stays true when delivering an answer raises: the error then surfaces from the GET, although its stream did not drop.
         answering = false
         stream = SSEStream.new(
@@ -1140,7 +1177,7 @@ module MCP
         loop do
           begin
             listener_headers = session_headers
-            @listener_authorization = listener_headers["Authorization"]
+            listener.authorization = listener_headers["Authorization"]
             client.get("") do |request|
               request.headers.update(listener_headers)
               request.headers["Accept"] = SSE_ACCEPT_HEADER

@@ -2155,10 +2155,10 @@ module MCP
             .to_return { |request| json_rpc_response(request, tools: []) }
 
           client = connect_with_ended_listener(build_refreshable_listener_provider)
-          listener = client.instance_variable_get(:@listener_thread)
+          listener = client.instance_variable_get(:@listener).thread
           2.times { client.send_request(request: tools_list_request) }
 
-          assert_same(listener, client.instance_variable_get(:@listener_thread))
+          assert_same(listener, client.instance_variable_get(:@listener).thread)
           assert_requested(refused, times: HTTP::MAX_RECONNECTION_ATTEMPTS)
         ensure
           client&.send(:stop_listening)
@@ -2175,7 +2175,7 @@ module MCP
           on_next_token_read(provider) { client.close }
           client.send_request(request: tools_list_request)
 
-          assert_nil(client.instance_variable_get(:@listener_thread))
+          assert_nil(client.instance_variable_get(:@listener))
           assert_not_requested(reopened)
         ensure
           client&.send(:stop_listening)
@@ -2189,13 +2189,288 @@ module MCP
           client = connect_with_ended_listener(provider)
           provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
           other = Thread.new { sleep }
-          on_next_token_read(provider) { client.instance_variable_set(:@listener_thread, other) }
+          on_next_token_read(provider) { client.instance_variable_set(:@listener, HTTP.const_get(:Listener).new(other)) }
           client.send_request(request: tools_list_request)
 
-          assert_same(other, client.instance_variable_get(:@listener_thread))
+          assert_same(other, client.instance_variable_get(:@listener).thread)
         ensure
           client&.send(:stop_listening)
           other&.kill
+        end
+
+        def test_close_forgets_the_token_the_listener_sent
+          stub_listener_mcp_session("old")
+          stub_request(:get, @mcp_url).to_return(status: 405)
+          stub_request(:delete, @mcp_url).to_return(status: 200)
+
+          client = connect_with_ended_listener(build_refreshable_listener_provider)
+          assert_equal("Bearer old", client.instance_variable_get(:@listener).authorization)
+          client.close
+
+          assert_nil(client.instance_variable_get(:@listener))
+        end
+
+        def test_close_takes_no_lock_so_that_it_can_run_in_a_signal_handler
+          stub_listener_mcp_session("old")
+          stub_request(:get, @mcp_url).to_return(status: 405)
+          stub_request(:delete, @mcp_url).to_return(status: 200)
+          client = connect_with_ended_listener(build_refreshable_listener_provider)
+
+          client.instance_variable_get(:@listener_mutex).synchronize do
+            assert(Thread.new { client.close }.join(5), "close waited for the lock")
+          end
+
+          refute_predicate(client, :connected?)
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_a_listener_started_while_the_client_closes_is_stopped
+          stub_listener_mcp_session("old")
+          stub_request(:delete, @mcp_url).to_return(status: 200)
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+          client.connect
+          client.define_singleton_method(:listen_for_server_requests) { |_listener| sleep }
+          # `close` comes in right after the start has seen the client connected.
+          calls = 0
+          client.define_singleton_method(:connected?) do
+            calls += 1
+            close if calls == 1
+            calls == 1 || super()
+          end
+
+          client.send(:start_listening)
+
+          assert_nil(client.instance_variable_get(:@listener))
+          refute(client.method(:connected?).super_method.call)
+        end
+
+        def test_a_listener_started_while_close_stops_the_one_before_it_is_stopped
+          stub_listener_mcp_session("old")
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+          client.connect
+          client.define_singleton_method(:listen_for_server_requests) { |_listener| sleep }
+          in_kill = Queue.new
+          release = Queue.new
+          ended = Object.new
+          ended.define_singleton_method(:alive?) { false }
+          ended.define_singleton_method(:kill) do
+            in_kill << true
+            release.pop
+          end
+          client.instance_variable_set(:@listener, HTTP.const_get(:Listener).new(ended))
+          # `close` is stopping the listener that ended when the start comes in, and goes on once the new one is made.
+          closer = nil
+          client.define_singleton_method(:connected?) do
+            closer = Thread.new { clear_session }
+            in_kill.pop
+            true
+          end
+          listener = HTTP.const_get(:Listener).new
+          listener.define_singleton_method(:thread=) do |thread|
+            super(thread)
+            release << true
+            closer.join
+          end
+          HTTP.const_get(:Listener).stubs(:new).returns(listener)
+
+          client.send(:start_listening)
+
+          assert(listener.thread.join(5), "the listener was left running")
+          assert_nil(client.instance_variable_get(:@listener))
+        ensure
+          listener&.thread&.kill
+        end
+
+        def test_a_listener_started_between_a_close_and_a_connect_is_stopped
+          stub_listener_mcp_session("old")
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+          client.connect
+          client.define_singleton_method(:listen_for_server_requests) { |_listener| sleep }
+          calls = 0
+          client.define_singleton_method(:connected?) do
+            calls += 1
+            clear_session if calls == 1
+            calls == 1 || super()
+          end
+          listener = HTTP.const_get(:Listener).new
+          listener.define_singleton_method(:thread=) do |thread|
+            super(thread)
+            client.instance_variable_set(:@connected, true)
+          end
+          HTTP.const_get(:Listener).stubs(:new).returns(listener)
+
+          client.send(:start_listening)
+
+          assert(listener.thread.join(5), "the listener was left running")
+          assert_nil(client.instance_variable_get(:@listener))
+        ensure
+          listener&.thread&.kill
+        end
+
+        def test_a_request_starts_the_listener_that_an_earlier_one_could_not_make_a_thread_for
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+
+          client = connect_with_ended_listener(provider)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          Thread.stubs(:new).raises(ThreadError, "can't create Thread")
+          assert_raises(ThreadError) { client.send(:resume_listening) }
+          Thread.unstub(:new)
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          Thread.unstub(:new)
+          client.send(:stop_listening)
+        end
+
+        def test_a_listener_whose_thread_is_made_after_a_close_and_a_connect_is_stopped
+          stub_listener_mcp_session("old")
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+          client.connect
+          client.define_singleton_method(:listen_for_server_requests) { |_listener| sleep }
+          listener = HTTP.const_get(:Listener).new
+          listener.define_singleton_method(:thread=) do |thread|
+            super(thread)
+            client.send(:clear_session)
+            client.instance_variable_set(:@connected, true)
+          end
+          HTTP.const_get(:Listener).stubs(:new).returns(listener)
+
+          client.send(:start_listening)
+
+          assert(listener.thread.join(5), "the listener was left running")
+          assert_nil(client.instance_variable_get(:@listener))
+        ensure
+          listener&.thread&.kill
+        end
+
+        def test_a_listener_does_not_show_the_token_it_sent
+          listener = HTTP.const_get(:Listener).new(nil, "Bearer secret")
+
+          refute_includes(listener.inspect, "secret")
+          refute_includes(listener.to_s, "secret")
+          require "pp"
+          refute_includes(listener.pretty_inspect, "secret")
+          assert_includes(listener.inspect, "authorization=[present]")
+        end
+
+        def test_close_in_a_handler_on_the_listener_forgets_the_token_the_listener_sent
+          stub_listener_mcp_session("old")
+          stub_request(:delete, @mcp_url).to_return(status: 200)
+          request = JSON.generate(jsonrpc: "2.0", id: 7, method: "elicitation/create", params: {})
+          stub_request(:get, @mcp_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "text/event-stream" },
+            body: "event: message\ndata: #{request}\n\n",
+          )
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+          client.stubs(:sleep)
+          client.on_server_request("elicitation/create") do
+            client.close
+            { action: "decline" }
+          end
+          listener = HTTP.const_get(:Listener).new
+          HTTP.const_get(:Listener).stubs(:new).returns(listener)
+          client.connect
+
+          assert(listener.thread.join(5), "the listener went on")
+          refute_predicate(client, :connected?)
+          assert_nil(client.instance_variable_get(:@listener))
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_listener_is_not_reopened_when_another_has_sent_the_new_token_and_ended_while_the_token_is_read
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+
+          client = connect_with_ended_listener(provider)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          other = HTTP.const_get(:Listener).new(Thread.new {}.tap(&:join), "Bearer new")
+          on_next_token_read(provider) { client.instance_variable_set(:@listener, other) }
+          client.send_request(request: tools_list_request)
+
+          assert_same(other, client.instance_variable_get(:@listener))
+          assert_not_requested(reopened)
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_listener_is_reopened_when_another_has_sent_the_old_token_and_ended_while_the_token_is_read
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          reopened = stub_listener_token_expiry
+
+          client = connect_with_ended_listener(provider)
+          provider.save_tokens("access_token" => "new", "token_type" => "Bearer")
+          other = HTTP.const_get(:Listener).new(Thread.new {}.tap(&:join), "Bearer old")
+          on_next_token_read(provider) { client.instance_variable_set(:@listener, other) }
+          client.send_request(request: tools_list_request)
+
+          wait_until { times_requested(reopened).positive? }
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_a_request_reads_the_token_once_while_the_listener_is_alive
+          provider = build_refreshable_listener_provider
+          stub_listener_mcp_session("old")
+          stub_request(:post, @mcp_url)
+            .with(body: hash_including("method" => "tools/list"))
+            .to_return { |request| json_rpc_response(request, tools: []) }
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          client.define_singleton_method(:listen_for_server_requests) { |_listener| sleep }
+          client.on_server_request("elicitation/create") { { action: "decline" } }
+          client.connect
+          reads = 0
+          provider.define_singleton_method(:access_token) do
+            reads += 1
+            super()
+          end
+          client.send_request(request: tools_list_request)
+
+          assert_equal(1, reads)
+        ensure
+          client.send(:stop_listening)
+        end
+
+        def test_a_start_waits_for_the_one_that_is_under_way_and_starts_no_second_listener
+          stub_listener_mcp_session("old")
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+          client.connect
+          started = Queue.new
+          client.define_singleton_method(:listen_for_server_requests) do |_listener|
+            started << true
+            sleep
+          end
+          under_way = Queue.new
+          release = Queue.new
+          calls = 0
+          client.define_singleton_method(:connected?) do
+            calls += 1
+            if calls == 1
+              under_way << true
+              release.pop
+            end
+            super()
+          end
+
+          first = Thread.new { client.send(:start_listening) }
+          Timeout.timeout(5) { under_way.pop }
+          second = Thread.new { client.send(:start_listening) }
+          assert_nil(second.join(0.2), "the second start did not wait")
+          release << true
+          [first, second].each(&:join)
+          wait_until { started.size.positive? }
+
+          assert_equal(1, started.size)
+        ensure
+          release&.push(true)
+          client.send(:stop_listening)
         end
 
         def test_listener_is_not_opened_by_requests_of_a_client_without_handlers
@@ -2208,7 +2483,7 @@ module MCP
           client.send_request(request: tools_list_request)
 
           assert_equal("new", provider.access_token)
-          assert_nil(client.instance_variable_get(:@listener_thread))
+          assert_nil(client.instance_variable_get(:@listener))
         ensure
           client&.send(:stop_listening)
         end
@@ -2368,7 +2643,7 @@ module MCP
           client.stubs(:sleep)
           client.on_server_request("elicitation/create") { { action: "decline" } }
           client.connect
-          listener = client.instance_variable_get(:@listener_thread)
+          listener = client.instance_variable_get(:@listener).thread
           wait_until { !listener.alive? }
           client
         end
