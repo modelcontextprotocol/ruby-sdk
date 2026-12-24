@@ -7,6 +7,10 @@ module MCP
     class << self
       NOT_SET = Object.new
 
+      # A `..` segment or a NUL, plain or percent-encoded, in the UTF-8 bytes of a URI.
+      TRAVERSAL = %r{(?:\A|[/\\]|%2f|%5c)(?:\.|%2e){2}(?:[/\\]|%2f|%5c|\z)|\0|%00}in.freeze
+      private_constant :TRAVERSAL
+
       # Variable names are restricted to identifiers, so RFC 6570 operator expressions (e.g. `{?query}`)
       # stay literal and never match.
       VARIABLE_PATTERN = /\{([A-Za-z_]\w*)\}/.freeze
@@ -121,8 +125,9 @@ module MCP
       # Matches a concrete URI against the template's simple RFC 6570 level-1 `{var}` expressions.
       # Returns a symbol-keyed Hash of variable values, or `nil` if the URI does not match.
       # Variables match one or more characters excluding `/`, and values are not percent-decoded.
+      # A URI that holds a `..` segment or a NUL, plain or percent-encoded, matches nothing.
       #
-      # The match is the one the pattern `\A` + literals with `(?<var>[^/]+)` for each variable + `\z` finds, each variable
+      # Any other match is the one the pattern `\A` + literals with `(?<var>[^/]+)` for each variable + `\z` finds, each variable
       # taking as much as it can from left to right, but it is computed without a backtracking search. Two variables in
       # one path segment, as in `{name}.{ext}`, leave that search many ways to split a long run of the separator, and on
       # Ruby before 3.2, whose engine does not memoize, a `resources/read` for such a URI kept the whole process busy
@@ -163,8 +168,11 @@ module MCP
           position = position_after
         end
 
+        return unless position == uri.length
+        return if path_traversal?(uri)
+
         # A name used twice keeps the value of its last occurrence, as a named group does.
-        names.zip(values).to_h if position == uri.length
+        names.zip(values).to_h
       end
 
       def define(uri_template: nil, name: nil, title: nil, description: nil, icons: [], mime_type: nil, annotations: nil, meta: nil, &block)
@@ -182,6 +190,18 @@ module MCP
       end
 
       private
+
+      # The whole URI is looked at, since two values, or a literal and a value, can make up a `..` segment.
+      # The bytes are those of UTF-8, in which no byte of a longer character is a separator.
+      def path_traversal?(uri)
+        TRAVERSAL.match?(utf8_bytes(uri))
+      end
+
+      def utf8_bytes(uri)
+        uri.encode(Encoding::UTF_8).b
+      rescue EncodingError
+        uri.b
+      end
 
       # The template as `[literals, names]`: the literal texts around the variables, one more than there are variables,
       # and the variable names as symbols.

@@ -244,7 +244,8 @@ module MCP
         scrambled = Array.new(random.rand(0..12)) { alphabet.sample(random: random) }.join
 
         [filled, scrambled].each do |uri|
-          expected = pattern.match(uri)&.named_captures&.transform_keys(&:to_sym)
+          match = pattern.match(uri)
+          expected = match.named_captures.transform_keys(&:to_sym) if match && !uri.split("/").include?("..")
 
           if expected.nil?
             assert_nil(template_class.match_uri(uri), "#{template.inspect} on #{uri.inspect}")
@@ -272,6 +273,37 @@ module MCP
       assert_nil UserProfileTemplate.match_uri(42)
       assert_nil UserProfileTemplate.match_uri(nil)
       assert_nil UserProfileTemplate.match_uri("users://4\xFF/profile".dup.force_encoding(Encoding::UTF_8))
+    end
+
+    test ".match_uri matches no URI whose value holds a dot-dot segment or a NUL, also percent-encoded" do
+      template = ResourceTemplate.define(uri_template: "file:///docs/{dir}/{name}", name: "doc")
+
+      ["..", "%2e%2e", "%2E.", "..%2Fetc", "a%2F..%2Fb", "..%5Cetc", "a%00", "a\u0000b"].each do |value|
+        assert_nil(template.match_uri("file:///docs/#{value}/a.txt"), value)
+        assert_nil(template.match_uri("file:///docs/sub/#{value}"), value)
+      end
+    end
+
+    test ".match_uri matches no URI whose dot-dot segment is made of two values, or of a literal and a value" do
+      assert_nil(ResourceTemplate.define(uri_template: "f:///d/{a}{b}/{c}", name: "t").match_uri("f:///d/../x"))
+      assert_nil(ResourceTemplate.define(uri_template: "f:///d/.{dir}/{c}", name: "t").match_uri("f:///d/../x"))
+      assert_nil(ResourceTemplate.define(uri_template: "f:///d/{name}.{ext}", name: "t").match_uri("f:///d/..%2Fx"))
+    end
+
+    test ".match_uri reads a URI in another encoding by its characters" do
+      template = ResourceTemplate.define(uri_template: "f:/{x}", name: "t")
+      value = "\u30BD..".encode("Windows-31J")
+
+      assert_equal({ x: value }, template.match_uri("f:/".encode("Windows-31J") + value))
+      refute_respond_to(ResourceTemplate, :path_traversal?)
+    end
+
+    test ".match_uri keeps a value with dots or an encoded separator that climbs nowhere" do
+      template = ResourceTemplate.define(uri_template: "file:///docs/{dir}/{name}", name: "doc")
+
+      [".", "...", "a..b", "..a", "a%2Fb", "%E3%81%82", "%zz", "%"].each do |value|
+        assert_equal({ dir: value, name: "a.txt" }, template.match_uri("file:///docs/#{value}/a.txt"), value)
+      end
     end
 
     test ".match_uri returns nil when uri_template is not set" do
