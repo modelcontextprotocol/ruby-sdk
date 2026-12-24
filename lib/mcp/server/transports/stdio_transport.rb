@@ -98,6 +98,14 @@ module MCP
           response
         end
 
+        SUBSCRIPTION_NOTIFICATIONS = [
+          Methods::NOTIFICATIONS_TOOLS_LIST_CHANGED,
+          Methods::NOTIFICATIONS_PROMPTS_LIST_CHANGED,
+          Methods::NOTIFICATIONS_RESOURCES_LIST_CHANGED,
+          Methods::NOTIFICATIONS_RESOURCES_UPDATED,
+        ].freeze
+        private_constant :SUBSCRIPTION_NOTIFICATIONS
+
         # Sessions a server-wide log broadcast is offered to, each applying its own level or the server default.
         # Public only so that `Server#notify_log_message` can call it. Custom transports may implement this hook;
         # returning `nil` keeps the server-wide filter.
@@ -111,6 +119,10 @@ module MCP
         end
 
         def send_notification(method, params = nil)
+          # In the modern lifecycle these reach a client only over a `subscriptions/listen` stream it opened,
+          # which this transport does not serve, so there is no one to send them to.
+          return false if @session&.era == :modern && SUBSCRIPTION_NOTIFICATIONS.include?(method.to_s)
+
           notification = {
             jsonrpc: "2.0",
             method: method,
