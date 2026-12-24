@@ -1814,6 +1814,25 @@ module MCP
       assert_equal("cursor1", result.next_cursor)
     end
 
+    def test_list_methods_raise_validation_error_when_the_next_cursor_is_not_a_string
+      [
+        ["tools", :list_tools, :tools],
+        ["prompts", :list_prompts, :prompts],
+        ["resources", :list_resources, :resources],
+        ["resourceTemplates", :list_resource_templates, :resource_templates],
+      ].each do |items_key, page_method, all_method|
+        [false, true, 5, {}, ["cursor1"]].each do |next_cursor|
+          [page_method, all_method].each do |client_method|
+            transport = mock
+            transport.expects(:send_request).returns({ "result" => { items_key => [], "nextCursor" => next_cursor } }).once
+
+            error = assert_raises(Client::ValidationError) { Client.new(transport: transport).public_send(client_method) }
+            assert_equal("Response validation failed: `nextCursor` is not a string", error.message)
+          end
+        end
+      end
+    end
+
     def test_list_results_expose_ttl_ms_and_cache_scope
       # SEP-2549 cache hints are surfaced on every paginated result struct.
       [

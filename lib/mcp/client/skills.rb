@@ -68,10 +68,15 @@ module MCP
         uris = skills.map(&:uri)
         raise SkillEntryError, "Response validation failed: a skill URI is listed twice in one page" unless uris.uniq.size == uris.size
 
+        next_cursor = result["nextCursor"]
+        unless next_cursor.nil? || next_cursor.is_a?(String)
+          raise SkillEntryError, "Response validation failed: `nextCursor` is not a String"
+        end
+
         @skills_state.install(generation, skills)
         ListSkillsResult.new(
           skills: skills.freeze,
-          next_cursor: result["nextCursor"],
+          next_cursor: next_cursor,
           meta: result["_meta"],
           ttl_ms: result["ttlMs"],
           cache_scope: result["cacheScope"],
