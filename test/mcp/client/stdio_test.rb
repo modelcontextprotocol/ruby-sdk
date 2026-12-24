@@ -165,6 +165,59 @@ module MCP
         stdout_write.close
       end
 
+      def test_a_server_request_other_than_ping_is_answered_with_method_not_found
+        stdin_read, stdin_write = IO.pipe
+        stdout_read, stdout_write = IO.pipe
+        stderr_read, _ = IO.pipe
+
+        Open3.stubs(:popen3).returns([stdin_write, stdout_read, stderr_read, mock_wait_thread])
+
+        transport = Stdio.new(command: "ruby", args: ["server.rb"])
+        answers = []
+        server_thread = Thread.new do
+          init_request = JSON.parse(stdin_read.gets)
+          stdout_write.puts(JSON.generate({
+            jsonrpc: "2.0",
+            id: init_request["id"],
+            result: { protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "test-server", version: "1.0.0" } },
+          }))
+          stdout_write.flush
+
+          # Read initialized notification, then the tools/list request.
+          stdin_read.gets
+          stdin_read.gets
+
+          ["elicitation/create", "sampling/createMessage", "roots/list"].each_with_index do |method, index|
+            stdout_write.puts(JSON.generate({ jsonrpc: "2.0", id: "srv-#{index}", method: method, params: {} }))
+            stdout_write.flush
+            answers << (stdin_read.wait_readable(2) ? JSON.parse(stdin_read.gets) : {})
+          end
+          # A notification, and a request whose id cannot be written back, get no answer.
+          stdout_write.puts(JSON.generate({ jsonrpc: "2.0", method: "notifications/message", params: {} }))
+          stdout_write.puts(JSON.generate({ jsonrpc: "2.0", id: { a: 1 }, method: "roots/list" }))
+          stdout_write.puts(JSON.generate({ jsonrpc: "2.0", id: "test-id", result: { tools: [] } }))
+          stdout_write.flush
+        end
+
+        transport.connect
+        response = transport.send_request(request: { jsonrpc: "2.0", id: "test-id", method: "tools/list" })
+        server_thread.join
+
+        assert_equal("test-id", response["id"])
+        assert_equal(["srv-0", "srv-1", "srv-2"], answers.map { |answer| answer["id"] })
+        answers.each do |answer|
+          assert_equal({ "code" => -32601, "message" => "Method not found" }, answer["error"])
+          refute(answer.key?("result"))
+        end
+        assert_nil(stdin_read.wait_readable(0))
+      ensure
+        server_thread.join
+        stdin_read.close
+        stdin_write.close
+        stdout_read.close
+        stdout_write.close
+      end
+
       def test_a_server_ping_reusing_the_awaited_id_is_answered_and_not_returned_as_the_response
         stdin_read, stdin_write = IO.pipe
         stdout_read, stdout_write = IO.pipe
