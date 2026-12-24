@@ -13,28 +13,28 @@ module MCP
         @tools = nil
 
         if capabilities_hash
-          support_completions if capabilities_hash.key?(:completions)
-          support_experimental(capabilities_hash[:experimental]) if capabilities_hash.key?(:experimental)
-          support_extensions(capabilities_hash[:extensions]) if capabilities_hash.key?(:extensions)
-          support_logging if capabilities_hash.key?(:logging)
+          support_completions if declared?(capabilities_hash, :completions)
+          support_experimental(member(capabilities_hash, :experimental)) if given?(capabilities_hash, :experimental)
+          support_extensions(member(capabilities_hash, :extensions)) if given?(capabilities_hash, :extensions)
+          support_logging if declared?(capabilities_hash, :logging)
 
-          if capabilities_hash.key?(:prompts)
+          if declared?(capabilities_hash, :prompts)
             support_prompts
-            prompts_config = capabilities_hash[:prompts] || {}
-            support_prompts_list_changed if prompts_config[:listChanged]
+            prompts_config = options(capabilities_hash, :prompts)
+            support_prompts_list_changed if member(prompts_config, :listChanged)
           end
 
-          if capabilities_hash.key?(:resources)
+          if declared?(capabilities_hash, :resources)
             support_resources
-            resources_config = capabilities_hash[:resources] || {}
-            support_resources_list_changed if resources_config[:listChanged]
-            support_resources_subscribe if resources_config[:subscribe]
+            resources_config = options(capabilities_hash, :resources)
+            support_resources_list_changed if member(resources_config, :listChanged)
+            support_resources_subscribe if member(resources_config, :subscribe)
           end
 
-          if capabilities_hash.key?(:tools)
+          if declared?(capabilities_hash, :tools)
             support_tools
-            tools_config = capabilities_hash[:tools] || {}
-            support_tools_list_changed if tools_config[:listChanged]
+            tools_config = options(capabilities_hash, :tools)
+            support_tools_list_changed if member(tools_config, :listChanged)
           end
         end
       end
@@ -104,6 +104,29 @@ module MCP
           resources: @resources,
           tools: @tools,
         }.compact
+      end
+
+      private
+
+      # A member is read under its Symbol key, or under the String key that a parsed JSON or YAML file gives it.
+      def member(config, name)
+        config.key?(name.to_s) && !config.key?(name) ? config[name.to_s] : config[name]
+      end
+
+      def given?(config, name)
+        config.key?(name) || config.key?(name.to_s)
+      end
+
+      # As in a Hash given to the server, a capability whose value is `nil` or `false` is not declared.
+      def declared?(config, name)
+        given?(config, name) && member(config, name) ? true : false
+      end
+
+      def options(config, name)
+        value = member(config, name)
+        return value if value.is_a?(Hash)
+
+        raise ArgumentError, "The `#{name}` capability must be a Hash (got #{value.class})."
       end
     end
   end
