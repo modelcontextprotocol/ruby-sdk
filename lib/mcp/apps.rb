@@ -141,7 +141,7 @@ module MCP
     # the content item's `_meta`, typically built with {Apps.resource_meta}.
     def html_contents(uri:, html:, meta: nil)
       validate_uri!(uri, "MCP Apps template URIs")
-      raise ArgumentError, "html must be a String (got #{html.class})" unless html.is_a?(String)
+      validate_html!(html)
       raise ArgumentError, "meta must be a Hash (got #{meta.class})" unless meta.nil? || meta.is_a?(Hash)
 
       contents = { uri: uri, mimeType: RESOURCE_MIME_TYPE, text: html }
@@ -161,7 +161,8 @@ module MCP
       raise ArgumentError, "html_resource always uses #{RESOURCE_MIME_TYPE}; mime_type: is not accepted" if rest.key?(:mime_type)
       raise ArgumentError, "pass either html: or a block, not both" if html && block
       raise ArgumentError, "html: or a block is required" unless html || block
-      raise ArgumentError, "html must be a String (got #{html.class})" unless html.nil? || html.is_a?(String)
+
+      validate_html!(html) unless html.nil?
 
       template_meta = resource_meta(csp: csp, permissions: permissions, domain: domain, prefers_border: prefers_border, meta: meta)
       template_meta = template_meta.empty? ? nil : template_meta.freeze
@@ -222,6 +223,26 @@ module MCP
     def write_meta(meta, key, value)
       meta.delete(key.to_s)
       meta[key] = value
+    end
+
+    # The document is sent as the `text` of a JSON message, which is written as UTF-8.
+    def validate_html!(html)
+      raise ArgumentError, "html must be a String (got #{html.class})" unless html.is_a?(String)
+
+      return if convertible_to_utf8?(html)
+
+      raise ArgumentError, "html cannot be sent as UTF-8 text (got a String tagged #{html.encoding}); " \
+        "read a file with `File.read(path, encoding: \"UTF-8\")`"
+    end
+
+    def convertible_to_utf8?(text)
+      return false unless text.valid_encoding?
+      return true if text.encoding == Encoding::UTF_8
+
+      text.encode(Encoding::UTF_8)
+      true
+    rescue EncodingError
+      false
     end
 
     def validate_uri!(uri, label)
