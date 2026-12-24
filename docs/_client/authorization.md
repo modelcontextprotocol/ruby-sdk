@@ -125,11 +125,11 @@ Optional keyword arguments:
   which keeps credentials in process memory only. Persisted `client_information` is stamped with an `"issuer"` member binding it to the authorization server that
   issued it (SEP-2352): when the server's authorization server changes, the SDK discards the stale registration and its tokens and re-registers automatically
   (portable CIMD `client_id`s are kept). Saved `tokens` carry an `"issuer"` member of their own, recording the authorization server that minted them, which is what
-  lets a later refresh refuse a server the MCP server has since renamed, and a `"requested_resource"` member, recording the `resource` they were requested for.
+  lets a later refresh refuse a server the MCP server has since renamed, a `"requested_resource"` member, recording the `resource` they were requested for,
+  and a `"server_url"` member, recording the MCP server they were obtained for: a provider of the SDK sends tokens it stores as a Hash to that server only.
   Treat both hashes as opaque and persist them as-is, members added by later versions included; a storage that writes out selected members instead
   drops these bindings with no error, and one that raises on an unknown member loses the tokens it was given.
-  Give each MCP server a storage of its own: servers that share one take turns replacing each other's tokens, at the cost of an authorization each time
-  when their `resource` differs.
+  Give each MCP server a storage of its own: servers that share one take turns replacing each other's tokens, at the cost of an authorization each time.
   Without `callback_handler`, it must also hold pending authorizations; see [Authorization in Web Applications](#authorization-in-web-applications).
 - `client_id_metadata_document_url`: URL where you publish a Client ID Metadata Document
   (`draft-ietf-oauth-client-id-metadata-document` and the MCP authorization specification).

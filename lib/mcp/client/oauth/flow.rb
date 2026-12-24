@@ -327,7 +327,7 @@ module MCP
             resource: resource,
           )
 
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, server_url: server_url)
           :authorized
         end
 
@@ -348,7 +348,7 @@ module MCP
           form["resource"] = resource if resource
 
           tokens = post_to_token_endpoint(as_metadata: as_metadata, client_info: client_info, form: form)
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, server_url: server_url)
 
           :authorized
         end
@@ -420,7 +420,7 @@ module MCP
           form["resource"] = resource if resource
 
           tokens = post_to_token_endpoint(as_metadata: as_metadata, client_info: client_info, form: form)
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, server_url: server_url)
           :authorized
         end
 
@@ -437,6 +437,7 @@ module MCP
           refresh_token = read_token(stored_tokens, "refresh_token")
           raise AuthorizationError, "Cannot refresh: no refresh_token in provider storage." unless refresh_token
 
+          ensure_token_server!(stored_tokens, server_url: server_url)
           ensure_refresh_token_issuer_recorded!(stored_tokens)
 
           stored_client_info = @provider.client_information
@@ -496,7 +497,7 @@ module MCP
             resource: resource,
           )
 
-          save_tokens_issued_by(preserve_refresh_token(new_tokens, refresh_token), as_metadata: as_metadata, resource: resource)
+          save_tokens_issued_by(preserve_refresh_token(new_tokens, refresh_token), as_metadata: as_metadata, resource: resource, server_url: server_url)
           :refreshed
         end
 
@@ -577,7 +578,7 @@ module MCP
             redirect_uri: pending["redirect_uri"],
           )
 
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: pending["resource"])
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: pending["resource"], server_url: server_url)
           :authorized
         end
 
@@ -1094,12 +1095,20 @@ module MCP
         # SEP leaves unbound.
         # Stored in the token hash so it travels through any `storage` a caller supplied, without widening
         # the storage interface that custom implementations have to satisfy.
-        def save_tokens_issued_by(tokens, as_metadata:, resource:)
+        def save_tokens_issued_by(tokens, as_metadata:, resource:, server_url:)
           issuer = as_metadata["issuer"]
           tokens = tokens.merge("issuer" => issuer) if issuer
+          tokens = tokens.merge("server_url" => safe_canonicalize_url(server_url, label: "MCP server URL"))
 
           # Written also when it is `nil`, so that a token response cannot supply the record.
           @provider.save_tokens(tokens.merge("requested_resource" => resource))
+        end
+
+        def ensure_token_server!(tokens, server_url:)
+          recorded = read_token(tokens, "server_url")
+          return if recorded.nil? || recorded == safe_canonicalize_url(server_url, label: "MCP server URL")
+
+          raise AuthorizationError, "Cannot refresh: the stored tokens were obtained for a different MCP server; re-authorization is required."
         end
 
         # Refuses to present a refresh token to an authorization server other than the one that issued it.

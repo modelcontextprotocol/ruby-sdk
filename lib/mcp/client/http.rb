@@ -875,10 +875,39 @@ module MCP
         request_headers = {}
         request_headers[SESSION_ID_HEADER] = @session_id if @session_id
         request_headers[PROTOCOL_VERSION_HEADER] = @protocol_version if @protocol_version
-        if @oauth && (token = @oauth.access_token)
+        if @oauth && (token = access_token_for_this_server)
           request_headers["Authorization"] = "Bearer #{token}"
         end
         request_headers
+      end
+
+      def access_token_for_this_server
+        return @oauth.access_token unless @oauth.respond_to?(:tokens)
+
+        if answers_the_token_it_stores?
+          tokens = @oauth.tokens
+          return if tokens.nil?
+
+          if tokens.is_a?(Hash)
+            tokens = tokens.clone(freeze: false)
+            return unless obtained_for_this_server?(tokens)
+
+            return tokens.dig("access_token") || tokens.dig(:access_token)
+          end
+        end
+
+        token = @oauth.access_token
+        tokens = @oauth.tokens
+        token if !tokens.is_a?(Hash) || obtained_for_this_server?(tokens)
+      end
+
+      def answers_the_token_it_stores?
+        @oauth.is_a?(OAuth::StorageBackedProvider) && @oauth.method(:access_token).owner == OAuth::StorageBackedProvider
+      end
+
+      def obtained_for_this_server?(tokens)
+        recorded = tokens["server_url"] || tokens[:server_url]
+        recorded.nil? || recorded == "" || recorded == @oauth_server_url
       end
 
       # Per SEP-2243, mirror the JSON-RPC method and target name/uri into HTTP headers so intermediaries

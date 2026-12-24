@@ -1265,6 +1265,37 @@ module MCP
           assert_not_requested(:post, "#{@auth_base}/token")
         end
 
+        def test_refresh_refuses_tokens_that_were_obtained_for_another_mcp_server
+          provider = Provider.new(
+            client_metadata: { redirect_uris: ["http://localhost:0/callback"] },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(_url) {},
+            callback_handler: -> { ["code", "state"] },
+          )
+          provider.save_client_information("client_id" => "client", "issuer" => @auth_base)
+          stored = { "access_token" => "at-of-a", "refresh_token" => "rt-of-a", "issuer" => @auth_base, "server_url" => "https://mcp-a.example.com/mcp" }
+          provider.save_tokens(stored)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_equal("Cannot refresh: the stored tokens were obtained for a different MCP server; re-authorization is required.", error.message)
+          refute_kind_of(Flow::InvalidGrantError, error)
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_equal(stored, provider.tokens)
+
+          # This server saves its tokens after the read: the record that counts is the one of the token that was read.
+          reads = 0
+          here = stored.merge("server_url" => Discovery.canonicalize_url(@server_url), "refresh_token" => "rt-of-here")
+          provider.define_singleton_method(:tokens) { (reads += 1) == 1 ? stored : here }
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
         def test_refresh_uses_the_stored_credentials_of_a_cross_app_access_provider
           # RFC 7521 Section 4.1 makes a refresh token unusual for an assertion grant, not forbidden;
           # when the authorization server issued one, it is exchanged with the stored client secret
@@ -1285,6 +1316,7 @@ module MCP
           assert_equal(:refreshed, result)
           assert_equal("test-token-from-flow", provider.access_token)
           assert_equal(@auth_base, provider.tokens["issuer"])
+          assert_equal(Discovery.canonicalize_url(@server_url), provider.tokens["server_url"])
           assert_equal(0, assertion_calls)
           assert_requested(:post, "#{@auth_base}/token") do |req|
             form = URI.decode_www_form(req.body).to_h
@@ -1306,6 +1338,7 @@ module MCP
 
           assert_equal(:refreshed, result)
           assert_equal(@auth_base, provider.tokens["issuer"])
+          assert_equal(Discovery.canonicalize_url(@server_url), provider.tokens["server_url"])
           assert_requested(:post, "#{@auth_base}/token") do |req|
             form = URI.decode_www_form(req.body).to_h
 
@@ -4213,6 +4246,7 @@ module MCP
           Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
 
           assert_equal(@auth_base, provider.tokens["issuer"])
+          assert_equal(Discovery.canonicalize_url(@server_url), provider.tokens["server_url"])
         end
 
         def test_every_grant_records_the_resource_it_requested_over_one_in_the_token_response
@@ -4436,6 +4470,7 @@ module MCP
 
           # Recorded on the way out, so the binding takes effect from here on.
           assert_equal(@auth_base, provider.tokens["issuer"])
+          assert_equal(Discovery.canonicalize_url(@server_url), provider.tokens["server_url"])
         end
 
         def test_refresh_succeeds_when_stored_issuer_matches
