@@ -23,6 +23,7 @@ http_transport = MCP::Client::HTTP.new(
 )
 
 client = MCP::Client.new(transport: http_transport)
+client.connect
 client.tools # will make the call using Bearer auth
 ```
 
@@ -39,8 +40,9 @@ pass an `MCP::Client::OAuth::Provider` to the transport instead of a static `Aut
 - Fall back to the legacy 2025-03-26 discovery when the server publishes no Protected Resource Metadata, matching the TypeScript and Python SDKs: the MCP server's origin acts
   as the authorization base URL, its metadata is fetched from `<origin>/.well-known/oauth-authorization-server` and must name that origin as its `issuer` (RFC 8414 Section 3.3),
   and when even that is absent the spec's default endpoints `/authorize`, `/token`, and `/register` at the origin are used with PKCE S256 assumed.
-  When no Protected Resource Metadata candidate serves a JSON object, a request that could not reach the server, or that returned a `5xx` or `429`,
-  raises `Flow::MetadataUnreachableError` instead of triggering that fallback, and a body over the response cap is refused outright.
+  When no candidate of the Protected Resource Metadata, or of the origin's authorization server metadata, serves a JSON object, a request that could not reach the server,
+  or that returned a `5xx` or `429`, raises `Flow::MetadataUnreachableError` instead of triggering a fallback, and a body over the response cap is refused outright.
+- Refuse Protected Resource Metadata without the `resource` that RFC 9728 requires with `Flow::AuthorizationError`, instead of falling back.
 - On subsequent 401s with a saved `refresh_token`, exchange it at the token endpoint before falling back to the full interactive flow (RFC 6749 Section 6).
   `ClientCredentialsProvider` and `CrossAppAccessProvider` refresh the same way and fall back to their own grant instead;
   their refresh also requires the `issuer` the SDK records on the tokens, so tokens stored without it run the grant again.
@@ -123,9 +125,12 @@ Optional keyword arguments:
   which keeps credentials in process memory only. Persisted `client_information` is stamped with an `"issuer"` member binding it to the authorization server that
   issued it (SEP-2352): when the server's authorization server changes, the SDK discards the stale registration and its tokens and re-registers automatically
   (portable CIMD `client_id`s are kept). Saved `tokens` carry an `"issuer"` member of their own, recording the authorization server that minted them, which is what
-  lets a later refresh refuse a server the MCP server has since renamed. Treat both hashes as opaque and persist them as-is; a storage that writes out selected members
-  instead drops these bindings with no error. Without `callback_handler`, it must also hold pending authorizations; see
-  [Authorization in Web Applications](#authorization-in-web-applications).
+  lets a later refresh refuse a server the MCP server has since renamed, a `"requested_resource"` member, recording the `resource` they were requested for,
+  and a `"server_url"` member, recording the MCP server they were obtained for: a provider of the SDK sends tokens it stores as a Hash to that server only.
+  Treat both hashes as opaque and persist them as-is, members added by later versions included; a storage that writes out selected members instead
+  drops these bindings with no error, and one that raises on an unknown member loses the tokens it was given.
+  Give each MCP server a storage of its own: servers that share one take turns replacing each other's tokens, at the cost of an authorization each time.
+  Without `callback_handler`, it must also hold pending authorizations; see [Authorization in Web Applications](#authorization-in-web-applications).
 - `client_id_metadata_document_url`: URL where you publish a Client ID Metadata Document
   (`draft-ietf-oauth-client-id-metadata-document` and the MCP authorization specification).
   When the authorization server advertises `client_id_metadata_document_supported: true`,
@@ -223,7 +228,9 @@ end
 # In a request that talks to the MCP server:
 transport = MCP::Client::HTTP.new(url: server_url, oauth: mcp_oauth_provider(current_user))
 begin
-  tools = MCP::Client.new(transport: transport).tools
+  client = MCP::Client.new(transport: transport)
+  client.connect
+  tools = client.tools
 rescue MCP::Client::OAuth::Flow::AuthorizationPendingError => e
   redirect_to(e.authorization_url.to_s, allow_other_host: true)
 end
@@ -340,6 +347,7 @@ Mirrors `CrossAppAccessProvider` and `requestJwtAuthorizationGrant` in the TypeS
 
 `MCP::Client::OAuth::IDJAGTokenExchange.request` performs the RFC 8693 exchange at the IdP token endpoint. Wrap it in a callable so the same provider can plug into
 an enterprise secret store or a test double without changing the transport wiring.
+As with the SDK's other OAuth endpoints, the token endpoint must use `https`, or `http` on a loopback address; any other URL raises `IDJAGTokenExchange::ExchangeError` before the ID token is sent.
 
 ```ruby
 provider = MCP::Client::OAuth::CrossAppAccessProvider.new(
@@ -365,7 +373,8 @@ Keyword arguments:
 
 - `client_id`, `client_secret`: Required. The `jwt-bearer` grant authenticates with `client_secret_basic` at the MCP authorization server.
 - `assertion_provider`: Required. Callable invoked as `call(audience:, resource:)` and returning the ID-JAG assertion.
-  `audience` is the MCP authorization server's validated issuer identifier; `resource` is the canonical MCP server URL (RFC 8707).
+  `audience` is the MCP authorization server's validated issuer identifier; `resource` is the RFC 8707 resource identifier of the MCP server,
+  as published in its Protected Resource Metadata.
   Passing both through to `IDJAGTokenExchange.request` covers the common case.
 - `issuer`: Optional, same meaning and binding as on `ClientCredentialsProvider`. A mismatch is refused before `assertion_provider` is called,
   so the identity provider is never asked for an ID-JAG addressed to that authorization server.
@@ -382,6 +391,7 @@ To add middleware to the OAuth flow's connection, or to swap its adapter, pass `
 provider = MCP::Client::OAuth::ClientCredentialsProvider.new(
   client_id: "my-service",
   client_secret: ENV.fetch("MCP_CLIENT_SECRET"),
+  issuer: "https://auth.example.com",
   http_client_customizer: ->(faraday) { faraday.use MyApp::Middleware::HttpRecorder },
 )
 ```
@@ -470,10 +480,24 @@ The argument is an `MCP::Client::OAuth::AuthorizationRequest` carrying `authoriz
 can add to it without changing the shape you wrote. Only the named readers are the contract. The positional access a `Struct` also happens to provide
 (`request[0]`, `to_a`, `each`) is not, and can break when the representation changes.
 
-`server_url` is the URL the transport was configured with, verbatim; `resource` is the value actually sent as the RFC 8707 `resource`, which is that URL canonicalized
-(fragment and userinfo dropped, scheme and host lowercased, a default port removed) or, when the Protected Resource Metadata advertises one,
-the canonicalized value from there. That advertised value may name a parent path, so a server at `https://api.example.com/mcp` can legitimately produce
+`server_url` is the URL the transport was configured with, canonicalized (fragment and userinfo dropped, scheme and host lowercased,
+a default port and a root `/` removed); an application that drives `Flow` itself sees the URL it passed, as it is.
+`resource` is the value actually sent as the RFC 8707 `resource`, which is the canonicalized URL or, when the Protected Resource Metadata advertises one,
+the value from there exactly as published. A published value that differs from its canonical form in more than the case of the scheme or host,
+a default port, or a root `/` is refused with an `AuthorizationError`. That advertised value may name a parent path, so a server at `https://api.example.com/mcp` can legitimately produce
 a `resource` of `https://api.example.com`. Match on `server_url` when you mean the server you configured.
+
+By default, then, the MCP server chooses the `resource` its token is requested for, up to its whole origin. When others run servers on that origin,
+name the `resource` you expect, spelled as the server publishes it. Do not compare `resource` with `server_url`: the two can spell the same URL differently.
+
+```ruby
+provider = MCP::Client::OAuth::Provider.new(
+  # client_metadata:, redirect_uri:, redirect_handler:, and callback_handler: as in the first example.
+  authorization_request_validator: ->(request) {
+    ALLOWED_ISSUERS.include?(request.authorization_server) && request.resource == "https://api.example.com/mcp"
+  },
+)
+```
 
 Compare the issuer as a whole string, the way the SDK compares it everywhere else, rather than picking its host out: multi-tenant providers tell tenants apart by path,
 and a legacy authorization server whose metadata never named an issuer arrives as `nil`, which an exact comparison refuses instead of raising.
@@ -514,8 +538,10 @@ which is what every MCP SDK does today.
 It is asked when a new grant is requested, not on every token refresh, which happens unattended and against an authorization server you already answered for.
 An authorization server that changes between authorization and refresh is caught instead: the SDK records which one issued the tokens, and `refresh!` refuses to
 present a refresh token to a different one, even when the client identity is portable across authorization servers as a Client ID Metadata Document URL is.
-The transport answers that refusal by running a full authorization, which brings the new authorization server back here for you to accept or refuse.
-Tokens stored before this behavior shipped carry no issuer and keep refreshing; the binding applies from their next authorization.
+The `resource` is bound the same way: `refresh!` refuses any `resource` other than the one the tokens were requested for, a narrower one or another spelling included.
+The transport answers either refusal by running a full authorization, which brings the new authorization server or `resource` back here for you to accept or refuse.
+Tokens stored before these bindings shipped carry no such record and keep refreshing, for whatever the server names at that refresh; the bindings apply from then on.
+While processes with an earlier version of the SDK share the storage, a refresh by one of them removes the `resource` record again.
 
 ## Server Side
 

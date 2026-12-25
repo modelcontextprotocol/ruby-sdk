@@ -79,9 +79,9 @@ The stdio transport automatically handles:
 - Answering server `ping` requests; see [Answering Server Pings](/client/ping/#answering-server-pings)
 
 {: .note }
-> `ping` is the only server-to-client request answered over stdio. A wire-level `elicitation/create`
-> or `sampling/createMessage` is ignored on this transport, so a server that sends one waits for an answer
-> that never comes; use Streamable HTTP for those, as described below. The SEP-2322 `input_required` route,
+> `ping` is the only server-to-client request served over stdio. A wire-level `elicitation/create`,
+> `sampling/createMessage` or `roots/list` is answered with `-32601` Method not found on this transport,
+> as soon as the client reads it, which it does while it waits for a response; use Streamable HTTP for those, as described below. The SEP-2322 `input_required` route,
 > which is how the modern lifecycle asks for the same input, works on every transport, so `on_elicitation`
 > and `on_sampling` handlers still fire over stdio; see [Multi Round-Trip Requests](/client/mrtr/).
 
@@ -92,8 +92,10 @@ Use the `MCP::Client::HTTP` transport to interact with MCP servers using simple 
 You'll need to add `faraday` as a dependency in order to use the HTTP transport layer, and `event_stream_parser`
 to read SSE (`text/event-stream`) responses.
 Whether a response is JSON or SSE is the server's choice, made for each response, and a client must accept both,
-so a client written for arbitrary servers needs both gems. This SDK's own server picks SSE by default and always
-does on the modern lifecycle, and the listening stream that `on_elicitation` and `on_sampling` open is SSE as well.
+so a client written for arbitrary servers needs both gems. This SDK's own server picks SSE by default,
+on the modern lifecycle it answers a request with SSE whenever its handler sends notifications for it
+or `stream_request_notifications:` streams the request,
+and the listening stream that `on_elicitation` and `on_sampling` open is SSE as well.
 `event_stream_parser` is loaded on the first SSE response, so it can be left out only against a server known to
 answer with JSON alone, such as this SDK's server in [JSON response mode](/server/transports/#json-response-mode)
 serving handshake-lifecycle clients, and only while no listening stream is opened:

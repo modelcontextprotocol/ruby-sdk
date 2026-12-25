@@ -164,6 +164,34 @@ delivered = JSON.parse(JSON.generate(arguments), symbolize_names: true)
 MyTool.call(**delivered, server_context: nil)
 ```
 
+## Limits on Tool Arguments
+
+The `arguments` of one `tools/call` may contain up to 25,000 elements: array elements and object members, combined and at every depth.
+A call over the limit is answered with a tool execution error that names it, and the tool does not run.
+Validating arguments takes memory for every element that the schema describes, on the order of a kilobyte each,
+and that again for each alternative of an `anyOf` or `oneOf` that is tried, so a schema with many alternatives needs a lower limit.
+Set the limit just above the largest arguments your tools need, or to `nil` for no limit:
+
+```ruby
+configuration = MCP::Configuration.new(max_tool_call_argument_elements: 10_000)
+server = MCP::Server.new(name: "example_server", tools: [MyTool], configuration: configuration)
+```
+
+The size of the whole request is limited separately; see [Request Size Limits](/server/transports/#request-size-limits).
+
+When arguments do not match the input schema, the answer names the missing required arguments,
+or describes at most ten errors, each cut at 1,000 characters, and says so when further ones were omitted.
+
+A string is not decoded for `contentEncoding`, `contentMediaType` or `contentSchema`, which JSON Schema 2020-12 defines as annotations,
+so what the string holds is neither validated nor counted.
+
+On Ruby 3.2 and later, one match of a `pattern`, a `patternProperties` key or a `propertyNames` pattern may take one second,
+and arguments with a value that takes longer are refused. To change the limit, set `Regexp.timeout` before the tools are defined.
+Ruby 3.1 and earlier have no such limit, so an expression with nested quantifiers, such as `^(a+)+$`, can take very long there.
+
+The structured content that a tool returns is not counted, also when the tool builds it from what the client sent,
+and `validate_tool_call_results`, when it is enabled, validates all of what a successful call returns.
+
 ## Tool Annotations
 
 Tools can include annotations that provide additional metadata about their behavior. The following annotations are supported:
@@ -356,6 +384,15 @@ all tool schemas: only same-document `$ref` and `$dynamicRef` values (starting w
 capped at `MCP::Tool::Schema::MAX_SCHEMA_DEPTH` nesting levels and `MCP::Tool::Schema::MAX_SUBSCHEMA_COUNT` subschema objects;
 violations raise `ArgumentError` at construction time.
 
+Regular expressions in `pattern`, `patternProperties` and `propertyNames` are matched with their ECMA-262 meaning
+where it differs from Ruby's, as JSON Schema 2020-12 specifies: `^` and `$` match only at the start and end of the value,
+`.` does not match line terminators, `\s` and `\S` use the ECMA-262 whitespace set, which includes Unicode spaces,
+and `\b` and `\B` consider only ASCII word characters.
+A few constructs keep Ruby's meaning: a `$` inside a lookbehind, unless the lookbehind holds only that `$`
+and is neither quantified nor nested in another lookbehind; `\xHH` escapes above `\x7F`;
+backreferences to groups that have not matched; and syntax that ECMA-262 refuses with the `u` flag but the schema check accepts,
+such as `[a[b]c]` or `a{,3}`.
+
 MCP spec for the [Output Schema](https://modelcontextprotocol.io/specification/latest/server/tools#output-schema) specifies that:
 
 - **Server Validation**: Servers MUST provide structured results that conform to the output schema
@@ -448,6 +485,7 @@ end
 
 Tool responses are not limited to text. The `MCP::Content` module provides `Image`, `Audio`, `ResourceLink`, and `EmbeddedResource`
 content types, which serialize to the `image`, `audio`, `resource_link`, and `resource` content blocks defined by the MCP spec.
+`MCP::Tool::Response` takes these objects as they are, or the hashes their `to_h` returns.
 Image and audio data is passed as a base64-encoded string together with its MIME type:
 
 ```ruby

@@ -50,7 +50,7 @@ configuration.around_request = ->(data, &request_handler) {
 
 server = MCP::Server.new(
   # ... all other options
-  configuration:,
+  configuration: configuration,
 )
 ```
 
@@ -80,6 +80,21 @@ When an exception occurs:
    for a tool call); the exception's own message is deliberately withheld from clients
 
 If no exception reporter is configured, a default no-op reporter is used that silently ignores exceptions.
+
+A server built with its own `configuration:` reports through it, and so do its transport and its sessions.
+A configuration that sets no reporter takes the global one as it is when the server is built.
+
+`MCP::Server::OAuth::Middleware` and an `MCP::Server::SubscriptionBus` shared by several servers belong to no server,
+so they report through the global configuration unless `exception_reporter:` is passed to them.
+A reporter that is passed stays the one they use, so pass a lambda to follow one that is assigned later:
+
+```ruby
+use(
+  MCP::Server::OAuth::Middleware,
+  token_verifier: verifier,
+  exception_reporter: ->(exception, context) { server.configuration.exception_reporter.call(exception, context) }
+)
+```
 
 ## Around Request
 
@@ -187,6 +202,11 @@ It receives a hash with the following possible keys:
 ```ruby
 instrumentation_callback = ->(data) { ... }
 ```
+
+## Tool Argument Limit
+
+`max_tool_call_argument_elements` limits how many array elements and object members the arguments of one tool call may contain.
+The default is 25,000, and `nil` removes the limit; see [Limits on Tool Arguments](/server/tools/#limits-on-tool-arguments).
 
 ## Server Protocol Version
 

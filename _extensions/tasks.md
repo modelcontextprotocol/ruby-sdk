@@ -1,7 +1,7 @@
 ---
 layout: default
 title: Tasks
-nav_order: 5
+nav_order: 6
 ---
 
 # Tasks
@@ -203,7 +203,8 @@ client.update_task(task_id: task_id, input_responses: { "who" => { action: "acce
 ## Status notifications
 
 Besides polling, a client can be told of status changes with `notifications/tasks`, which carries the same state as `tasks/get`.
-The server sends one at every status change, and like any notification it may not arrive, so `tasks/get` stays the authority.
+The server sends one after a status change, with the state the task has by then, so the last one a task sends reports its latest status
+and two changes close together may both report the later one. Like any notification it may not arrive, so `tasks/get` stays the authority.
 It asks for them per task with the `taskIds` member of a `subscriptions/listen` filter; the acknowledgement lists the ids that were honored.
 Only tasks of the principal that listens are honored, and `taskIds` without the extension declared is refused with error `-32021`.
 The notification is never sent on other streams, and a transport without `subscriptions/listen`, such as stdio, sends none,
