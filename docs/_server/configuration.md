@@ -203,6 +203,11 @@ It receives a hash with the following possible keys:
 instrumentation_callback = ->(data) { ... }
 ```
 
+## Tool Argument Limit
+
+`max_tool_call_argument_elements` limits how many array elements and object members the arguments of one tool call may contain.
+The default is 25,000, and `nil` removes the limit; see [Limits on Tool Arguments](/server/tools/#limits-on-tool-arguments).
+
 ## Server Protocol Version
 
 The server's protocol version can be overridden using the `protocol_version` keyword argument:

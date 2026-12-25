@@ -442,5 +442,7 @@ if you exchange unusually large payloads:
 transport = MCP::Server::Transports::StreamableHTTPTransport.new(server, max_request_bytes: 8 * 1024 * 1024)
 ```
 
+How many elements the arguments of a tool call may contain is limited as well; see [Limits on Tool Arguments](/server/tools/#limits-on-tool-arguments).
+
 Unlike the deployment options above, these bounds apply to both lifecycles:
 requests of the [modern lifecycle](/server/discover/#the-stateless-modern-lifecycle) are read through the same byte and nesting limits.

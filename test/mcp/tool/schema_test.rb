@@ -233,7 +233,396 @@ module MCP
         3.times { schema.validate_arguments("abc" => "x") }
       end
 
+      test "arguments with a value that takes too long to match a pattern are refused" do
+        skip("Ruby 3.1 and earlier have no timeout for a match") unless Regexp.respond_to?(:timeout)
+
+        message = "the value took too long to match a pattern of the schema"
+        backreference = { type: "string", pattern: "^(a+)+\\1b$" }
+        definition = { properties: { text: backreference }, patternProperties: { "^(x+)+\\1y$" => {} } }
+        slow = "#{"a" * 40}bc"
+        configured = Regexp.timeout
+        begin
+          Regexp.timeout = nil
+          assert_in_delta(1.0, Schema.const_get(:EcmaPattern).to_regexp("^a$").timeout)
+          with_its_own_limit = InputSchema.new(definition.merge(title: "defined without a limit of the application"))
+
+          Regexp.timeout = 0.05
+          assert_nil(Schema.const_get(:EcmaPattern).to_regexp("^a$").timeout)
+          input = InputSchema.new(definition)
+          assert_equal("Invalid arguments: #{message}", message_of(input, text: slow))
+          assert_equal("Invalid arguments: #{message}", message_of(input, "#{"x" * 40}yz" => 1))
+          assert_nil(message_of(input, text: "aab"))
+          error = assert_raises(OutputSchema::ValidationError) { OutputSchema.new(properties: { text: backreference }).validate_result(text: slow) }
+          assert_equal("Invalid result: #{message}", error.message)
+
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          assert_equal("Invalid arguments: #{message}", message_of(with_its_own_limit, text: slow))
+          assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :>=, 0.9)
+        ensure
+          Regexp.timeout = configured
+        end
+      end
+
+      test "a schema that refers to itself does not grow with the values validated" do
+        schema = InputSchema.new(
+          properties: { tree: { "$ref": "#/$defs/node" } },
+          "$defs": {
+            node: { type: "object", properties: { left: { "$ref": "#/$defs/node" }, right: { "$ref": "#/$defs/node" } } },
+          },
+        )
+        # The first calls resolve the references and look up what an error says, which the schema does keep.
+        schema.validate_arguments(tree: { left: {}, right: {} })
+        assert_raises(InputSchema::ValidationError) { schema.validate_arguments(tree: 1) }
+        size = reachable_object_count(schema)
+
+        schema.validate_arguments(tree: { left: { right: { left: {} } }, right: { right: {} } })
+        assert_raises(InputSchema::ValidationError) { schema.validate_arguments(tree: { right: { left: { left: 1 } } }) }
+
+        assert_equal(size, reachable_object_count(schema))
+      end
+
+      test "a reference to a place outside the schema keywords is resolved before the first value is validated" do
+        schema = InputSchema.new(
+          properties: {
+            value: { allOf: [{ "$ref": "#/$defs/inner" }, { "$ref": "#/elsewhere" }, { "$ref": "#/$defs/inner" }] },
+          },
+          "$defs": {
+            inner: { "$id": "inner", "$dynamicRef": "#node", "$defs": { node: { "$dynamicAnchor": "node", type: "integer" } } },
+          },
+          elsewhere: { "$defs": { node: { "$dynamicAnchor": "node", type: "string" } } },
+        )
+
+        first = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+        second = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+
+        assert_equal("Invalid arguments: value at `/value` is not a string, value at `/value` is not a string", first.message)
+        assert_equal(first.message, second.message)
+      end
+
+      test "a reference that is not a string is refused by the meta schema before it is resolved" do
+        error = assert_raises(ArgumentError) { InputSchema.new(properties: { value: { "$ref": 5 } }) }
+
+        assert_equal("Invalid JSON Schema: value at `/properties/value/$ref` is not a string", error.message)
+      end
+
+      test "a schema that an equal one has made known as valid has its references resolved as well" do
+        definition = {
+          properties: { value: { allOf: [{ "$ref": "#/$defs/inner" }, { "$ref": "#/elsewhere/known" }, { "$ref": "#/$defs/inner" }] } },
+          "$defs": {
+            inner: { "$id": "inner", "$dynamicRef": "#node", "$defs": { node: { "$dynamicAnchor": "node", type: "integer" } } },
+          },
+          elsewhere: { known: { "$defs": { node: { "$dynamicAnchor": "node", type: "string" } } } },
+        }
+        InputSchema.new(definition)
+        schema = InputSchema.new(definition)
+
+        first = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+        second = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+
+        assert_equal(first.message, second.message)
+      end
+
+      test "a reference by anchor is resolved after the target that holds the anchor has been compiled" do
+        [[:first, :second], [:second, :first]].each do |by_anchor, by_pointer|
+          schema = InputSchema.new(
+            properties: { by_anchor => { "$ref": "#named" }, by_pointer => { "$ref": "#/elsewhere" } },
+            elsewhere: { "$anchor": "named", type: "string" },
+          )
+
+          schema.validate_arguments(by_anchor => "one")
+          error = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(by_anchor => 1) }
+          assert_equal("Invalid arguments: value at `/#{by_anchor}` is not a string", error.message)
+        end
+      end
+
+      test "a reference whose target is not a schema or cannot be compiled is refused when the schema is defined" do
+        [{ allOf: 1 }, { pattern: {} }, { "$ref": "#/nowhere" }, { "$ref": 1 }, { "$dynamicRef": nil }, { "$schema": "json-schemer://schema#/elsewhere" }, 1, nil, "text", []].each do |target|
+          error = assert_raises(ArgumentError) { InputSchema.new("$ref": "#/elsewhere", elsewhere: target) }
+          assert_match(/\AInvalid JSON Schema: the reference (?:"#\/(?:elsewhere|nowhere)"|1|nil) does not lead to a valid schema\.\z/, error.message)
+        end
+      end
+
+      test "a subschema that declares an OpenAPI dialect is refused when the schema is defined" do
+        dialect = "https://spec.openapis.org/oas/3.1/dialect/base"
+        json_schema = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://json-schema.org/draft/2020-12/vocab/applicator" => true }
+        vocabulary = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://spec.openapis.org/oas/3.1/vocab/base" => false }
+        [
+          { properties: { pet: { "$schema": dialect, type: "object" } } },
+          { properties: { pet: { "$ref": "#/elsewhere" } }, elsewhere: { "$id": "pets", "$schema": dialect, discriminator: { propertyName: "kind" } } },
+          { properties: { pet: { "$schema": "https://example.com/dialect" } }, "$defs": { dialect: { "$id": "https://example.com/dialect", "$vocabulary": vocabulary } } },
+          { properties: { pet: { "$ref": "#/later" } }, later: { "$schema": "json-schemer://schema#/elsewhere/0" }, elsewhere: [{ "$vocabulary": json_schema, allOf: [{ "$schema": dialect }] }] },
+          { properties: { pet: { "$schema": "json-schemer://openapi30/schema" } } },
+        ].each do |definition|
+          error = assert_raises(ArgumentError) { InputSchema.new(definition) }
+          assert_equal("Invalid JSON Schema: the OpenAPI dialects are not supported.", error.message)
+        end
+      end
+
+      test "a meta schema inside the schema, which only a `$schema` compiles, has its references resolved as well" do
+        vocabulary = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://json-schema.org/draft/2020-12/vocab/applicator" => true }
+        error = assert_raises(ArgumentError) do
+          InputSchema.new(
+            properties: { value: { "$ref": "#/later" } },
+            later: { "$schema": "json-schemer://schema#/elsewhere/0" },
+            elsewhere: [{ "$vocabulary": vocabulary, properties: { inner: { "$ref": "#/nowhere" } } }],
+          )
+        end
+
+        assert_equal("Invalid JSON Schema: the reference \"#/nowhere\" does not lead to a valid schema.", error.message)
+      end
+
+      test "a reference that does not lead to a schema is refused when the schema is defined" do
+        ["#/$defs/missing", "#missing", "#/type", "#/type/of"].each do |reference|
+          ["$ref", "$dynamicRef"].each do |keyword|
+            error = assert_raises(ArgumentError) { InputSchema.new(properties: { value: { keyword => reference } }) }
+            assert_equal("Invalid JSON Schema: the reference #{reference.inspect} does not lead to a valid schema.", error.message)
+          end
+        end
+      end
+
+      test "validating a schema that refers to itself from two alternatives does not double with each level of the value" do
+        expression = { "$ref": "#/$defs/expression" }
+        schema = InputSchema.new(
+          properties: { expression: expression },
+          "$defs": {
+            expression: {
+              anyOf: [
+                { type: "number" },
+                { type: "object", properties: { op: { const: "add" }, left: expression }, required: ["op", "left"] },
+                { type: "object", properties: { op: { const: "mul" }, left: expression }, required: ["op", "left"] },
+              ],
+            },
+          },
+        )
+        levels = 12
+        nested = ->(leaf) { levels.times.reduce(leaf) { |left, level| { op: level.even? ? "add" : "mul", left: left } } }
+        evaluations = 0
+        target = schema.send(:schemer).parsed.fetch("$defs").parsed.fetch("expression")
+        target.define_singleton_method(:validate_instance) do |*arguments|
+          evaluations += 1
+          super(*arguments)
+        end
+
+        assert_nil(message_of(schema, expression: nested.call(1)))
+        assert_includes(message_of(schema, expression: nested.call("one")), "further errors omitted")
+        # Once for each level and for the leaf, in each of the two validations.
+        assert_equal(2 * (levels + 1), evaluations)
+      end
+
+      test "a definition that declares its dialect does not double the validations with each level either" do
+        in_definitions = "#/$defs/expression"
+        # The meta schema refuses `$recursiveAnchor: true` under a schema keyword, so that one sits under another member.
+        elsewhere = "#/shapes/expression"
+        [
+          ["https://json-schema.org/draft/2020-12/schema", in_definitions, { "$ref": in_definitions }, {}],
+          ["https://json-schema.org/draft/2019-09/schema", in_definitions, { "$ref": in_definitions }, {}],
+          ["https://json-schema.org/draft/2019-09/schema", elsewhere, { "$recursiveRef": "#" }, { "$id": "expression", "$recursiveAnchor": true }],
+          ["http://json-schema.org/draft-07/schema#", in_definitions, { "$ref": in_definitions }, {}],
+          ["http://json-schema.org/draft-06/schema#", in_definitions, { "$ref": in_definitions }, {}],
+          ["http://json-schema.org/draft-04/schema#", in_definitions, { "$ref": in_definitions }, {}],
+        ].each do |dialect, pointer, left, declared|
+          operation = ->(name) { { type: "object", properties: { op: { enum: [name] }, left: left }, required: ["op", "left"] } }
+          definition = { "$schema": dialect, anyOf: [{ type: "number" }, operation.call("add"), operation.call("mul")] }.merge(declared)
+          schema = InputSchema.new(properties: { expression: { "$ref": pointer } }, pointer.split("/")[1] => { expression: definition })
+          levels = 12
+          nested = ->(leaf) { levels.times.reduce(leaf) { |inner, level| { op: level.even? ? "add" : "mul", left: inner } } }
+          evaluations = 0
+          target = schema.send(:schemer).ref(pointer)
+          target.define_singleton_method(:validate_instance) do |*arguments|
+            evaluations += 1
+            super(*arguments)
+          end
+
+          assert_nil(message_of(schema, expression: nested.call(1)), dialect)
+          refute_nil(message_of(schema, expression: nested.call("one")), dialect)
+          assert_equal(2 * (levels + 1), evaluations, "#{dialect} #{left.keys.first}")
+        end
+      end
+
+      test "the content keywords annotate a string, which is not decoded or validated for them" do
+        vocabulary = ["core", "applicator", "validation", "content"].to_h { |name| ["https://json-schema.org/draft/2020-12/vocab/#{name}", true] }
+        payload = { type: "string", contentEncoding: "base64", contentMediaType: "application/json", contentSchema: { type: "array", items: { type: "integer" } } }
+        schemas = [
+          { properties: { payload: payload } },
+          { properties: { payload: { "$ref": "#/$defs/payload" } }, "$defs": { payload: payload.merge("$schema": "http://json-schema.org/draft-07/schema#") } },
+          { properties: { payload: { "$ref": "#/elsewhere" } }, elsewhere: payload },
+          {
+            properties: { payload: { "$ref": "#/$defs/entered" }, other: { "$ref": "#/later" } },
+            later: { "$schema": "json-schemer://schema#/dialects/0" },
+            dialects: [{ "$vocabulary": vocabulary, "$dynamicAnchor": "node", allOf: [payload] }],
+            "$defs": { entered: { "$id": "entered", "$dynamicRef": "#node", "$defs": { own: { "$dynamicAnchor": "node" } } } },
+          },
+        ].flat_map { |definition| [InputSchema.new(definition), InputSchema.new(definition)] }
+        JSONSchemer::ContentEncoding::BASE64.expects(:call).never
+        JSONSchemer::ContentMediaType::JSON.expects(:call).never
+
+        schemas.each do |schema|
+          ["WyJub3QgYW4gaW50ZWdlciJd", "[\"not an integer\"]", "neither Base64 nor JSON"].each do |text|
+            assert_nil(message_of(schema, payload: text), text)
+          end
+          assert_equal("Invalid arguments: value at `/payload` is not a string", message_of(schema, payload: 1))
+        end
+      end
+
+      test "a reference reached again at the same place is validated again when other resources were entered on the way" do
+        definition = {
+          properties: {
+            value: { allOf: [{ "$ref": "#/$defs/outer/$defs/inner/$defs/any" }, { "$ref": "#/$defs/outer" }] },
+          },
+          "$defs": {
+            outer: {
+              "$id": "outer",
+              "$ref": "#/$defs/inner/$defs/any",
+              "$defs": {
+                node: { "$dynamicAnchor": "node", type: "string" },
+                inner: {
+                  "$id": "inner",
+                  "$defs": { node: { "$dynamicAnchor": "node", type: "integer" }, any: { "$dynamicRef": "#node" } },
+                },
+              },
+            },
+          },
+        }
+        schema = InputSchema.new(definition)
+
+        assert_equal("Invalid arguments: value at `/value` is not a string", message_of(schema, value: 1))
+        [1, "one", nil].each do |value|
+          assert_equal(message_of_json_schemer(definition, value: value), message_of(schema, value: value))
+        end
+      end
+
+      test "a dynamic reference by anchor is not answered with the result for one by pointer to the same schema" do
+        [["#/$defs/node", "#node"], ["#node", "#/$defs/node"]].each do |references|
+          definition = {
+            properties: { value: { "$ref": "#/$defs/inner" } },
+            "$defs": {
+              outer: { "$dynamicAnchor": "node", type: "string" },
+              inner: {
+                "$id": "inner",
+                "$defs": { node: { "$dynamicAnchor": "node", type: "integer" } },
+                allOf: references.map { |reference| { "$dynamicRef": reference } },
+              },
+            },
+          }
+          schema = InputSchema.new(definition)
+
+          assert_equal("Invalid arguments: value at `/value` is not a string", message_of(schema, value: 1))
+          assert_equal("Invalid arguments: value at `/value` is not an integer", message_of(schema, value: "one"))
+        end
+      end
+
+      test "a reference reached for a property name is not answered with the result for the object at the same place" do
+        definition = {
+          allOf: [{ "$ref": "#/$defs/object_or_short" }],
+          propertyNames: { "$ref": "#/$defs/object_or_short" },
+          "$defs": { object_or_short: { anyOf: [{ type: "object" }, { maxLength: 2 }] } },
+        }
+        schema = InputSchema.new(definition)
+
+        assert_nil(message_of(schema, ab: 1))
+        refute_nil(message_of(schema, abc: 1))
+        assert_equal(message_of_json_schemer(definition, abc: 1), message_of(schema, abc: 1))
+      end
+
+      test "the result for a property name is found without going through those for the other names of its object" do
+        schema = InputSchema.new(propertyNames: { "$ref": "#/$defs/name" }, "$defs": { name: { maxLength: 8 } })
+        reused = Schema.const_get(:ReusedReference)
+        entries = reused.method(:entries)
+        lists = []
+        reused.define_singleton_method(:entries) { |*arguments| entries.call(*arguments).tap { |list| lists << list } }
+
+        assert_nil(message_of(schema, Array.new(50) { |index| ["name#{index}", index] }.to_h))
+        assert_equal(50, lists.size)
+        assert_equal([1], lists.map(&:size).uniq)
+      ensure
+        reused.define_singleton_method(:entries, entries)
+      end
+
+      test "the results kept at one place are looked up by the resources entered, not searched one by one" do
+        resources = (0...4).to_h do |index|
+          [
+            "r#{index}",
+            {
+              "$id": "https://example.com/r#{index}",
+              "$defs": { own: { "$dynamicAnchor": "node" } },
+              type: "object",
+              properties: { op: { const: index }, left: { "$dynamicRef": "#node" } },
+              required: ["op", "left"],
+            },
+          ]
+        end
+        alternatives = resources.keys.map { |key| { "$ref": "#/$defs/#{key}" } }
+        schema = InputSchema.new(
+          "$dynamicAnchor": "node",
+          properties: { value: { anyOf: [{ type: "number" }] + alternatives } },
+          "$defs": resources,
+        )
+        reused = Schema.const_get(:ReusedReference)
+        entries = reused.method(:entries)
+        kept = []
+        reused.define_singleton_method(:entries) { |*arguments| entries.call(*arguments).tap { |results| kept << results } }
+
+        assert_nil(message_of(schema, value: { op: 3, left: { value: { op: 3, left: { value: 1 } } } }))
+        assert(kept.all?(Hash))
+        assert_operator(kept.map(&:size).max, :>, 1)
+      ensure
+        reused.define_singleton_method(:entries, entries)
+      end
+
+      test "a result is not used again in another validation or by another thread" do
+        node = { "$ref": "#/$defs/node" }
+        schema = InputSchema.new(
+          properties: { node: node },
+          "$defs": { node: { anyOf: [{ type: "integer" }, { type: "object", properties: { left: node, right: node } }] } },
+        )
+        valid = { node: { left: { left: 1, right: 2 }, right: 2 } }
+        invalid = { node: { left: { left: 1, right: "one" }, right: 2 } }
+
+        expected = [nil, message_of(schema, invalid)]
+        refute_nil(expected.last)
+
+        messages = Array.new(8) do |index|
+          Thread.new { Array.new(50) { message_of(schema, index.even? ? valid : invalid) } }
+        end.map(&:value)
+
+        messages.each_with_index { |each_time, index| assert_equal([expected[index % 2]], each_time.uniq) }
+      end
+
       private
+
+      def message_of(schema, arguments)
+        schema.validate_arguments(arguments)
+        nil
+      rescue InputSchema::ValidationError => e
+        e.message
+      end
+
+      def message_of_json_schemer(definition, arguments)
+        plain = JSONSchemer.schema(
+          JSON.parse(JSON.generate(definition.merge(type: "object"))),
+          meta_schema: "https://json-schema.org/draft/2020-12/schema",
+          format: false,
+        )
+        errors = plain.validate(JSON.parse(JSON.generate(arguments))).map { |error| error.fetch("error") }
+        "Invalid arguments: #{errors.join(", ")}" if errors.any?
+      end
+
+      def reachable_object_count(object)
+        seen = {}.compare_by_identity
+        pending = [object]
+
+        until pending.empty?
+          current = pending.pop
+          next if seen.key?(current)
+
+          seen[current] = true
+          pending.concat(current.instance_variables.map { |name| current.instance_variable_get(name) })
+          pending.concat(current.to_a.flatten(1)) if current.is_a?(Hash)
+          pending.concat(current.to_a) if current.is_a?(Array) || current.is_a?(Struct)
+        end
+
+        seen.size
+      end
 
       def pattern_matches?(pattern, value)
         InputSchema.new(properties: { value: { type: "string", pattern: pattern } }).validate_arguments(value: value)

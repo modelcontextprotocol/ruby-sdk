@@ -23,10 +23,12 @@ module MCP
         NON_SPACE = "[^#{WHITESPACE}]"
         LOOKBEHIND = Regexp::Expression::Assertion::Lookbehind
         NEGATIVE_LOOKBEHIND = Regexp::Expression::Assertion::NegativeLookbehind
+        # Seconds one match may take where the application has set no `Regexp.timeout`. Ruby 3.1 and earlier have no such limit.
+        TIMEOUT = 1.0
 
         class << self
           def to_regexp(pattern)
-            return Regexp.new(pattern) unless pattern.is_a?(String)
+            return compile(pattern) unless pattern.is_a?(String)
 
             source = String.new(pattern, encoding: Encoding::UTF_8)
             tree = begin
@@ -40,10 +42,17 @@ module MCP
             edits_for(tree).sort_by { |start, _length, _text| -start }.each do |start, length, text|
               source[start, length] = text
             end
-            Regexp.new(source)
+            compile(source)
           end
 
           private
+
+          # An expression without a timeout of its own follows `Regexp.timeout` at each match.
+          def compile(source)
+            return Regexp.new(source) if !Regexp.respond_to?(:timeout) || Regexp.timeout
+
+            Regexp.new(source, timeout: TIMEOUT)
+          end
 
           # `traverse` rather than `Expression#parent`, which regexp_parser 2.0 to 2.5 lack.
           # Offsets are in characters, and `base_length` leaves a quantifier after the replaced token in place.
@@ -103,6 +112,83 @@ module MCP
       end
       private_constant :EcmaPattern
 
+      # json_schemer validates the target of a reference each time it is reached, and keywords such as `anyOf` and
+      # `properties` go through all of their subschemas after one of them has failed. A schema that refers to itself from
+      # two alternatives therefore doubles the work with each level of the value. Within one validation, the result for
+      # a target at one place of the value is used again.
+      module ReusedReference
+        RESULTS = :@mcp_reused_reference_results
+
+        # The results are kept on the context, which json_schemer creates for one `validate` call.
+        def validate(instance, instance_location, keyword_location, context)
+          entries = ReusedReference.entries(context, instance_location, ref_schema, instance)
+          anchor = dynamic_anchor if respond_to?(:dynamic_anchor)
+          anchor = :recursive if respond_to?(:recursive_anchor) && recursive_anchor
+          key = [anchor, *ReusedReference.scope(context)]
+          entries.fetch(key) { entries[key] = super }
+        end
+
+        class << self
+          def entries(context, instance_location, target, instance)
+            results = context.instance_variable_get(RESULTS) if context.instance_variable_defined?(RESULTS)
+            results ||= context.instance_variable_set(RESULTS, {}.compare_by_identity)
+            targets = results[instance_location] ||= {}.compare_by_identity
+            instances = targets[target] ||= {}.compare_by_identity
+            instances[instance] ||= {}
+          end
+
+          # Of the path that led here, a `$dynamicRef` reads only the resources entered so far, in order.
+          def scope(context)
+            context.dynamic_scope.map { |entered| entered.base_uri.object_id }.uniq
+          end
+
+          def adopt(reference)
+            reference.extend(self) if !reference.is_a?(self) && ADOPTED.any? { |keyword| reference.is_a?(keyword) }
+          end
+        end
+
+        # The reference keywords of the dialects that a subschema can declare with `$schema`.
+        ADOPTED = [
+          JSONSchemer::Draft202012::Vocab::Core::Ref,
+          JSONSchemer::Draft202012::Vocab::Core::DynamicRef,
+          JSONSchemer::Draft201909::Vocab::Core::RecursiveRef,
+        ].freeze
+
+        class Ref < JSONSchemer::Draft202012::Vocab::Core::Ref
+          include ReusedReference
+        end
+
+        class DynamicRef < JSONSchemer::Draft202012::Vocab::Core::DynamicRef
+          include ReusedReference
+        end
+
+        # A copy of the 2020-12 meta schema of json_schemer that builds the two keywords above, so that a schema compiled
+        # with it has them and no other user of json_schemer does.
+        META_SCHEMA = JSONSchemer.draft202012.dup.tap do |meta_schema|
+          meta_schema.keywords = meta_schema.keywords.merge("$ref" => Ref, "$dynamicRef" => DynamicRef)
+        end
+      end
+      private_constant :ReusedReference
+
+      module ContentAnnotation
+        KEYWORDS = [
+          JSONSchemer::Draft202012::Vocab::Content::ContentEncoding,
+          JSONSchemer::Draft202012::Vocab::Content::ContentMediaType,
+          JSONSchemer::Draft202012::Vocab::Content::ContentSchema,
+        ].freeze
+
+        def validate(instance, instance_location, keyword_location, _context)
+          result(instance, instance_location, keyword_location, true)
+        end
+
+        class << self
+          def adopt(keyword)
+            keyword.extend(self) if KEYWORDS.any? { |content| keyword.is_a?(content) }
+          end
+        end
+      end
+      private_constant :ContentAnnotation
+
       # Metaschema validation depends only on schema content, so a given schema
       # never needs to be validated more than once. Caching the result lets repeated
       # (e.g. dynamically rebuilt) schemas skip the costly traversal.
@@ -147,6 +233,13 @@ module MCP
       # or file access.
       MAX_SCHEMA_DEPTH = 64
       MAX_SUBSCHEMA_COUNT = 10_000
+
+      # Bounds on what a failed validation reports. There is an error for every value that does not match, and each repeats
+      # the whole path of its value, so the text would otherwise grow with both the number of values and the length of the keys.
+      MAX_REPORTED_ERRORS = 10
+      MAX_REPORTED_ERROR_LENGTH = 1_000
+      TRUNCATION_MARK = "... (truncated)"
+      PATTERN_TIMEOUT_ERRORS = defined?(Regexp::TimeoutError) ? [Regexp::TimeoutError].freeze : [].freeze
 
       # Reference keywords whose targets the SDK refuses to dereference. Both `$ref` and `$dynamicRef` may carry
       # an absolute URI under JSON Schema 2020-12, so a non-same-document value is an external reference.
@@ -240,9 +333,13 @@ module MCP
       # json_schemer caches its built-in resolvers but not a custom one, and resolves `patternProperties` keys on
       # every validation, so the resolver is wrapped in `CachedResolver`.
       def schemer
-        @schemer ||= JSONSchemer.schema(
+        @schemer ||= compiled_schema.tap { |compiled| resolve_references(compiled) }
+      end
+
+      def compiled_schema
+        JSONSchemer.schema(
           stringify(schema_for_validation),
-          meta_schema: JSON_SCHEMA_2020_12_URI,
+          meta_schema: ReusedReference::META_SCHEMA,
           format: false,
           regexp_resolver: JSONSchemer::CachedResolver.new { |pattern| EcmaPattern.to_regexp(pattern) },
         )
@@ -250,8 +347,76 @@ module MCP
         raise ArgumentError, "Invalid JSON Schema: #{e.message}"
       end
 
+      # json_schemer resolves a reference when the first value reaches it, and compiles a target that is not
+      # under a schema keyword only then, which can add a `$dynamicAnchor` in the middle of a validation.
+      #
+      # A reference by anchor waits until the pointers have been followed, since the anchor can be in a target
+      # that is compiled on the way.
+      def resolve_references(compiled)
+        seen = {}.compare_by_identity
+        pending = [compiled]
+        by_anchor = []
+        until pending.empty? && by_anchor.empty?
+          node = pending.empty? ? resolved_target(by_anchor.shift) : pending.pop
+          case node
+          when JSONSchemer::Schema, JSONSchemer::Keyword
+            next if seen.key?(node)
+
+            seen[node] = true
+            ContentAnnotation.adopt(node)
+            if node.respond_to?(:ref_schema)
+              ReusedReference.adopt(node)
+              by_anchor?(node) ? by_anchor << node : pending << resolved_target(node)
+            end
+            pending << node.parsed
+            pending << node.meta_schema if node.is_a?(JSONSchemer::Schema) && node.meta_schema.root.equal?(compiled)
+            raise ArgumentError, "Invalid JSON Schema: the OpenAPI dialects are not supported." if openapi_dialect?(node)
+          when Hash
+            pending.concat(node.values)
+          when Array
+            pending.concat(node)
+          end
+        end
+      end
+
+      def by_anchor?(reference)
+        reference.value.is_a?(String) && reference.value != "#" && !reference.value.start_with?("#/")
+      end
+
+      # json_schemer's `allOf` and `discriminator` of these dialects keep state on the compiled keywords,
+      # and `discriminator` resolves its target only while a value is validated.
+      def openapi_dialect?(node)
+        node.is_a?(JSONSchemer::Schema) && node.meta_schema.keywords.key?("discriminator")
+      end
+
+      def resolved_target(reference)
+        target = reference.ref_schema
+        raise TypeError unless target.value.is_a?(Hash) || target.value == true || target.value == false
+
+        reference.dynamic_anchor if reference.respond_to?(:dynamic_anchor)
+        reference.recursive_anchor if reference.respond_to?(:recursive_anchor)
+        target
+      # Whatever json_schemer raises while it looks for the target or compiles it, down to a stack that a dialect
+      # naming itself overflows.
+      rescue StandardError, SystemStackError
+        raise ArgumentError, "Invalid JSON Schema: the reference #{reference.value.inspect} does not lead to a valid schema."
+      end
+
       def fully_validate(data)
-        schemer.validate(stringify(data)).map { |validation_error| validation_error.fetch("error") }
+        # On a copy, since json_schemer keeps every keyword path it walks on the schema that `validate` is called on,
+        # and a schema that refers to itself has no end of them. The compiled keywords are shared with the copy.
+        errors = schemer.dup.validate(stringify(data)).first(MAX_REPORTED_ERRORS + 1)
+        messages = errors.first(MAX_REPORTED_ERRORS).map { |validation_error| truncate_error(validation_error.fetch("error")) }
+        messages << "further errors omitted" if errors.size > MAX_REPORTED_ERRORS
+        messages
+      rescue *PATTERN_TIMEOUT_ERRORS
+        ["the value took too long to match a pattern of the schema"]
+      end
+
+      def truncate_error(message)
+        return message if message.length <= MAX_REPORTED_ERROR_LENGTH
+
+        "#{message[0, MAX_REPORTED_ERROR_LENGTH - TRUNCATION_MARK.length]}#{TRUNCATION_MARK}"
       end
 
       def validate_schema!
@@ -263,11 +428,14 @@ module MCP
         key = Digest::SHA256.hexdigest(JSON.generate(target, max_nesting: false))
         return if VALIDATION_CACHE.validated?(key)
 
-        errors = schemer.validate_schema.map { |validation_error| validation_error.fetch("error") }
+        compiled = compiled_schema
+        errors = compiled.validate_schema.map { |validation_error| validation_error.fetch("error") }
         if errors.any?
           raise ArgumentError, "Invalid JSON Schema: #{errors.join(", ")}"
         end
 
+        resolve_references(compiled)
+        @schemer = compiled
         VALIDATION_CACHE.store(key)
       end
 

@@ -90,6 +90,8 @@ the schema simple enough for clients to render as a form.
 
 On the legacy lifecycle, `create_form_elicitation`, `create_url_elicitation`, and the `input_required` shim validate reply actions.
 The SDK checks accepted form content against the requested schema unless `content` is omitted or `nil` (`null` on the wire).
+Content with more than 25,000 elements (array elements and object members, combined) is refused as well;
+this bound is fixed, and `max_tool_call_argument_elements` does not change it.
 Invalid replies raise `MCP::Server::ValidationError` with a message starting with `Response validation failed:`.
 On the 2026-07-28 lifecycle, a retried request's `inputResponses` reach the handler through `server_context.input_response` without this check.
 

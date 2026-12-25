@@ -126,6 +126,43 @@ module MCP
       assert_equal "2025-03-26", merged.protocol_version
     end
 
+    test "max_tool_call_argument_elements defaults to 25,000 and nil removes the limit" do
+      assert_equal 25_000, Configuration.new.max_tool_call_argument_elements
+      assert_equal 5, Configuration.new(max_tool_call_argument_elements: 5).max_tool_call_argument_elements
+      assert_nil Configuration.new(max_tool_call_argument_elements: nil).max_tool_call_argument_elements
+    end
+
+    test "raises ArgumentError when max_tool_call_argument_elements is not a positive Integer or nil" do
+      [0, -1, 1.5, "10", true, false].each do |value|
+        error = assert_raises(ArgumentError, value.inspect) { Configuration.new(max_tool_call_argument_elements: value) }
+        assert_equal "max_tool_call_argument_elements must be a positive Integer or nil", error.message
+      end
+    end
+
+    test "merge takes max_tool_call_argument_elements from the other configuration only when it was set there" do
+      five = Configuration.new(max_tool_call_argument_elements: 5)
+      unlimited = Configuration.new(max_tool_call_argument_elements: nil)
+      unset = Configuration.new
+
+      assert_equal 5, unlimited.merge(five).max_tool_call_argument_elements
+      assert_nil five.merge(unlimited).max_tool_call_argument_elements
+      assert_equal 5, five.merge(unset).max_tool_call_argument_elements
+      assert_nil unlimited.merge(unset).max_tool_call_argument_elements
+      assert_equal 5, five.merge(unset).merge(unset).max_tool_call_argument_elements
+      assert_equal 25_000, unset.merge(unset).max_tool_call_argument_elements
+    end
+
+    test "a configuration restored from a dump keeps max_tool_call_argument_elements as it was set or left out" do
+      unset = Marshal.load(Marshal.dump(Configuration.new))
+      unlimited = Marshal.load(Marshal.dump(Configuration.new(max_tool_call_argument_elements: nil)))
+      five = Configuration.new(max_tool_call_argument_elements: 5)
+
+      assert_equal 25_000, unset.max_tool_call_argument_elements
+      assert_equal 5, five.merge(unset).max_tool_call_argument_elements
+      assert_nil unlimited.max_tool_call_argument_elements
+      assert_nil five.merge(unlimited).max_tool_call_argument_elements
+    end
+
     test "defaults validate_tool_call_arguments to true" do
       config = Configuration.new
       assert config.validate_tool_call_arguments
