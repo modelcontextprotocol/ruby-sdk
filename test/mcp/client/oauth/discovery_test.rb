@@ -201,6 +201,34 @@ module MCP
           )
         end
 
+        # RFC 8414 Section 3.1: any terminating "/" is removed from an issuer with a path component
+        # before the well-known suffix is inserted. Without that, "tenant1/" probes "/tenant1/" and "/tenant1//".
+        def test_authorization_server_metadata_urls_drop_trailing_slash_from_path_issuer
+          urls = Discovery.authorization_server_metadata_urls("https://auth.example.com/tenant1/")
+
+          assert_equal(
+            [
+              "https://auth.example.com/.well-known/oauth-authorization-server/tenant1",
+              "https://auth.example.com/.well-known/openid-configuration/tenant1",
+              "https://auth.example.com/tenant1/.well-known/openid-configuration",
+            ],
+            urls,
+          )
+        end
+
+        def test_authorization_server_metadata_urls_drop_every_trailing_slash_from_nested_path_issuer
+          urls = Discovery.authorization_server_metadata_urls("https://auth.example.com/application/o/app//")
+
+          assert_equal(
+            [
+              "https://auth.example.com/.well-known/oauth-authorization-server/application/o/app",
+              "https://auth.example.com/.well-known/openid-configuration/application/o/app",
+              "https://auth.example.com/application/o/app/.well-known/openid-configuration",
+            ],
+            urls,
+          )
+        end
+
         def test_infer_application_type_returns_native_for_loopback_http_redirect_uris
           uris = ["http://localhost:0/callback", "http://127.0.0.1:8080/cb", "http://[::1]/cb"]
 
