@@ -4215,6 +4215,190 @@ module MCP
           assert_equal(@auth_base, provider.tokens["issuer"])
         end
 
+        def test_every_grant_records_the_resource_it_requested_over_one_in_the_token_response
+          stub_request(:post, "#{@auth_base}/token").to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              access_token: "fresh-at",
+              token_type: "Bearer",
+              resource: "https://other.example.com",
+              requested_resource: "https://srv.example.com",
+            ),
+          )
+          state_holder = {}
+          redirect_handler = ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") }
+          authorization_code = provider_with_token_request_params(
+            nil,
+            redirect_handler: redirect_handler,
+            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+          )
+          cross_app = CrossAppAccessProvider.new(
+            client_id: "xaa-client",
+            client_secret: "xaa-secret",
+            assertion_provider: ->(**) { "id-jag-assertion" },
+          )
+
+          [authorization_code, client_credentials_provider, cross_app].each do |provider|
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            assert_equal("https://srv.example.com/mcp", provider.tokens["requested_resource"], "with #{provider.class}")
+          end
+        end
+
+        def test_refresh_refuses_a_resource_other_than_the_one_the_tokens_were_requested_for
+          server_url = "https://srv.example.com/team/mcp"
+          [
+            [server_url, "https://srv.example.com/team"],
+            [server_url, "https://srv.example.com"],
+            ["https://srv.example.com", "https://srv.example.com/team"],
+            ["https://srv.example.com", server_url],
+            ["https://srv.example.com/", "https://srv.example.com"],
+            ["https://srv.example.com/team/mcp-other", server_url],
+            ["https://other.example.com", server_url],
+            ["https://srv.example.com/team/mcp?tenant=1", server_url],
+            [[server_url], server_url],
+            [{ "url" => server_url }, server_url],
+            [1, server_url],
+            ["\xFF", server_url],
+          ].each do |recorded, published|
+            stub_prm_resource(published)
+            provider = refresh_only_provider
+            provider.save_tokens("access_token" => "stale-at", "refresh_token" => "saved-rt", "requested_resource" => recorded)
+
+            error = assert_raises(Flow::AuthorizationError, "recorded #{recorded.inspect}, published #{published}") do
+              Flow.new(provider: provider).refresh!(server_url: server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_equal(
+              "Cannot refresh: the stored tokens were requested for another `resource`; re-authorization is required.",
+              error.message,
+            )
+            assert_equal("saved-rt", provider.tokens["refresh_token"])
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_refresh_refuses_another_tenant_in_the_query
+          provider = refresh_only_provider
+          provider.save_tokens("refresh_token" => "saved-rt", "requested_resource" => "https://srv.example.com/mcp?tenant=1")
+          stub_prm_resource("https://srv.example.com/mcp?tenant=2")
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: "https://srv.example.com/mcp?tenant=2", resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_refresh_proceeds_for_the_recorded_resource
+          ["https://srv.example.com/mcp", "https://srv.example.com", "https://SRV.example.com:443/mcp"].each do |resource|
+            stub_prm_resource(resource)
+            provider = refresh_only_provider(authorization_request_validator: ->(_request) { flunk("A refresh must not ask the validator.") })
+            provider.save_tokens("refresh_token" => "saved-rt", "requested_resource" => resource)
+
+            result = Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            assert_equal(:refreshed, result, "with #{resource}")
+            assert_equal(resource, provider.tokens["requested_resource"])
+            assert_requested(:post, "#{@auth_base}/token", body: hash_including("resource" => resource))
+          end
+        end
+
+        def test_refresh_reads_the_recorded_resource_under_a_symbol_key
+          provider = refresh_only_provider
+          provider.save_tokens(refresh_token: "saved-rt", requested_resource: "https://srv.example.com/mcp")
+          stub_prm_resource("https://srv.example.com")
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_refresh_records_the_resource_for_tokens_stored_without_one
+          [{}, { "requested_resource" => nil }].each do |record|
+            provider = refresh_only_provider
+            provider.save_tokens({ "refresh_token" => "saved-rt" }.merge(record))
+
+            result = Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            assert_equal(:refreshed, result)
+            assert_equal("https://srv.example.com/mcp", provider.tokens["requested_resource"])
+          end
+        end
+
+        def test_refresh_checks_the_record_that_belongs_to_the_refresh_token_it_sends
+          # Another process stores tokens for the whole origin once this refresh has read its own.
+          provider = refresh_only_provider
+          reads = [{ "refresh_token" => "narrow-rt", "requested_resource" => "https://srv.example.com/mcp" }]
+          provider.storage.define_singleton_method(:tokens) do
+            reads.shift || { "refresh_token" => "broad-rt", "requested_resource" => "https://srv.example.com" }
+          end
+          stub_prm_resource("https://srv.example.com")
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_refresh_checks_the_issuer_that_belongs_to_the_refresh_token_it_sends
+          provider = refresh_only_provider
+          reads = [{ "refresh_token" => "other-rt", "issuer" => "https://issued-by.example.com" }]
+          provider.storage.define_singleton_method(:tokens) do
+            reads.shift || { "refresh_token" => "current-rt", "issuer" => "https://auth.example.com" }
+          end
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_refresh_checks_the_tokens_it_read_when_the_storage_updates_them_in_place
+          provider = refresh_only_provider
+          tokens = { "refresh_token" => "narrow-rt", "requested_resource" => "https://srv.example.com/mcp" }
+          provider.save_tokens(tokens)
+          stub_request(:get, @prm_url).to_return do
+            tokens.replace("refresh_token" => "broad-rt", "requested_resource" => "https://srv.example.com")
+            {
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(resource: "https://srv.example.com", authorization_servers: [@auth_base]),
+            }
+          end
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_refresh_without_protected_resource_metadata_checks_the_server_url
+          stub_legacy_metadata_with_prefixed_endpoints(issuer: "https://srv.example.com")
+          stub_request(:post, "https://srv.example.com/oauth/token").to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(access_token: "fresh-at", token_type: "Bearer"),
+          )
+          provider = refresh_only_provider
+          provider.save_tokens("refresh_token" => "saved-rt", "requested_resource" => "https://srv.example.com")
+
+          assert_raises(Flow::AuthorizationError) { Flow.new(provider: provider).refresh!(server_url: @server_url) }
+          assert_not_requested(:post, "https://srv.example.com/oauth/token")
+
+          provider.save_tokens("refresh_token" => "saved-rt", "requested_resource" => @server_url)
+
+          assert_equal(:refreshed, Flow.new(provider: provider).refresh!(server_url: @server_url))
+          assert_equal(@server_url, provider.tokens["requested_resource"])
+        end
+
         def test_refresh_refuses_an_authorization_server_that_did_not_issue_the_tokens
           # The stored tokens came from a different authorization server, so this refresh token must not reach the one named now.
           stub_request(:post, "#{@auth_base}/token").to_raise(StandardError.new("must not reach the token endpoint."))
@@ -5354,12 +5538,21 @@ module MCP
           URI.decode_www_form(holder[:authorization_url].query)
         end
 
-        def refresh_only_provider
+        def stub_prm_resource(resource)
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: resource, authorization_servers: [@auth_base]),
+          )
+        end
+
+        def refresh_only_provider(authorization_request_validator: nil)
           provider = Provider.new(
             client_metadata: { redirect_uris: ["http://localhost:0/callback"] },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(_url) {},
             callback_handler: -> { [nil, nil] },
+            authorization_request_validator: authorization_request_validator,
           )
           provider.save_client_information("client_id" => "test-client")
 

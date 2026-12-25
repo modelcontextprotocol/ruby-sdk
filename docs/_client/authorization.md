@@ -125,9 +125,12 @@ Optional keyword arguments:
   which keeps credentials in process memory only. Persisted `client_information` is stamped with an `"issuer"` member binding it to the authorization server that
   issued it (SEP-2352): when the server's authorization server changes, the SDK discards the stale registration and its tokens and re-registers automatically
   (portable CIMD `client_id`s are kept). Saved `tokens` carry an `"issuer"` member of their own, recording the authorization server that minted them, which is what
-  lets a later refresh refuse a server the MCP server has since renamed. Treat both hashes as opaque and persist them as-is; a storage that writes out selected members
-  instead drops these bindings with no error. Without `callback_handler`, it must also hold pending authorizations; see
-  [Authorization in Web Applications](#authorization-in-web-applications).
+  lets a later refresh refuse a server the MCP server has since renamed, and a `"requested_resource"` member, recording the `resource` they were requested for.
+  Treat both hashes as opaque and persist them as-is, members added by later versions included; a storage that writes out selected members instead
+  drops these bindings with no error, and one that raises on an unknown member loses the tokens it was given.
+  Give each MCP server a storage of its own: servers that share one take turns replacing each other's tokens, at the cost of an authorization each time
+  when their `resource` differs.
+  Without `callback_handler`, it must also hold pending authorizations; see [Authorization in Web Applications](#authorization-in-web-applications).
 - `client_id_metadata_document_url`: URL where you publish a Client ID Metadata Document
   (`draft-ietf-oauth-client-id-metadata-document` and the MCP authorization specification).
   When the authorization server advertises `client_id_metadata_document_supported: true`,
@@ -477,11 +480,24 @@ The argument is an `MCP::Client::OAuth::AuthorizationRequest` carrying `authoriz
 can add to it without changing the shape you wrote. Only the named readers are the contract. The positional access a `Struct` also happens to provide
 (`request[0]`, `to_a`, `each`) is not, and can break when the representation changes.
 
-`server_url` is the URL the transport was configured with, verbatim; `resource` is the value actually sent as the RFC 8707 `resource`, which is that URL canonicalized
-(fragment and userinfo dropped, scheme and host lowercased, a default port removed) or, when the Protected Resource Metadata advertises one,
+`server_url` is the URL the transport was configured with, canonicalized (fragment and userinfo dropped, scheme and host lowercased,
+a default port and a root `/` removed); an application that drives `Flow` itself sees the URL it passed, as it is.
+`resource` is the value actually sent as the RFC 8707 `resource`, which is the canonicalized URL or, when the Protected Resource Metadata advertises one,
 the value from there exactly as published. A published value that differs from its canonical form in more than the case of the scheme or host,
 a default port, or a root `/` is refused with an `AuthorizationError`. That advertised value may name a parent path, so a server at `https://api.example.com/mcp` can legitimately produce
 a `resource` of `https://api.example.com`. Match on `server_url` when you mean the server you configured.
+
+By default, then, the MCP server chooses the `resource` its token is requested for, up to its whole origin. When others run servers on that origin,
+name the `resource` you expect, spelled as the server publishes it. Do not compare `resource` with `server_url`: the two can spell the same URL differently.
+
+```ruby
+provider = MCP::Client::OAuth::Provider.new(
+  # client_metadata:, redirect_uri:, redirect_handler:, and callback_handler: as in the first example.
+  authorization_request_validator: ->(request) {
+    ALLOWED_ISSUERS.include?(request.authorization_server) && request.resource == "https://api.example.com/mcp"
+  },
+)
+```
 
 Compare the issuer as a whole string, the way the SDK compares it everywhere else, rather than picking its host out: multi-tenant providers tell tenants apart by path,
 and a legacy authorization server whose metadata never named an issuer arrives as `nil`, which an exact comparison refuses instead of raising.
@@ -522,8 +538,10 @@ which is what every MCP SDK does today.
 It is asked when a new grant is requested, not on every token refresh, which happens unattended and against an authorization server you already answered for.
 An authorization server that changes between authorization and refresh is caught instead: the SDK records which one issued the tokens, and `refresh!` refuses to
 present a refresh token to a different one, even when the client identity is portable across authorization servers as a Client ID Metadata Document URL is.
-The transport answers that refusal by running a full authorization, which brings the new authorization server back here for you to accept or refuse.
-Tokens stored before this behavior shipped carry no issuer and keep refreshing; the binding applies from their next authorization.
+The `resource` is bound the same way: `refresh!` refuses any `resource` other than the one the tokens were requested for, a narrower one or another spelling included.
+The transport answers either refusal by running a full authorization, which brings the new authorization server or `resource` back here for you to accept or refuse.
+Tokens stored before these bindings shipped carry no such record and keep refreshing, for whatever the server names at that refresh; the bindings apply from then on.
+While processes with an earlier version of the SDK share the storage, a refresh by one of them removes the `resource` record again.
 
 ## Server Side
 

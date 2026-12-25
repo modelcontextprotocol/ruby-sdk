@@ -327,7 +327,7 @@ module MCP
             resource: resource,
           )
 
-          save_tokens_issued_by(tokens, as_metadata: as_metadata)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource)
           :authorized
         end
 
@@ -348,7 +348,7 @@ module MCP
           form["resource"] = resource if resource
 
           tokens = post_to_token_endpoint(as_metadata: as_metadata, client_info: client_info, form: form)
-          save_tokens_issued_by(tokens, as_metadata: as_metadata)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource)
 
           :authorized
         end
@@ -420,7 +420,7 @@ module MCP
           form["resource"] = resource if resource
 
           tokens = post_to_token_endpoint(as_metadata: as_metadata, client_info: client_info, form: form)
-          save_tokens_issued_by(tokens, as_metadata: as_metadata)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource)
           :authorized
         end
 
@@ -429,14 +429,15 @@ module MCP
         # checks before talking to it.
         #
         # Returns `:refreshed` on success. Raises `AuthorizationError` when the provider has no refresh token, no client information,
-        # when a `client_credentials` or `jwt-bearer` provider's tokens record no issuer,
-        # or when the token endpoint refuses the refresh request.
+        # when a `client_credentials` or `jwt-bearer` provider's tokens record no issuer, when the tokens were requested for
+        # another `resource`, or when the token endpoint refuses the refresh request.
         # https://www.rfc-editor.org/rfc/rfc6749#section-6
         def refresh!(server_url:, resource_metadata_url: nil)
-          refresh_token = read_token("refresh_token")
+          stored_tokens = @provider.tokens.dup
+          refresh_token = read_token(stored_tokens, "refresh_token")
           raise AuthorizationError, "Cannot refresh: no refresh_token in provider storage." unless refresh_token
 
-          ensure_refresh_token_issuer_recorded!
+          ensure_refresh_token_issuer_recorded!(stored_tokens)
 
           stored_client_info = @provider.client_information
           have_stored_client_info = stored_client_info.is_a?(Hash) && client_info_required_value(stored_client_info, "client_id")
@@ -465,6 +466,7 @@ module MCP
           )
 
           resource = canonical_resource(server_url: server_url, prm_resource: prm&.dig("resource"))
+          ensure_token_resource!(stored_tokens, resource: resource)
 
           as_metadata = authorization_server_metadata(
             authorization_server: authorization_server,
@@ -472,7 +474,7 @@ module MCP
             server_url: server_url,
           )
 
-          ensure_token_issuer!(as_metadata: as_metadata)
+          ensure_token_issuer!(stored_tokens, as_metadata: as_metadata)
 
           client_info = if have_stored_client_info
             # Pre-registered / DCR-issued `client_information` always wins: if the user picked an explicit identity,
@@ -494,7 +496,7 @@ module MCP
             resource: resource,
           )
 
-          save_tokens_issued_by(preserve_refresh_token(new_tokens, refresh_token), as_metadata: as_metadata)
+          save_tokens_issued_by(preserve_refresh_token(new_tokens, refresh_token), as_metadata: as_metadata, resource: resource)
           :refreshed
         end
 
@@ -575,14 +577,13 @@ module MCP
             redirect_uri: pending["redirect_uri"],
           )
 
-          save_tokens_issued_by(tokens, as_metadata: as_metadata)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: pending["resource"])
           :authorized
         end
 
         private
 
-        def read_token(key)
-          tokens = @provider.tokens
+        def read_token(tokens, key)
           return unless tokens.is_a?(Hash)
 
           value = tokens[key] || tokens[key.to_sym]
@@ -896,9 +897,9 @@ module MCP
         # The validator can accept or refuse them, not quietly request fewer scopes.
         #
         # Only asked when a new grant is being requested. A refresh is not a new grant, and the host already answered
-        # this question for that authorization server, so `refresh!` enforces `ensure_token_issuer!` instead:
-        # an authorization server that has changed since the tokens were issued sends the flow back through here,
-        # where the host sees the new one and decides again.
+        # this question for that authorization server and `resource`, so `refresh!` enforces `ensure_token_issuer!` and
+        # `ensure_token_resource!` instead: an authorization server or a `resource` that has changed since
+        # the tokens were issued sends the flow back through here, where the host sees the new one and decides again.
         def authorize_request!(as_metadata:, scope:, server_url:, resource:)
           return unless @provider.respond_to?(:authorization_request_validator)
           return unless (validator = @provider.authorization_request_validator)
@@ -1093,11 +1094,12 @@ module MCP
         # SEP leaves unbound.
         # Stored in the token hash so it travels through any `storage` a caller supplied, without widening
         # the storage interface that custom implementations have to satisfy.
-        def save_tokens_issued_by(tokens, as_metadata:)
+        def save_tokens_issued_by(tokens, as_metadata:, resource:)
           issuer = as_metadata["issuer"]
-          tokens = tokens.merge("issuer" => issuer) if tokens.is_a?(Hash) && issuer
+          tokens = tokens.merge("issuer" => issuer) if issuer
 
-          @provider.save_tokens(tokens)
+          # Written also when it is `nil`, so that a token response cannot supply the record.
+          @provider.save_tokens(tokens.merge("requested_resource" => resource))
         end
 
         # Refuses to present a refresh token to an authorization server other than the one that issued it.
@@ -1111,8 +1113,8 @@ module MCP
         # client information without one; the binding takes effect from their next authorization.
         # The caller answers a refusal by running the full authorization flow, which is where the embedding application
         # is asked about the new authorization server.
-        def ensure_token_issuer!(as_metadata:)
-          stored_issuer = read_token("issuer")
+        def ensure_token_issuer!(tokens, as_metadata:)
+          stored_issuer = read_token(tokens, "issuer")
           return if stored_issuer.nil? || stored_issuer == as_metadata["issuer"]
 
           raise AuthorizationError, <<~MESSAGE
@@ -1121,14 +1123,22 @@ module MCP
           MESSAGE
         end
 
+        # The message names neither URL, since both can carry a query.
+        def ensure_token_resource!(tokens, resource:)
+          recorded = read_token(tokens, "requested_resource")
+          return if recorded.nil? || recorded == resource
+
+          raise AuthorizationError, "Cannot refresh: the stored tokens were requested for another `resource`; re-authorization is required."
+        end
+
         # `Provider` tolerates tokens stored before the issuer was recorded (see `ensure_token_issuer!`).
         # The `client_credentials` and `jwt-bearer` providers have no such tokens, since their refresh is new,
         # and a refresh asks no validator, so a token without an `issuer` would be presented to whatever
         # authorization server discovery names now. Refusing it sends the transport back through the grant,
         # which does ask.
-        def ensure_refresh_token_issuer_recorded!
+        def ensure_refresh_token_issuer_recorded!(tokens)
           return if provider_authorization_flow == :authorization_code
-          return unless read_token("issuer").nil?
+          return unless read_token(tokens, "issuer").nil?
 
           raise AuthorizationError, "Cannot refresh: the stored tokens record no issuer; re-authorization is required."
         end
