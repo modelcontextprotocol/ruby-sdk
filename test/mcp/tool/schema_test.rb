@@ -233,7 +233,42 @@ module MCP
         3.times { schema.validate_arguments("abc" => "x") }
       end
 
+      test "a schema that refers to itself does not grow with the values validated" do
+        schema = InputSchema.new(
+          properties: { tree: { "$ref": "#/$defs/node" } },
+          "$defs": {
+            node: { type: "object", properties: { left: { "$ref": "#/$defs/node" }, right: { "$ref": "#/$defs/node" } } },
+          },
+        )
+        # The first calls resolve the references and look up what an error says, which the schema does keep.
+        schema.validate_arguments(tree: { left: {}, right: {} })
+        assert_raises(InputSchema::ValidationError) { schema.validate_arguments(tree: 1) }
+        size = reachable_object_count(schema)
+
+        schema.validate_arguments(tree: { left: { right: { left: {} } }, right: { right: {} } })
+        assert_raises(InputSchema::ValidationError) { schema.validate_arguments(tree: { right: { left: { left: 1 } } }) }
+
+        assert_equal(size, reachable_object_count(schema))
+      end
+
       private
+
+      def reachable_object_count(object)
+        seen = {}.compare_by_identity
+        pending = [object]
+
+        until pending.empty?
+          current = pending.pop
+          next if seen.key?(current)
+
+          seen[current] = true
+          pending.concat(current.instance_variables.map { |name| current.instance_variable_get(name) })
+          pending.concat(current.to_a.flatten(1)) if current.is_a?(Hash)
+          pending.concat(current.to_a) if current.is_a?(Array) || current.is_a?(Struct)
+        end
+
+        seen.size
+      end
 
       def pattern_matches?(pattern, value)
         InputSchema.new(properties: { value: { type: "string", pattern: pattern } }).validate_arguments(value: value)

@@ -257,7 +257,9 @@ module MCP
       end
 
       def fully_validate(data)
-        errors = schemer.validate(stringify(data)).first(MAX_REPORTED_ERRORS + 1)
+        # On a copy, since json_schemer keeps every keyword path it walks on the schema that `validate` is called on,
+        # and a schema that refers to itself has no end of them. The compiled keywords are shared with the copy.
+        errors = schemer.dup.validate(stringify(data)).first(MAX_REPORTED_ERRORS + 1)
         messages = errors.first(MAX_REPORTED_ERRORS).map { |validation_error| truncate_error(validation_error.fetch("error")) }
         messages << "further errors omitted" if errors.size > MAX_REPORTED_ERRORS
         messages
