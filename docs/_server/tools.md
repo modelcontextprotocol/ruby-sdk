@@ -182,6 +182,9 @@ The size of the whole request is limited separately; see [Request Size Limits](/
 When arguments do not match the input schema, the answer names the missing required arguments,
 or describes at most ten errors, each cut at 1,000 characters, and says so when further ones were omitted.
 
+A string is not decoded for `contentEncoding`, `contentMediaType` or `contentSchema`, which JSON Schema 2020-12 defines as annotations,
+so what the string holds is neither validated nor counted.
+
 The structured content that a tool returns is not counted, also when the tool builds it from what the client sent,
 and `validate_tool_call_results`, when it is enabled, validates all of what a successful call returns.
 

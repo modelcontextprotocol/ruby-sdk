@@ -161,6 +161,25 @@ module MCP
       end
       private_constant :ReusedReference
 
+      module ContentAnnotation
+        KEYWORDS = [
+          JSONSchemer::Draft202012::Vocab::Content::ContentEncoding,
+          JSONSchemer::Draft202012::Vocab::Content::ContentMediaType,
+          JSONSchemer::Draft202012::Vocab::Content::ContentSchema,
+        ].freeze
+
+        def validate(instance, instance_location, keyword_location, _context)
+          result(instance, instance_location, keyword_location, true)
+        end
+
+        class << self
+          def adopt(keyword)
+            keyword.extend(self) if KEYWORDS.any? { |content| keyword.is_a?(content) }
+          end
+        end
+      end
+      private_constant :ContentAnnotation
+
       # Metaschema validation depends only on schema content, so a given schema
       # never needs to be validated more than once. Caching the result lets repeated
       # (e.g. dynamically rebuilt) schemas skip the costly traversal.
@@ -334,6 +353,7 @@ module MCP
             next if seen.key?(node)
 
             seen[node] = true
+            ContentAnnotation.adopt(node)
             if node.respond_to?(:ref_schema)
               ReusedReference.adopt(node)
               by_anchor?(node) ? by_anchor << node : pending << resolved_target(node)

@@ -409,6 +409,31 @@ module MCP
         end
       end
 
+      test "the content keywords annotate a string, which is not decoded or validated for them" do
+        vocabulary = ["core", "applicator", "validation", "content"].to_h { |name| ["https://json-schema.org/draft/2020-12/vocab/#{name}", true] }
+        payload = { type: "string", contentEncoding: "base64", contentMediaType: "application/json", contentSchema: { type: "array", items: { type: "integer" } } }
+        schemas = [
+          { properties: { payload: payload } },
+          { properties: { payload: { "$ref": "#/$defs/payload" } }, "$defs": { payload: payload.merge("$schema": "http://json-schema.org/draft-07/schema#") } },
+          { properties: { payload: { "$ref": "#/elsewhere" } }, elsewhere: payload },
+          {
+            properties: { payload: { "$ref": "#/$defs/entered" }, other: { "$ref": "#/later" } },
+            later: { "$schema": "json-schemer://schema#/dialects/0" },
+            dialects: [{ "$vocabulary": vocabulary, "$dynamicAnchor": "node", allOf: [payload] }],
+            "$defs": { entered: { "$id": "entered", "$dynamicRef": "#node", "$defs": { own: { "$dynamicAnchor": "node" } } } },
+          },
+        ].flat_map { |definition| [InputSchema.new(definition), InputSchema.new(definition)] }
+        JSONSchemer::ContentEncoding::BASE64.expects(:call).never
+        JSONSchemer::ContentMediaType::JSON.expects(:call).never
+
+        schemas.each do |schema|
+          ["WyJub3QgYW4gaW50ZWdlciJd", "[\"not an integer\"]", "neither Base64 nor JSON"].each do |text|
+            assert_nil(message_of(schema, payload: text), text)
+          end
+          assert_equal("Invalid arguments: value at `/payload` is not a string", message_of(schema, payload: 1))
+        end
+      end
+
       test "a reference reached again at the same place is validated again when other resources were entered on the way" do
         definition = {
           properties: {
