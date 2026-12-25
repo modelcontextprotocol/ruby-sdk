@@ -251,6 +251,89 @@ module MCP
         assert_equal(size, reachable_object_count(schema))
       end
 
+      test "a reference to a place outside the schema keywords is resolved before the first value is validated" do
+        schema = InputSchema.new(
+          properties: {
+            value: { allOf: [{ "$ref": "#/$defs/inner" }, { "$ref": "#/elsewhere" }, { "$ref": "#/$defs/inner" }] },
+          },
+          "$defs": {
+            inner: { "$id": "inner", "$dynamicRef": "#node", "$defs": { node: { "$dynamicAnchor": "node", type: "integer" } } },
+          },
+          elsewhere: { "$defs": { node: { "$dynamicAnchor": "node", type: "string" } } },
+        )
+
+        first = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+        second = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+
+        assert_equal("Invalid arguments: value at `/value` is not a string, value at `/value` is not a string", first.message)
+        assert_equal(first.message, second.message)
+      end
+
+      test "a reference that is not a string is refused by the meta schema before it is resolved" do
+        error = assert_raises(ArgumentError) { InputSchema.new(properties: { value: { "$ref": 5 } }) }
+
+        assert_equal("Invalid JSON Schema: value at `/properties/value/$ref` is not a string", error.message)
+      end
+
+      test "a schema that an equal one has made known as valid has its references resolved as well" do
+        definition = {
+          properties: { value: { allOf: [{ "$ref": "#/$defs/inner" }, { "$ref": "#/elsewhere/known" }, { "$ref": "#/$defs/inner" }] } },
+          "$defs": {
+            inner: { "$id": "inner", "$dynamicRef": "#node", "$defs": { node: { "$dynamicAnchor": "node", type: "integer" } } },
+          },
+          elsewhere: { known: { "$defs": { node: { "$dynamicAnchor": "node", type: "string" } } } },
+        }
+        InputSchema.new(definition)
+        schema = InputSchema.new(definition)
+
+        first = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+        second = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(value: 1) }
+
+        assert_equal(first.message, second.message)
+      end
+
+      test "a reference by anchor is resolved after the target that holds the anchor has been compiled" do
+        [[:first, :second], [:second, :first]].each do |by_anchor, by_pointer|
+          schema = InputSchema.new(
+            properties: { by_anchor => { "$ref": "#named" }, by_pointer => { "$ref": "#/elsewhere" } },
+            elsewhere: { "$anchor": "named", type: "string" },
+          )
+
+          schema.validate_arguments(by_anchor => "one")
+          error = assert_raises(InputSchema::ValidationError) { schema.validate_arguments(by_anchor => 1) }
+          assert_equal("Invalid arguments: value at `/#{by_anchor}` is not a string", error.message)
+        end
+      end
+
+      test "a reference whose target is not a schema or cannot be compiled is refused when the schema is defined" do
+        [{ allOf: 1 }, { pattern: {} }, { "$ref": "#/nowhere" }, { "$ref": 1 }, { "$dynamicRef": nil }, { "$schema": "json-schemer://schema#/elsewhere" }, 1, nil, "text", []].each do |target|
+          error = assert_raises(ArgumentError) { InputSchema.new("$ref": "#/elsewhere", elsewhere: target) }
+          assert_match(/\AInvalid JSON Schema: the reference (?:"#\/(?:elsewhere|nowhere)"|1|nil) does not lead to a valid schema\.\z/, error.message)
+        end
+      end
+
+      test "a meta schema inside the schema, which only a `$schema` compiles, has its references resolved as well" do
+        vocabulary = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://json-schema.org/draft/2020-12/vocab/applicator" => true }
+        error = assert_raises(ArgumentError) do
+          InputSchema.new(
+            properties: { value: { "$ref": "#/later" } },
+            later: { "$schema": "json-schemer://schema#/elsewhere/0" },
+            elsewhere: [{ "$vocabulary": vocabulary, properties: { inner: { "$ref": "#/nowhere" } } }],
+          )
+        end
+
+        assert_equal("Invalid JSON Schema: the reference \"#/nowhere\" does not lead to a valid schema.", error.message)
+      end
+
+      test "a reference that does not lead to a schema is refused when the schema is defined" do
+        ["#/$defs/missing", "#missing", "#/type", "#/type/of"].each do |reference|
+          ["$ref", "$dynamicRef"].each do |keyword|
+            error = assert_raises(ArgumentError) { InputSchema.new(properties: { value: { keyword => reference } }) }
+            assert_equal("Invalid JSON Schema: the reference #{reference.inspect} does not lead to a valid schema.", error.message)
+          end
+        end
+      end
+
       private
 
       def reachable_object_count(object)

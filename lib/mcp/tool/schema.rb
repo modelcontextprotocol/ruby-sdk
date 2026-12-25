@@ -246,7 +246,11 @@ module MCP
       # json_schemer caches its built-in resolvers but not a custom one, and resolves `patternProperties` keys on
       # every validation, so the resolver is wrapped in `CachedResolver`.
       def schemer
-        @schemer ||= JSONSchemer.schema(
+        @schemer ||= compiled_schema.tap { |compiled| resolve_references(compiled) }
+      end
+
+      def compiled_schema
+        JSONSchemer.schema(
           stringify(schema_for_validation),
           meta_schema: JSON_SCHEMA_2020_12_URI,
           format: false,
@@ -254,6 +258,51 @@ module MCP
         )
       rescue RegexpError => e
         raise ArgumentError, "Invalid JSON Schema: #{e.message}"
+      end
+
+      # json_schemer resolves a reference when the first value reaches it, and compiles a target that is not
+      # under a schema keyword only then, which can add a `$dynamicAnchor` in the middle of a validation.
+      #
+      # A reference by anchor waits until the pointers have been followed, since the anchor can be in a target
+      # that is compiled on the way.
+      def resolve_references(compiled)
+        seen = {}.compare_by_identity
+        pending = [compiled]
+        by_anchor = []
+        until pending.empty? && by_anchor.empty?
+          node = pending.empty? ? resolved_target(by_anchor.shift) : pending.pop
+          case node
+          when JSONSchemer::Schema, JSONSchemer::Keyword
+            next if seen.key?(node)
+
+            seen[node] = true
+            if node.respond_to?(:ref_schema)
+              by_anchor?(node) ? by_anchor << node : pending << resolved_target(node)
+            end
+            pending << node.parsed
+            pending << node.meta_schema if node.is_a?(JSONSchemer::Schema) && node.meta_schema.root.equal?(compiled)
+          when Hash
+            pending.concat(node.values)
+          when Array
+            pending.concat(node)
+          end
+        end
+      end
+
+      def by_anchor?(reference)
+        reference.value.is_a?(String) && reference.value != "#" && !reference.value.start_with?("#/")
+      end
+
+      def resolved_target(reference)
+        target = reference.ref_schema
+        raise TypeError unless target.value.is_a?(Hash) || target.value == true || target.value == false
+
+        reference.dynamic_anchor if reference.respond_to?(:dynamic_anchor)
+        target
+      # Whatever json_schemer raises while it looks for the target or compiles it, down to a stack that a dialect
+      # naming itself overflows.
+      rescue StandardError, SystemStackError
+        raise ArgumentError, "Invalid JSON Schema: the reference #{reference.value.inspect} does not lead to a valid schema."
       end
 
       def fully_validate(data)
@@ -280,11 +329,14 @@ module MCP
         key = Digest::SHA256.hexdigest(JSON.generate(target, max_nesting: false))
         return if VALIDATION_CACHE.validated?(key)
 
-        errors = schemer.validate_schema.map { |validation_error| validation_error.fetch("error") }
+        compiled = compiled_schema
+        errors = compiled.validate_schema.map { |validation_error| validation_error.fetch("error") }
         if errors.any?
           raise ArgumentError, "Invalid JSON Schema: #{errors.join(", ")}"
         end
 
+        resolve_references(compiled)
+        @schemer = compiled
         VALIDATION_CACHE.store(key)
       end
 
