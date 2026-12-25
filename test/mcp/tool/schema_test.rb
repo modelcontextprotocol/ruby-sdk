@@ -312,6 +312,22 @@ module MCP
         end
       end
 
+      test "a subschema that declares an OpenAPI dialect is refused when the schema is defined" do
+        dialect = "https://spec.openapis.org/oas/3.1/dialect/base"
+        json_schema = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://json-schema.org/draft/2020-12/vocab/applicator" => true }
+        vocabulary = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://spec.openapis.org/oas/3.1/vocab/base" => false }
+        [
+          { properties: { pet: { "$schema": dialect, type: "object" } } },
+          { properties: { pet: { "$ref": "#/elsewhere" } }, elsewhere: { "$id": "pets", "$schema": dialect, discriminator: { propertyName: "kind" } } },
+          { properties: { pet: { "$schema": "https://example.com/dialect" } }, "$defs": { dialect: { "$id": "https://example.com/dialect", "$vocabulary": vocabulary } } },
+          { properties: { pet: { "$ref": "#/later" } }, later: { "$schema": "json-schemer://schema#/elsewhere/0" }, elsewhere: [{ "$vocabulary": json_schema, allOf: [{ "$schema": dialect }] }] },
+          { properties: { pet: { "$schema": "json-schemer://openapi30/schema" } } },
+        ].each do |definition|
+          error = assert_raises(ArgumentError) { InputSchema.new(definition) }
+          assert_equal("Invalid JSON Schema: the OpenAPI dialects are not supported.", error.message)
+        end
+      end
+
       test "a meta schema inside the schema, which only a `$schema` compiles, has its references resolved as well" do
         vocabulary = { "https://json-schema.org/draft/2020-12/vocab/core" => true, "https://json-schema.org/draft/2020-12/vocab/applicator" => true }
         error = assert_raises(ArgumentError) do

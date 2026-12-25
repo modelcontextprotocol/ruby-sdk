@@ -281,6 +281,7 @@ module MCP
             end
             pending << node.parsed
             pending << node.meta_schema if node.is_a?(JSONSchemer::Schema) && node.meta_schema.root.equal?(compiled)
+            raise ArgumentError, "Invalid JSON Schema: the OpenAPI dialects are not supported." if openapi_dialect?(node)
           when Hash
             pending.concat(node.values)
           when Array
@@ -291,6 +292,12 @@ module MCP
 
       def by_anchor?(reference)
         reference.value.is_a?(String) && reference.value != "#" && !reference.value.start_with?("#/")
+      end
+
+      # json_schemer's `allOf` and `discriminator` of these dialects keep state on the compiled keywords,
+      # and `discriminator` resolves its target only while a value is validated.
+      def openapi_dialect?(node)
+        node.is_a?(JSONSchemer::Schema) && node.meta_schema.keywords.key?("discriminator")
       end
 
       def resolved_target(reference)
