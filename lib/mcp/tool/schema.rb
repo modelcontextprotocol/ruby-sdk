@@ -114,6 +114,7 @@ module MCP
         def validate(instance, instance_location, keyword_location, context)
           entries = ReusedReference.entries(context, instance_location, ref_schema, instance)
           anchor = dynamic_anchor if respond_to?(:dynamic_anchor)
+          anchor = :recursive if respond_to?(:recursive_anchor) && recursive_anchor
           key = [anchor, *ReusedReference.scope(context)]
           entries.fetch(key) { entries[key] = super }
         end
@@ -131,7 +132,18 @@ module MCP
           def scope(context)
             context.dynamic_scope.map { |entered| entered.base_uri.object_id }.uniq
           end
+
+          def adopt(reference)
+            reference.extend(self) if !reference.is_a?(self) && ADOPTED.any? { |keyword| reference.is_a?(keyword) }
+          end
         end
+
+        # The reference keywords of the dialects that a subschema can declare with `$schema`.
+        ADOPTED = [
+          JSONSchemer::Draft202012::Vocab::Core::Ref,
+          JSONSchemer::Draft202012::Vocab::Core::DynamicRef,
+          JSONSchemer::Draft201909::Vocab::Core::RecursiveRef,
+        ].freeze
 
         class Ref < JSONSchemer::Draft202012::Vocab::Core::Ref
           include ReusedReference
@@ -323,6 +335,7 @@ module MCP
 
             seen[node] = true
             if node.respond_to?(:ref_schema)
+              ReusedReference.adopt(node)
               by_anchor?(node) ? by_anchor << node : pending << resolved_target(node)
             end
             pending << node.parsed
@@ -351,6 +364,7 @@ module MCP
         raise TypeError unless target.value.is_a?(Hash) || target.value == true || target.value == false
 
         reference.dynamic_anchor if reference.respond_to?(:dynamic_anchor)
+        reference.recursive_anchor if reference.respond_to?(:recursive_anchor)
         target
       # Whatever json_schemer raises while it looks for the target or compiles it, down to a stack that a dialect
       # naming itself overflows.

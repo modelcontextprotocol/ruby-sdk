@@ -379,6 +379,36 @@ module MCP
         assert_equal(2 * (levels + 1), evaluations)
       end
 
+      test "a definition that declares its dialect does not double the validations with each level either" do
+        in_definitions = "#/$defs/expression"
+        # The meta schema refuses `$recursiveAnchor: true` under a schema keyword, so that one sits under another member.
+        elsewhere = "#/shapes/expression"
+        [
+          ["https://json-schema.org/draft/2020-12/schema", in_definitions, { "$ref": in_definitions }, {}],
+          ["https://json-schema.org/draft/2019-09/schema", in_definitions, { "$ref": in_definitions }, {}],
+          ["https://json-schema.org/draft/2019-09/schema", elsewhere, { "$recursiveRef": "#" }, { "$id": "expression", "$recursiveAnchor": true }],
+          ["http://json-schema.org/draft-07/schema#", in_definitions, { "$ref": in_definitions }, {}],
+          ["http://json-schema.org/draft-06/schema#", in_definitions, { "$ref": in_definitions }, {}],
+          ["http://json-schema.org/draft-04/schema#", in_definitions, { "$ref": in_definitions }, {}],
+        ].each do |dialect, pointer, left, declared|
+          operation = ->(name) { { type: "object", properties: { op: { enum: [name] }, left: left }, required: ["op", "left"] } }
+          definition = { "$schema": dialect, anyOf: [{ type: "number" }, operation.call("add"), operation.call("mul")] }.merge(declared)
+          schema = InputSchema.new(properties: { expression: { "$ref": pointer } }, pointer.split("/")[1] => { expression: definition })
+          levels = 12
+          nested = ->(leaf) { levels.times.reduce(leaf) { |inner, level| { op: level.even? ? "add" : "mul", left: inner } } }
+          evaluations = 0
+          target = schema.send(:schemer).ref(pointer)
+          target.define_singleton_method(:validate_instance) do |*arguments|
+            evaluations += 1
+            super(*arguments)
+          end
+
+          assert_nil(message_of(schema, expression: nested.call(1)), dialect)
+          refute_nil(message_of(schema, expression: nested.call("one")), dialect)
+          assert_equal(2 * (levels + 1), evaluations, "#{dialect} #{left.keys.first}")
+        end
+      end
+
       test "a reference reached again at the same place is validated again when other resources were entered on the way" do
         definition = {
           properties: {
