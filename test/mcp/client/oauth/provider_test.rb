@@ -38,6 +38,15 @@ module MCP
           end
         end
 
+        def test_inspect_prints_no_value_of_the_token_request_params_and_nothing_of_a_custom_storage
+          storage = Struct.new(:tokens).new({ "access_token" => "the-secret" })
+          provider = Provider.new(**args_for("https://app.example.com/callback"), storage: storage, token_request_params: { "api_key" => "the-secret" })
+
+          assert_includes(provider.inspect, 'token_request_params=["api_key"]')
+          refute_includes(provider.inspect, "the-secret")
+          refute_includes(Flow.new(provider: provider).inspect, "the-secret")
+        end
+
         def test_initialize_defaults_http_client_customizer_to_nil
           assert_nil(Provider.new(**args_for("https://app.example.com/callback")).http_client_customizer)
         end

@@ -59,6 +59,10 @@ module MCP
           @storage.save_tokens(nil)
         end
 
+        def inspect
+          "#<#{self.class} token_request_params=#{(@token_request_params || {}).keys.inspect} storage=#{@storage.class}>"
+        end
+
         private
 
         # Constructors call this before writing to `storage`, so a rejected provider leaves it untouched.
