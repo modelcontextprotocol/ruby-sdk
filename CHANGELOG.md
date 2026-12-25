@@ -7,6 +7,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-25
+
+This release adds Server Cards (SEP-2127), which is Beta: `MCP::ServerCard` builds the public document that tells a client what a server is
+and where to connect, and `MCP::ServerCard::Middleware` serves it.
+It also adds helpers for MCP Apps templates (SEP-1865): `MCP::Apps.html_resource` serves the HTML of a user interface
+with its `_meta.ui` (content security policy, permissions, domain), next to `resource_meta` and `html_contents`.
+The Changed entries alter what earlier releases accepted or sent under the exceptions described in [VERSIONING.md](VERSIONING.md).
+
+### Added
+
+- Serve MCP Apps templates with their `_meta.ui` per SEP-1865 (#794)
+- Add server-side support for Server Cards per SEP-2127 (#834)
+
+### Changed
+
+- Bind a sealed `requestState` to the principal it was issued to (#791)
+- Stop recomputing schema-derived data on every `tools/call` (#793)
+- Require HTTPS for the ID-JAG token exchange endpoint (#815)
+- Report transport failures through the server configuration (#821)
+- Match JSON Schema `pattern` closer to its ECMA-262 meaning (#822)
+- Share the stdio read timeout across response frames (#833)
+- Report the remaining failures through a given exception reporter (#841)
+- Send the published OAuth resource unchanged (#855)
+- Serialize annotations given as a Hash to a resource instance (#863)
+- Limit the number of messages in a JSON-RPC batch (#870)
+- Raise `RequestHandlerError` for a request that cannot be written as JSON (#882)
+- Raise `ServerError` for a JSON-RPC error a modern server sends with a 400 or 404 (#887)
+- Answer a handler that raises a `ScriptError` or a `SystemStackError` with an internal error (#888)
+- Read a capabilities Hash with String keys in `MCP::Server::Capabilities.new` (#890)
+- Send resource updates of a modern request only to listen streams (#894)
+- Reject an input schema whose root type is not object (#905)
+- Refuse Protected Resource Metadata that names no resource (#906)
+- Refresh stored OAuth tokens only for the `resource` they were requested for (#907)
+- Send a stored OAuth token only to the MCP server it was obtained for (#908)
+- Limit the elements of tool call arguments to 25,000 by default with `max_tool_call_argument_elements`
+- Resolve the references of a tool schema when it is compiled
+- Refuse a tool schema that declares an OpenAPI dialect
+- Leave the content keywords of a schema as annotations
+- Validate the target of a schema reference once at each place of a value
+- Give a pattern of a tool schema a time limit for one match
+
+### Fixed
+
+- Honor String keys in declared server capabilities (#797)
+- Report current server info after it is changed (#801)
+- Surface unreachable legacy authorization server metadata (#814)
+- Validate the JSON-RPC envelope of `subscriptions/listen` (#817)
+- Leave out tool arguments that `call` does not declare (#819)
+- Keep the userinfo and query of a token endpoint out of OAuth errors (#823)
+- Send the status notifications of a task one at a time (#827)
+- Propagate transport failures from cancellable requests (#829)
+- Release streamed modern requests on transport close (#831)
+- Omit extra arguments for parameterless tools (#837)
+- Enforce the stdio deadline while reading a response frame (#843)
+- Refuse deferred subscription streams after transport close (#845)
+- Keep later stdio responses from a cancelled request (#847)
+- Keep one extensions key when the Tasks extension is declared (#851)
+- Route stdio client replies to the request they answer (#853)
+- Refuse `Accept` types the client marked with `q=0` (#857)
+- Accept String argument keys in `prompts/get` (#858)
+- Let class-based resources ask for input with an `input_required` result (#860)
+- Accept an `MCP::Tool::Annotations` object as tool annotations (#861)
+- Drop the trailing slash from an issuer path before building discovery URLs (#864)
+- Serialize `MCP::Content` objects in tool responses (#865)
+- Load skills from a directory on Windows (#868)
+- Wait for an in-flight JWKS refetch on an unknown `kid` (#871)
+- Refuse a `tools/list` result whose tools are not a list of objects (#872)
+- Treat an `x-mcp-header` that is not valid UTF-8 as an invalid tool definition (#873)
+- Call a tool that declares a header on a property whose name is not valid UTF-8 (#874)
+- Copy the resource and resource template lists given to a server (#876)
+- Refuse a token whose `exp`, `nbf` or `scope` claim is not valid UTF-8 (#877)
+- Keep a server request whose id or method cannot be written back from failing the HTTP client (#878)
+- Tell a client result that has an `error` member from a JSON-RPC error over HTTP (#879)
+- Refuse a next cursor that is not a string (#881)
+- Raise `TaskFailedError` for a failed task whose error is not an object (#883)
+- Fill no elicitation defaults from a requested schema that is not an object (#884)
+- Write the contents of a `resources_read_handler` like those of a class-based resource (#889)
+- Refuse a token response without an access token that is a token (#891)
+- Send a modern stdio connection no notification that needs a subscription (#892)
+- Drop a stream whose write fails with any system call error and serve the others (#895)
+- Answer a server request the stdio client does not serve with Method not found (#896)
+- Write one message at a time to stdout in the stdio server transport (#897)
+- Pass the argument Hash itself to a tool whose `call` takes it as a positional parameter (#898)
+- Keep listening after open streams drop (#900)
+- Reopen the listening stream after a new token (#902)
+- Validate against a copy of the compiled tool schema
+
 ## [1.14.0] - 2026-12-16
 
 This release adds the Tasks extension (SEP-2663), which is Beta: given a `task_augmentation:`, a server answers a `tools/call` with
