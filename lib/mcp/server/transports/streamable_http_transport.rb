@@ -2680,19 +2680,80 @@ module MCP
           accept_header = header_bytes(request, "HTTP_ACCEPT")
           return not_acceptable_response(required_types) unless accept_header
 
-          accepted_types = parse_accept_header(accept_header)
-          return if accepted_types.include?("*/*")
-
-          missing_types = required_types - accepted_types
+          accepted_ranges = parse_accept_header(accept_header)
+          missing_types = required_types.reject { |type| accepted_type?(type, accepted_ranges) }
           return not_acceptable_response(required_types) unless missing_types.empty?
 
           nil
         end
 
         # Empty list members (`application/json,,text/event-stream`), which RFC 9110 section 5.6.1.2 has
-        # a recipient parse and ignore, are skipped.
+        # a recipient parse and ignore, are skipped. Each member keeps its quality value so a range with
+        # `q=0` is refused (RFC 9110 section 12.4.2); a malformed q value defaults to acceptable.
+        # A `q=0` member that also carries other parameters only refuses that parameterised form, so it
+        # is skipped (RFC 9110 section 12.5.1).
         def parse_accept_header(header)
-          header.split(",").map { |part| part.split(";").first.to_s.strip.downcase }.reject(&:empty?)
+          header.split(",").filter_map do |part|
+            media_type, *parameters = part.split(";")
+            media_type = media_type.to_s.strip.downcase
+            next if media_type.empty?
+
+            quality = parse_accept_quality(parameters)
+            next if quality.zero? && parameters.any? { |parameter| !quality_parameter?(parameter) }
+
+            [media_type, quality]
+          end
+        end
+
+        def quality_parameter?(parameter)
+          name, = parameter.split("=", 2)
+          name&.strip&.downcase == "q"
+        end
+
+        def parse_accept_quality(parameters)
+          parameters.each do |parameter|
+            name, value = parameter.split("=", 2)
+            next unless name && value
+            next unless name.strip.downcase == "q"
+
+            value = value.strip
+            return 0.0 if value.match?(/\A0(?:\.0*)?\z/n)
+            return value.to_f if value.match?(/\A(?:0?\.\d+|1(?:\.0*)?)\z/n)
+
+            return 1.0
+          end
+          1.0
+        end
+
+        # A media range matches a required type when it is the exact type, `type/*`, or `*/*`.
+        # The most specific matching range decides, so an exact `q=0` overrides an accepting wildcard;
+        # matching ranges of equal specificity are decided by the higher quality, whatever their order.
+        def accepted_type?(type, accepted_ranges)
+          best_specificity = -1
+          quality = nil
+
+          accepted_ranges.each do |media_range, range_quality|
+            specificity = media_range_specificity(media_range, type)
+            next unless specificity
+
+            if specificity > best_specificity ||
+                (specificity == best_specificity && range_quality > quality)
+              best_specificity = specificity
+              quality = range_quality
+            end
+          end
+
+          !quality.nil? && quality > 0
+        end
+
+        def media_range_specificity(media_range, type)
+          return 3 if media_range == type
+          return 1 if media_range == "*/*"
+
+          range_type, range_subtype = media_range.split("/", 2)
+          return unless range_subtype == "*" && range_type == type.split("/", 2).first
+
+          2
         end
 
         def validate_content_type(request)

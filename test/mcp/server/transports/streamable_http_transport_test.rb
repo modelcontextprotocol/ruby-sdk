@@ -2019,6 +2019,123 @@ module MCP
           assert_equal 200, response[0]
         end
 
+        test "POST request refuses Accept members with zero quality" do
+          [
+            "application/json, text/event-stream;q=0",
+            "application/json, text/event-stream;q=0.0",
+            "application/json, text/event-stream;q=0.000",
+            "application/json, text/event-stream;Q=0",
+            "application/json, text/event-stream ; q = 0",
+            "application/json;q=0.5, text/event-stream;q=0",
+          ].each do |accept|
+            request = create_rack_request_without_accept(
+              "POST",
+              "/",
+              {
+                "CONTENT_TYPE" => "application/json",
+                "HTTP_ACCEPT" => accept,
+              },
+              { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+            )
+
+            response = @transport.handle_request(request)
+            assert_equal 406, response[0], accept.inspect
+          end
+        end
+
+        test "POST request accepts a parameterised Accept member with zero quality" do
+          [
+            "text/event-stream;level=1;q=0, application/json, text/event-stream",
+            "text/event-stream, application/json, text/event-stream;level=1;q=0",
+          ].each do |accept|
+            request = create_rack_request_without_accept(
+              "POST",
+              "/",
+              {
+                "CONTENT_TYPE" => "application/json",
+                "HTTP_ACCEPT" => accept,
+              },
+              { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+            )
+
+            response = @transport.handle_request(request)
+            assert_equal 200, response[0], accept.inspect
+          end
+        end
+
+        test "POST request prefers the higher quality among equally specific Accept members" do
+          [
+            "text/event-stream;q=0, application/json, text/event-stream",
+            "text/event-stream, application/json, text/event-stream;q=0",
+          ].each do |accept|
+            request = create_rack_request_without_accept(
+              "POST",
+              "/",
+              {
+                "CONTENT_TYPE" => "application/json",
+                "HTTP_ACCEPT" => accept,
+              },
+              { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+            )
+
+            response = @transport.handle_request(request)
+            assert_equal 200, response[0], accept.inspect
+          end
+        end
+
+        test "POST request refuses wildcard Accept ranges with zero quality" do
+          ["*/*;q=0", "*/*, text/event-stream;q=0", "application/*, text/event-stream;q=0"].each do |accept|
+            request = create_rack_request_without_accept(
+              "POST",
+              "/",
+              {
+                "CONTENT_TYPE" => "application/json",
+                "HTTP_ACCEPT" => accept,
+              },
+              { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+            )
+
+            response = @transport.handle_request(request)
+            assert_equal 406, response[0], accept.inspect
+          end
+        end
+
+        test "POST request lets an exact Accept type override a wildcard" do
+          request = create_rack_request_without_accept(
+            "POST",
+            "/",
+            {
+              "CONTENT_TYPE" => "application/json",
+              "HTTP_ACCEPT" => "*/*;q=0, application/json;q=1, text/event-stream;q=1",
+            },
+            { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+          )
+
+          response = @transport.handle_request(request)
+          assert_equal 200, response[0]
+        end
+
+        test "POST request accepts malformed q values as before" do
+          [
+            "application/json, text/event-stream;q=banana",
+            "application/json, text/event-stream;q=",
+            "application/json, text/event-stream;q=1.5",
+          ].each do |accept|
+            request = create_rack_request_without_accept(
+              "POST",
+              "/",
+              {
+                "CONTENT_TYPE" => "application/json",
+                "HTTP_ACCEPT" => accept,
+              },
+              { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+            )
+
+            response = @transport.handle_request(request)
+            assert_equal 200, response[0], accept.inspect
+          end
+        end
+
         test "POST request with empty members in the Accept header succeeds" do
           ["application/json,,text/event-stream", ", application/json, text/event-stream"].each do |accept|
             request = create_rack_request_without_accept(
@@ -2206,6 +2323,61 @@ module MCP
             {
               "HTTP_MCP_SESSION_ID" => session_id,
               "HTTP_ACCEPT" => "*/*",
+            },
+          )
+
+          response = @transport.handle_request(request)
+          assert_equal 200, response[0]
+          assert_equal "text/event-stream", response[1]["content-type"]
+        end
+
+        test "GET request refuses Accept header with zero quality" do
+          init_request = create_rack_request(
+            "POST",
+            "/",
+            { "CONTENT_TYPE" => "application/json" },
+            { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+          )
+          init_response = @transport.handle_request(init_request)
+          session_id = init_response[1]["mcp-session-id"]
+
+          [
+            "text/event-stream;q=0",
+            "text/event-stream;q=0.0",
+            "text/event-stream;Q=0",
+            "*/*;q=0",
+            "*/*, text/event-stream;q=0",
+          ].each do |accept|
+            request = create_rack_request_without_accept(
+              "GET",
+              "/",
+              {
+                "HTTP_MCP_SESSION_ID" => session_id,
+                "HTTP_ACCEPT" => accept,
+              },
+            )
+
+            response = @transport.handle_request(request)
+            assert_equal 406, response[0], accept.inspect
+          end
+        end
+
+        test "GET request lets an exact Accept type override a wildcard" do
+          init_request = create_rack_request(
+            "POST",
+            "/",
+            { "CONTENT_TYPE" => "application/json" },
+            { jsonrpc: "2.0", method: "initialize", id: "123", params: initialize_params }.to_json,
+          )
+          init_response = @transport.handle_request(init_request)
+          session_id = init_response[1]["mcp-session-id"]
+
+          request = create_rack_request_without_accept(
+            "GET",
+            "/",
+            {
+              "HTTP_MCP_SESSION_ID" => session_id,
+              "HTTP_ACCEPT" => "*/*;q=0, text/event-stream;q=1",
             },
           )
 
