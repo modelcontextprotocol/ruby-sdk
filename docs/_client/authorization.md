@@ -42,6 +42,7 @@ pass an `MCP::Client::OAuth::Provider` to the transport instead of a static `Aut
   and when even that is absent the spec's default endpoints `/authorize`, `/token`, and `/register` at the origin are used with PKCE S256 assumed.
   When no candidate of the Protected Resource Metadata, or of the origin's authorization server metadata, serves a JSON object, a request that could not reach the server,
   or that returned a `5xx` or `429`, raises `Flow::MetadataUnreachableError` instead of triggering a fallback, and a body over the response cap is refused outright.
+- Refuse Protected Resource Metadata without the `resource` that RFC 9728 requires with `Flow::AuthorizationError`, instead of falling back.
 - On subsequent 401s with a saved `refresh_token`, exchange it at the token endpoint before falling back to the full interactive flow (RFC 6749 Section 6).
   `ClientCredentialsProvider` and `CrossAppAccessProvider` refresh the same way and fall back to their own grant instead;
   their refresh also requires the `issuer` the SDK records on the tokens, so tokens stored without it run the grant again.
