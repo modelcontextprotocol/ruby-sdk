@@ -233,6 +233,36 @@ module MCP
         3.times { schema.validate_arguments("abc" => "x") }
       end
 
+      test "arguments with a value that takes too long to match a pattern are refused" do
+        skip("Ruby 3.1 and earlier have no timeout for a match") unless Regexp.respond_to?(:timeout)
+
+        message = "the value took too long to match a pattern of the schema"
+        backreference = { type: "string", pattern: "^(a+)+\\1b$" }
+        definition = { properties: { text: backreference }, patternProperties: { "^(x+)+\\1y$" => {} } }
+        slow = "#{"a" * 40}bc"
+        configured = Regexp.timeout
+        begin
+          Regexp.timeout = nil
+          assert_in_delta(1.0, Schema.const_get(:EcmaPattern).to_regexp("^a$").timeout)
+          with_its_own_limit = InputSchema.new(definition.merge(title: "defined without a limit of the application"))
+
+          Regexp.timeout = 0.05
+          assert_nil(Schema.const_get(:EcmaPattern).to_regexp("^a$").timeout)
+          input = InputSchema.new(definition)
+          assert_equal("Invalid arguments: #{message}", message_of(input, text: slow))
+          assert_equal("Invalid arguments: #{message}", message_of(input, "#{"x" * 40}yz" => 1))
+          assert_nil(message_of(input, text: "aab"))
+          error = assert_raises(OutputSchema::ValidationError) { OutputSchema.new(properties: { text: backreference }).validate_result(text: slow) }
+          assert_equal("Invalid result: #{message}", error.message)
+
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          assert_equal("Invalid arguments: #{message}", message_of(with_its_own_limit, text: slow))
+          assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :>=, 0.9)
+        ensure
+          Regexp.timeout = configured
+        end
+      end
+
       test "a schema that refers to itself does not grow with the values validated" do
         schema = InputSchema.new(
           properties: { tree: { "$ref": "#/$defs/node" } },

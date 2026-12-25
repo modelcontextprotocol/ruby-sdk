@@ -23,10 +23,12 @@ module MCP
         NON_SPACE = "[^#{WHITESPACE}]"
         LOOKBEHIND = Regexp::Expression::Assertion::Lookbehind
         NEGATIVE_LOOKBEHIND = Regexp::Expression::Assertion::NegativeLookbehind
+        # Seconds one match may take where the application has set no `Regexp.timeout`. Ruby 3.1 and earlier have no such limit.
+        TIMEOUT = 1.0
 
         class << self
           def to_regexp(pattern)
-            return Regexp.new(pattern) unless pattern.is_a?(String)
+            return compile(pattern) unless pattern.is_a?(String)
 
             source = String.new(pattern, encoding: Encoding::UTF_8)
             tree = begin
@@ -40,10 +42,17 @@ module MCP
             edits_for(tree).sort_by { |start, _length, _text| -start }.each do |start, length, text|
               source[start, length] = text
             end
-            Regexp.new(source)
+            compile(source)
           end
 
           private
+
+          # An expression without a timeout of its own follows `Regexp.timeout` at each match.
+          def compile(source)
+            return Regexp.new(source) if !Regexp.respond_to?(:timeout) || Regexp.timeout
+
+            Regexp.new(source, timeout: TIMEOUT)
+          end
 
           # `traverse` rather than `Expression#parent`, which regexp_parser 2.0 to 2.5 lack.
           # Offsets are in characters, and `base_length` leaves a quantifier after the replaced token in place.
@@ -230,6 +239,7 @@ module MCP
       MAX_REPORTED_ERRORS = 10
       MAX_REPORTED_ERROR_LENGTH = 1_000
       TRUNCATION_MARK = "... (truncated)"
+      PATTERN_TIMEOUT_ERRORS = defined?(Regexp::TimeoutError) ? [Regexp::TimeoutError].freeze : [].freeze
 
       # Reference keywords whose targets the SDK refuses to dereference. Both `$ref` and `$dynamicRef` may carry
       # an absolute URI under JSON Schema 2020-12, so a non-same-document value is an external reference.
@@ -399,6 +409,8 @@ module MCP
         messages = errors.first(MAX_REPORTED_ERRORS).map { |validation_error| truncate_error(validation_error.fetch("error")) }
         messages << "further errors omitted" if errors.size > MAX_REPORTED_ERRORS
         messages
+      rescue *PATTERN_TIMEOUT_ERRORS
+        ["the value took too long to match a pattern of the schema"]
       end
 
       def truncate_error(message)

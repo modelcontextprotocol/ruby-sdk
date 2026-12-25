@@ -185,6 +185,10 @@ or describes at most ten errors, each cut at 1,000 characters, and says so when 
 A string is not decoded for `contentEncoding`, `contentMediaType` or `contentSchema`, which JSON Schema 2020-12 defines as annotations,
 so what the string holds is neither validated nor counted.
 
+On Ruby 3.2 and later, one match of a `pattern`, a `patternProperties` key or a `propertyNames` pattern may take one second,
+and arguments with a value that takes longer are refused. To change the limit, set `Regexp.timeout` before the tools are defined.
+Ruby 3.1 and earlier have no such limit, so an expression with nested quantifiers, such as `^(a+)+$`, can take very long there.
+
 The structured content that a tool returns is not counted, also when the tool builds it from what the client sent,
 and `validate_tool_call_results`, when it is enabled, validates all of what a successful call returns.
 
