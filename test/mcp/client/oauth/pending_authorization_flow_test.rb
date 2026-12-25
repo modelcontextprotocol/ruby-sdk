@@ -179,6 +179,7 @@ module MCP
 
           assert_equal(:authorized, result)
           assert_equal("test-token-from-flow", provider.access_token)
+          assert_equal(@server_url, provider.tokens["requested_resource"])
           assert_equal(@auth_base, provider.tokens["issuer"])
           assert_nil(storage.pending_authorization(state))
 

@@ -864,6 +864,73 @@ module MCP
           assert_equal("refreshed-token", provider.access_token)
         end
 
+        def test_send_request_asks_the_validator_when_the_resource_of_the_tokens_has_widened
+          stub_step_up_authorization_server
+          stub_request(:post, @mcp_url).to_return(
+            status: 401,
+            headers: { "WWW-Authenticate" => %(Bearer error="invalid_token", resource_metadata="#{@prm_url}") },
+          )
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: "https://srv.example.com", authorization_servers: [@auth_base]),
+          )
+          asked = []
+          provider = Provider.new(
+            client_metadata: { redirect_uris: ["http://localhost:0/callback"] },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(_url) { flunk("A refused request must not open the authorization URL.") },
+            callback_handler: -> { [nil, nil] },
+            authorization_request_validator: ->(request) {
+              asked << request.resource
+              request.resource == @mcp_url
+            },
+          )
+          provider.save_client_information("client_id" => "test-client")
+          provider.save_tokens("access_token" => "stale-token", "refresh_token" => "saved-rt", "requested_resource" => @mcp_url)
+
+          assert_raises(Flow::AuthorizationRefusedError) do
+            HTTP.new(url: @mcp_url, oauth: provider).send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+          end
+
+          assert_equal(["https://srv.example.com"], asked)
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_equal("saved-rt", provider.tokens["refresh_token"])
+        end
+
+        def test_send_request_runs_a_new_grant_without_a_user_when_the_resource_of_the_tokens_has_widened
+          stub_step_up_authorization_server
+          stub_request(:post, @mcp_url).to_return(
+            status: 401,
+            headers: { "WWW-Authenticate" => %(Bearer error="invalid_token", resource_metadata="#{@prm_url}") },
+          )
+          stub_request(:post, @mcp_url).with(headers: { "Authorization" => "Bearer granted-token" }).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(jsonrpc: "2.0", id: "1", result: { ok: true }),
+          )
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: "https://srv.example.com", authorization_servers: [@auth_base]),
+          )
+          stub_request(:post, "#{@auth_base}/token").with(body: hash_including("grant_type" => "client_credentials")).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(access_token: "granted-token", token_type: "Bearer"),
+          )
+          provider = ClientCredentialsProvider.new(client_id: "cc-client", client_secret: "cc-secret", issuer: @auth_base)
+          provider.save_tokens(
+            "access_token" => "stale-token", "refresh_token" => "saved-rt", "issuer" => @auth_base, "requested_resource" => @mcp_url,
+          )
+
+          response = HTTP.new(url: @mcp_url, oauth: provider).send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+
+          assert_equal({ "ok" => true }, response["result"])
+          assert_equal("https://srv.example.com", provider.tokens["requested_resource"])
+          assert_not_requested(:post, "#{@auth_base}/token", body: hash_including("grant_type" => "refresh_token"))
+        end
+
         def test_send_request_refreshes_for_a_cross_app_access_provider_holding_a_refresh_token
           # Refresh serves every provider, not only the authorization-code one that has a CIMD URL reader.
           stub_request(:post, @mcp_url).with { |req|
