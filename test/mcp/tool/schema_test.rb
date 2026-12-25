@@ -350,7 +350,177 @@ module MCP
         end
       end
 
+      test "validating a schema that refers to itself from two alternatives does not double with each level of the value" do
+        expression = { "$ref": "#/$defs/expression" }
+        schema = InputSchema.new(
+          properties: { expression: expression },
+          "$defs": {
+            expression: {
+              anyOf: [
+                { type: "number" },
+                { type: "object", properties: { op: { const: "add" }, left: expression }, required: ["op", "left"] },
+                { type: "object", properties: { op: { const: "mul" }, left: expression }, required: ["op", "left"] },
+              ],
+            },
+          },
+        )
+        levels = 12
+        nested = ->(leaf) { levels.times.reduce(leaf) { |left, level| { op: level.even? ? "add" : "mul", left: left } } }
+        evaluations = 0
+        target = schema.send(:schemer).parsed.fetch("$defs").parsed.fetch("expression")
+        target.define_singleton_method(:validate_instance) do |*arguments|
+          evaluations += 1
+          super(*arguments)
+        end
+
+        assert_nil(message_of(schema, expression: nested.call(1)))
+        assert_includes(message_of(schema, expression: nested.call("one")), "further errors omitted")
+        # Once for each level and for the leaf, in each of the two validations.
+        assert_equal(2 * (levels + 1), evaluations)
+      end
+
+      test "a reference reached again at the same place is validated again when other resources were entered on the way" do
+        definition = {
+          properties: {
+            value: { allOf: [{ "$ref": "#/$defs/outer/$defs/inner/$defs/any" }, { "$ref": "#/$defs/outer" }] },
+          },
+          "$defs": {
+            outer: {
+              "$id": "outer",
+              "$ref": "#/$defs/inner/$defs/any",
+              "$defs": {
+                node: { "$dynamicAnchor": "node", type: "string" },
+                inner: {
+                  "$id": "inner",
+                  "$defs": { node: { "$dynamicAnchor": "node", type: "integer" }, any: { "$dynamicRef": "#node" } },
+                },
+              },
+            },
+          },
+        }
+        schema = InputSchema.new(definition)
+
+        assert_equal("Invalid arguments: value at `/value` is not a string", message_of(schema, value: 1))
+        [1, "one", nil].each do |value|
+          assert_equal(message_of_json_schemer(definition, value: value), message_of(schema, value: value))
+        end
+      end
+
+      test "a dynamic reference by anchor is not answered with the result for one by pointer to the same schema" do
+        [["#/$defs/node", "#node"], ["#node", "#/$defs/node"]].each do |references|
+          definition = {
+            properties: { value: { "$ref": "#/$defs/inner" } },
+            "$defs": {
+              outer: { "$dynamicAnchor": "node", type: "string" },
+              inner: {
+                "$id": "inner",
+                "$defs": { node: { "$dynamicAnchor": "node", type: "integer" } },
+                allOf: references.map { |reference| { "$dynamicRef": reference } },
+              },
+            },
+          }
+          schema = InputSchema.new(definition)
+
+          assert_equal("Invalid arguments: value at `/value` is not a string", message_of(schema, value: 1))
+          assert_equal("Invalid arguments: value at `/value` is not an integer", message_of(schema, value: "one"))
+        end
+      end
+
+      test "a reference reached for a property name is not answered with the result for the object at the same place" do
+        definition = {
+          allOf: [{ "$ref": "#/$defs/object_or_short" }],
+          propertyNames: { "$ref": "#/$defs/object_or_short" },
+          "$defs": { object_or_short: { anyOf: [{ type: "object" }, { maxLength: 2 }] } },
+        }
+        schema = InputSchema.new(definition)
+
+        assert_nil(message_of(schema, ab: 1))
+        refute_nil(message_of(schema, abc: 1))
+        assert_equal(message_of_json_schemer(definition, abc: 1), message_of(schema, abc: 1))
+      end
+
+      test "the result for a property name is found without going through those for the other names of its object" do
+        schema = InputSchema.new(propertyNames: { "$ref": "#/$defs/name" }, "$defs": { name: { maxLength: 8 } })
+        reused = Schema.const_get(:ReusedReference)
+        entries = reused.method(:entries)
+        lists = []
+        reused.define_singleton_method(:entries) { |*arguments| entries.call(*arguments).tap { |list| lists << list } }
+
+        assert_nil(message_of(schema, Array.new(50) { |index| ["name#{index}", index] }.to_h))
+        assert_equal(50, lists.size)
+        assert_equal([1], lists.map(&:size).uniq)
+      ensure
+        reused.define_singleton_method(:entries, entries)
+      end
+
+      test "the results kept at one place are looked up by the resources entered, not searched one by one" do
+        resources = (0...4).to_h do |index|
+          [
+            "r#{index}",
+            {
+              "$id": "https://example.com/r#{index}",
+              "$defs": { own: { "$dynamicAnchor": "node" } },
+              type: "object",
+              properties: { op: { const: index }, left: { "$dynamicRef": "#node" } },
+              required: ["op", "left"],
+            },
+          ]
+        end
+        alternatives = resources.keys.map { |key| { "$ref": "#/$defs/#{key}" } }
+        schema = InputSchema.new(
+          "$dynamicAnchor": "node",
+          properties: { value: { anyOf: [{ type: "number" }] + alternatives } },
+          "$defs": resources,
+        )
+        reused = Schema.const_get(:ReusedReference)
+        entries = reused.method(:entries)
+        kept = []
+        reused.define_singleton_method(:entries) { |*arguments| entries.call(*arguments).tap { |results| kept << results } }
+
+        assert_nil(message_of(schema, value: { op: 3, left: { value: { op: 3, left: { value: 1 } } } }))
+        assert(kept.all?(Hash))
+        assert_operator(kept.map(&:size).max, :>, 1)
+      ensure
+        reused.define_singleton_method(:entries, entries)
+      end
+
+      test "a result is not used again in another validation or by another thread" do
+        node = { "$ref": "#/$defs/node" }
+        schema = InputSchema.new(
+          properties: { node: node },
+          "$defs": { node: { anyOf: [{ type: "integer" }, { type: "object", properties: { left: node, right: node } }] } },
+        )
+        valid = { node: { left: { left: 1, right: 2 }, right: 2 } }
+        invalid = { node: { left: { left: 1, right: "one" }, right: 2 } }
+
+        expected = [nil, message_of(schema, invalid)]
+        refute_nil(expected.last)
+
+        messages = Array.new(8) do |index|
+          Thread.new { Array.new(50) { message_of(schema, index.even? ? valid : invalid) } }
+        end.map(&:value)
+
+        messages.each_with_index { |each_time, index| assert_equal([expected[index % 2]], each_time.uniq) }
+      end
+
       private
+
+      def message_of(schema, arguments)
+        schema.validate_arguments(arguments)
+        nil
+      rescue InputSchema::ValidationError => e
+        e.message
+      end
+
+      def message_of_json_schemer(definition, arguments)
+        plain = JSONSchemer.schema(
+          JSON.parse(JSON.generate(definition.merge(type: "object"))),
+          meta_schema: "https://json-schema.org/draft/2020-12/schema",
+          format: false,
+        )
+        errors = plain.validate(JSON.parse(JSON.generate(arguments))).map { |error| error.fetch("error") }
+        "Invalid arguments: #{errors.join(", ")}" if errors.any?
+      end
 
       def reachable_object_count(object)
         seen = {}.compare_by_identity

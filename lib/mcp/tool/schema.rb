@@ -103,6 +103,52 @@ module MCP
       end
       private_constant :EcmaPattern
 
+      # json_schemer validates the target of a reference each time it is reached, and keywords such as `anyOf` and
+      # `properties` go through all of their subschemas after one of them has failed. A schema that refers to itself from
+      # two alternatives therefore doubles the work with each level of the value. Within one validation, the result for
+      # a target at one place of the value is used again.
+      module ReusedReference
+        RESULTS = :@mcp_reused_reference_results
+
+        # The results are kept on the context, which json_schemer creates for one `validate` call.
+        def validate(instance, instance_location, keyword_location, context)
+          entries = ReusedReference.entries(context, instance_location, ref_schema, instance)
+          anchor = dynamic_anchor if respond_to?(:dynamic_anchor)
+          key = [anchor, *ReusedReference.scope(context)]
+          entries.fetch(key) { entries[key] = super }
+        end
+
+        class << self
+          def entries(context, instance_location, target, instance)
+            results = context.instance_variable_get(RESULTS) if context.instance_variable_defined?(RESULTS)
+            results ||= context.instance_variable_set(RESULTS, {}.compare_by_identity)
+            targets = results[instance_location] ||= {}.compare_by_identity
+            instances = targets[target] ||= {}.compare_by_identity
+            instances[instance] ||= {}
+          end
+
+          # Of the path that led here, a `$dynamicRef` reads only the resources entered so far, in order.
+          def scope(context)
+            context.dynamic_scope.map { |entered| entered.base_uri.object_id }.uniq
+          end
+        end
+
+        class Ref < JSONSchemer::Draft202012::Vocab::Core::Ref
+          include ReusedReference
+        end
+
+        class DynamicRef < JSONSchemer::Draft202012::Vocab::Core::DynamicRef
+          include ReusedReference
+        end
+
+        # A copy of the 2020-12 meta schema of json_schemer that builds the two keywords above, so that a schema compiled
+        # with it has them and no other user of json_schemer does.
+        META_SCHEMA = JSONSchemer.draft202012.dup.tap do |meta_schema|
+          meta_schema.keywords = meta_schema.keywords.merge("$ref" => Ref, "$dynamicRef" => DynamicRef)
+        end
+      end
+      private_constant :ReusedReference
+
       # Metaschema validation depends only on schema content, so a given schema
       # never needs to be validated more than once. Caching the result lets repeated
       # (e.g. dynamically rebuilt) schemas skip the costly traversal.
@@ -252,7 +298,7 @@ module MCP
       def compiled_schema
         JSONSchemer.schema(
           stringify(schema_for_validation),
-          meta_schema: JSON_SCHEMA_2020_12_URI,
+          meta_schema: ReusedReference::META_SCHEMA,
           format: false,
           regexp_resolver: JSONSchemer::CachedResolver.new { |pattern| EcmaPattern.to_regexp(pattern) },
         )
