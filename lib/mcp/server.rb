@@ -684,6 +684,9 @@ module MCP
     # A block that declares a `server_context:` keyword receives an `MCP::ServerContext`. When no handler is set,
     # the constructor-provided `resources` array is served unchanged.
     #
+    # Leaving a resource out of the list does not keep a client that knows its URI from reading it: check the caller in
+    # the `contents` of the resource, or in a `resources_read_handler`.
+    #
     # The block is invoked once per page, so it must return a stable ordering across the pages of one logical query;
     # the cursor is a positional offset into the returned collection.
     #
