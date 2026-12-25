@@ -73,6 +73,96 @@ module MCP
         [transport.inspect, provider.inspect].each { |text| refute_includes(text, "storage-secret") }
       end
 
+      def test_a_stored_token_is_sent_only_to_the_server_it_was_obtained_for
+        storage = MCP::Client::OAuth::InMemoryStorage.new
+        provider = MCP::Client::OAuth::ClientCredentialsProvider.new(
+          client_id: "cc-client", client_secret: "s3cret", issuer: "https://auth.example.com", storage: storage,
+        )
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/list" }
+        answer = { status: 200, headers: { "Content-Type" => "application/json" }, body: { jsonrpc: "2.0", id: "test_id", result: { tools: [] } }.to_json }
+        stub_request(:post, "https://mcp-a.example.com/mcp").to_return(answer)
+        stub_request(:post, "https://mcp-b.example.com/mcp").to_return(answer)
+        with_token = { headers: { "Authorization" => "Bearer token-for-a" } }
+
+        storage.save_tokens({ "access_token" => "token-for-a", "issuer" => "https://auth.example.com", "server_url" => "https://mcp-a.example.com/mcp" })
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: provider).send_request(request: request)
+        HTTP.new(url: "https://mcp-a.example.com/mcp", oauth: provider).send_request(request: request)
+
+        assert_requested(:post, "https://mcp-b.example.com/mcp", times: 1)
+        assert_not_requested(:post, "https://mcp-b.example.com/mcp", with_token)
+        assert_requested(:post, "https://mcp-a.example.com/mcp", with_token.merge(times: 1))
+
+        # The tokens of a provider of the SDK are read once for a header, so what another transport saves or clears
+        # afterwards changes nothing: tokens of another server send none, and those of this server send its token.
+        of = ->(server) { { "access_token" => "token-of-#{server}", "server_url" => "https://#{server}.example.com/mcp" } }
+        reads = 0
+        sequences = [[of.call("mcp-a"), nil], [of.call("mcp-a"), of.call("mcp-b")], [nil, of.call("mcp-b")], [of.call("mcp-b"), of.call("mcp-a")]]
+        sequences.each do |states|
+          scripted = MCP::Client::OAuth::InMemoryStorage.new
+          scripted.define_singleton_method(:tokens) do
+            reads += 1
+            states.size > 1 ? states.shift : states.first
+          end
+          read_once = MCP::Client::OAuth::ClientCredentialsProvider.new(
+            client_id: "cc-client", client_secret: "s3cret", issuer: "https://auth.example.com", storage: scripted,
+          )
+          HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: read_once).send_request(request: request)
+        end
+        changing = of.call("mcp-b")
+        lookup = Hash.instance_method(:[])
+        changing.define_singleton_method(:[]) { |key| lookup.bind(self).call(key).tap { changing.replace(of.call("mcp-a")) } }
+        in_place = MCP::Client::OAuth::InMemoryStorage.new
+        in_place.define_singleton_method(:tokens) { changing }
+        in_place_provider = MCP::Client::OAuth::ClientCredentialsProvider.new(
+          client_id: "cc-client", client_secret: "s3cret", issuer: "https://auth.example.com", storage: in_place,
+        )
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: in_place_provider).send_request(request: request)
+
+        assert_equal(sequences.size, reads)
+        assert_not_requested(:post, "https://mcp-b.example.com/mcp", headers: { "Authorization" => "Bearer token-of-mcp-a" })
+        assert_requested(:post, "https://mcp-b.example.com/mcp", headers: { "Authorization" => "Bearer token-of-mcp-b" }, times: 2)
+
+        # Tokens that are no Hash are left to `access_token`, as before.
+        container = Object.new
+        container.define_singleton_method(:dig) { |key| "kept-in-a-container" if key == "access_token" }
+        other = MCP::Client::OAuth::InMemoryStorage.new
+        other.define_singleton_method(:tokens) { container }
+        other_provider = MCP::Client::OAuth::ClientCredentialsProvider.new(
+          client_id: "cc-client", client_secret: "s3cret", issuer: "https://auth.example.com", storage: other,
+        )
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: other_provider).send_request(request: request)
+
+        assert_requested(:post, "https://mcp-b.example.com/mcp", headers: { "Authorization" => "Bearer kept-in-a-container" }, times: 1)
+
+        # A provider with an `access_token` of its own is asked once and sent as it answers,
+        custom = Object.new
+        custom.define_singleton_method(:tokens) { { "access_token" => "sealed", "server_url" => "https://mcp-b.example.com/mcp" } }
+        minted = 0
+        custom.define_singleton_method(:access_token) { "minted-#{minted += 1}" }
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: custom).send_request(request: request)
+
+        assert_requested(:post, "https://mcp-b.example.com/mcp", headers: { "Authorization" => "Bearer minted-1" }, times: 1)
+
+        # also when it keeps no tokens,
+        custom.define_singleton_method(:tokens) { nil }
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: custom).send_request(request: request)
+
+        assert_requested(:post, "https://mcp-b.example.com/mcp", headers: { "Authorization" => "Bearer minted-2" }, times: 1)
+
+        # and not when what it keeps was obtained for another server.
+        custom.define_singleton_method(:tokens) { { "access_token" => "sealed", "server_url" => "https://mcp-a.example.com/mcp" } }
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: custom).send_request(request: request)
+
+        assert_equal(3, minted)
+        assert_not_requested(:post, "https://mcp-b.example.com/mcp", headers: { "Authorization" => "Bearer minted-3" })
+
+        # Tokens stored before the server was recorded are sent as they were.
+        storage.save_tokens({ "access_token" => "token-for-a", "issuer" => "https://auth.example.com" })
+        HTTP.new(url: "https://mcp-b.example.com/mcp", oauth: provider).send_request(request: request)
+
+        assert_requested(:post, "https://mcp-b.example.com/mcp", with_token.merge(times: 1))
+      end
+
       def test_headers_are_added_to_the_request
         headers = { "Authorization" => "Bearer token" }
         client = HTTP.new(url: url, headers: headers)
