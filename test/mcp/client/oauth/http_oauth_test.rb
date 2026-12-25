@@ -2133,6 +2133,189 @@ module MCP
           assert_equal(@auth_base, provider.tokens["issuer"])
         end
 
+        def test_a_refused_answer_to_a_server_request_is_sent_again_without_the_request_it_belongs_to
+          [
+            [401, %(Bearer error="invalid_token", resource_metadata="#{@prm_url}")],
+            [403, %(Bearer error="insufficient_scope", scope="admin", resource_metadata="#{@prm_url}")],
+          ].each do |status, challenge|
+            WebMock.reset!
+            stub_step_up_authorization_server
+            tool_call = stub_tool_call_that_asks_for_roots
+            refused = stub_request(:post, @mcp_url).with(
+              body: /"roots":\[\]/, headers: { "Authorization" => "Bearer stored-token" }
+            ).to_return(status: status, headers: { "WWW-Authenticate" => challenge })
+            accepted = stub_request(:post, @mcp_url).with(
+              body: /"roots":\[\]/, headers: { "Authorization" => "Bearer escalated-token" }
+            ).to_return(status: 202)
+
+            asked = 0
+            client = client_with_a_stored_token
+            client.on_server_request("roots/list") do
+              asked += 1
+
+              { roots: [] }
+            end
+
+            response = client.send_request(request: tool_call_request)
+
+            assert_equal({ "content" => [] }, response["result"])
+            assert_requested(tool_call, times: 1)
+            assert_requested(refused, times: 1)
+            assert_requested(accepted, times: 1)
+            assert_equal(1, asked)
+          end
+        end
+
+        def test_an_answer_that_stays_refused_fails_the_request_without_sending_it_again
+          stub_step_up_authorization_server
+          tool_call = stub_tool_call_that_asks_for_roots
+          refused = stub_request(:post, @mcp_url).with(body: /"roots":\[\]/).to_return(status: 401)
+          client = client_with_a_stored_token
+          client.on_server_request("roots/list") { { roots: [] } }
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: tool_call_request) }
+
+          assert_equal(:unauthorized, error.error_type)
+          assert_requested(tool_call, times: 1)
+          assert_requested(refused, times: 2)
+        end
+
+        def test_a_request_renews_the_token_once_however_many_answers_are_refused
+          stub_step_up_authorization_server
+          tool_call = stub_tool_call_that_asks_for_roots(times: 3)
+          stub_request(:post, @mcp_url).with(body: /"roots":\[\]/).to_return({ status: 401 }, { status: 202 }, { status: 401 })
+          client = client_with_a_stored_token
+          client.on_server_request("roots/list") { { roots: [] } }
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: tool_call_request) }
+
+          assert_equal(:unauthorized, error.error_type)
+          assert_requested(tool_call, times: 1)
+          assert_requested(:post, "#{@auth_base}/token", times: 1)
+        end
+
+        def test_an_http_error_of_the_authorization_leaves_the_request_as_it_was_raised
+          # An application that reaches its identity provider or its token storage with Faraday raises the same classes.
+          [Faraday::UnauthorizedError, Faraday::ForbiddenError, Faraday::ResourceNotFound, Faraday::ServerError].each do |error_class|
+            [:tool_call, :answer].each do |refused|
+              WebMock.reset!
+              stub_step_up_authorization_server
+              tool_call = if refused == :answer
+                stub_tool_call_that_asks_for_roots
+              else
+                stub_request(:post, @mcp_url).with(body: tool_call_request.to_json).to_return(status: 401)
+              end
+              stub_request(:post, @mcp_url).with(body: /"roots":\[\]/).to_return(status: 401)
+              failure = error_class.new("identity provider", { status: 500, headers: {} })
+              provider = build_step_up_provider
+              provider.save_tokens("access_token" => "stored-token", "token_type" => "Bearer")
+              provider.define_singleton_method(:save_tokens) { |_tokens| raise failure }
+              client = HTTP.new(url: @mcp_url, oauth: provider)
+              client.on_server_request("roots/list") { { roots: [] } }
+
+              error = assert_raises(error_class) { client.send_request(request: tool_call_request) }
+
+              assert_same(failure, error)
+              assert_requested(tool_call, times: 1)
+            end
+          end
+        end
+
+        def test_an_answer_that_renewed_the_token_resumes_the_listening_stream
+          stub_step_up_authorization_server
+          stub_tool_call_that_asks_for_roots
+          stub_request(:post, @mcp_url).with(body: /"roots":\[\]/).to_return({ status: 401 }, { status: 202 })
+          client = client_with_a_stored_token
+          client.on_server_request("roots/list") { { roots: [] } }
+          resumed = 0
+          client.define_singleton_method(:resume_listening) { resumed += 1 }
+
+          client.send_request(request: tool_call_request)
+
+          assert_equal(2, resumed)
+        end
+
+        def test_what_the_body_of_a_refused_reconnection_holds_does_not_reach_the_repeated_one
+          stub_step_up_authorization_server
+          stub_request(:post, @mcp_url).with(body: tool_call_request.to_json).to_return(
+            status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "id: event-1\nretry: 100\ndata:\n\n"
+          )
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer stored-token" }).to_return(
+            status: 401,
+            headers: { "Content-Type" => "text/event-stream" },
+            body: %(id: wrong\nretry: 900000\ndata: {"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"expired"}}\n\ndata: {"unfinished),
+          )
+          resumed = stub_request(:get, @mcp_url).with(
+            headers: { "Authorization" => "Bearer escalated-token", "Last-Event-ID" => "event-1" }
+          ).to_return(
+            { status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "" },
+            {
+              status: 200,
+              headers: { "Content-Type" => "text/event-stream" },
+              body: %(data: {"jsonrpc":"2.0","id":"call","result":{"content":[]}}\n\n),
+            },
+          )
+
+          response = client_with_a_stored_token.send_request(request: tool_call_request)
+
+          assert_equal({ "content" => [] }, response["result"])
+          assert_requested(resumed, times: 2)
+        end
+
+        def test_the_time_a_renewal_takes_is_not_time_spent_on_reconnecting
+          stub_step_up_authorization_server
+          stub_request(:post, @mcp_url).with(body: tool_call_request.to_json).to_return(
+            status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "id: event-1\nretry: 100\ndata:\n\n"
+          )
+          stub_request(:get, @mcp_url).to_return(
+            {
+              status: 200,
+              headers: { "Content-Type" => "text/event-stream" },
+              body: %(data: {"jsonrpc":"2.0","id":"ask","method":"roots/list"}\n\n),
+            },
+            {
+              status: 200,
+              headers: { "Content-Type" => "text/event-stream" },
+              body: %(data: {"jsonrpc":"2.0","id":"call","result":{"content":[]}}\n\n),
+            },
+          )
+          stub_request(:post, @mcp_url).with(body: /"roots":\[\]/).to_return({ status: 401 }, { status: 202 })
+          provider = build_step_up_provider
+          provider.save_tokens("access_token" => "stored-token", "token_type" => "Bearer")
+          provider.define_singleton_method(:save_tokens) do |tokens|
+            # Longer than the `max_reconnection_wait` below.
+            sleep(0.6)
+            super(tokens)
+          end
+          client = HTTP.new(url: @mcp_url, oauth: provider, max_reconnection_wait: 0.5)
+          client.on_server_request("roots/list") { { roots: [] } }
+
+          response = client.send_request(request: tool_call_request)
+
+          assert_equal({ "content" => [] }, response["result"])
+        end
+
+        def test_a_401_on_resuming_a_stream_resumes_it_again_without_sending_the_request_again
+          stub_step_up_authorization_server
+          tool_call = stub_request(:post, @mcp_url).with(
+            body: tool_call_request.to_json
+          ).to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "id: event-1\nretry: 100\ndata:\n\n")
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer stored-token" }).to_return(status: 401)
+          resumed = stub_request(:get, @mcp_url).with(
+            headers: { "Authorization" => "Bearer escalated-token", "Last-Event-ID" => "event-1" }
+          ).to_return(
+            status: 200,
+            headers: { "Content-Type" => "text/event-stream" },
+            body: %(data: {"jsonrpc":"2.0","id":"call","result":{"content":[]}}\n\n),
+          )
+
+          response = client_with_a_stored_token.send_request(request: tool_call_request)
+
+          assert_equal({ "content" => [] }, response["result"])
+          assert_requested(tool_call, times: 1)
+          assert_requested(resumed, times: 1)
+        end
+
         def test_listener_reopens_after_oauth_token_renewal
           stub_listener_oauth_refresh_server
           reopened = stub_listener_token_expiry
@@ -2658,6 +2841,25 @@ module MCP
         end
 
         private
+
+        def tool_call_request
+          { jsonrpc: "2.0", id: "call", method: "tools/call", params: { name: "transfer", arguments: {} } }
+        end
+
+        def stub_tool_call_that_asks_for_roots(times: 1)
+          stub_request(:post, @mcp_url).with(body: tool_call_request.to_json).to_return(
+            status: 200,
+            headers: { "Content-Type" => "text/event-stream" },
+            body: %(data: {"jsonrpc":"2.0","id":"ask","method":"roots/list"}\n\n) * times + %(data: {"jsonrpc":"2.0","id":"call","result":{"content":[]}}\n\n),
+          )
+        end
+
+        def client_with_a_stored_token
+          provider = build_step_up_provider
+          provider.save_tokens("access_token" => "stored-token", "token_type" => "Bearer")
+
+          HTTP.new(url: @mcp_url, oauth: provider)
+        end
 
         # Stubs PRM, AS metadata, /register, and /token so a full authorization
         # flow runs. The /token stub echoes `requested_scope` so callers can

@@ -124,6 +124,18 @@ module MCP
       class MessageTooLargeError < StandardError; end
       private_constant :MessageTooLargeError
 
+      # Carries an error past the rescue clauses of `send_request`, which would take a refusal, or a failure of
+      # the authorization server, for the answer to the request itself and send it again.
+      class RequestInterrupted < StandardError
+        attr_reader :error
+
+        def initialize(error)
+          super(error.message)
+          @error = error
+        end
+      end
+      private_constant :RequestInterrupted
+
       # Per-exchange SSE state shared between the initial POST stream and any SEP-1699 reconnection GET streams:
       # the incrementally parsed JSON-RPC response, the last received SSE event id (for `Last-Event-ID`),
       # and the server's `retry:` reconnection delay. Non-SSE bodies accumulate in `buffer` for the JSON path.
@@ -196,6 +208,14 @@ module MCP
         def reset_parser!
           @parser = nil
           @received_data = false
+        end
+
+        def restart_from(last_event_id, retry_ms)
+          reset_parser!
+          @buffer = +""
+          @response = nil
+          @last_event_id = last_event_id
+          @retry_ms = retry_ms
         end
 
         # Parses an SSE body that was delivered outside the streaming callback:
@@ -464,8 +484,7 @@ module MCP
         request_id = request[:id] || request["id"]
         method = request[:method] || request["method"]
         params = request[:params] || request["params"]
-        oauth_retried = false
-        step_up_retried = false
+        renewals = []
 
         begin
           resume_listening
@@ -479,7 +498,10 @@ module MCP
           stream = SSEStream.new(
             abortable: true,
             max_message_bytes: @max_message_bytes,
-            on_request: ->(message) { dispatch_server_request(message) },
+            on_request: lambda do |message|
+              answer = response_to_server_request(message)
+              repeating_when_refused(method, params, renewals) { send_client_response(answer) }
+            end,
             request_id: request_id,
           )
 
@@ -495,7 +517,7 @@ module MCP
             nil
           end
 
-          body = resolve_response_body(stream, response, request_id, method, params)
+          body = resolve_response_body(stream, response, request_id, method, params, renewals)
 
           # Every way a response arrives (JSON body, SSE event, resumed stream) ends here. Checked before
           # anything is learned from the body, and only for a request: a notification awaits no response.
@@ -505,6 +527,8 @@ module MCP
           capture_mcp_param_declarations(method, params, body)
 
           body
+        rescue RequestInterrupted => e
+          raise e.error, cause: e.error.cause
         rescue JSON::GeneratorError => e
           # A value a server sent, such as a cursor or a `requestState`, goes back to it in the next request. JSON parsing
           # keeps bytes that are not valid UTF-8 and reads `1e400` as an infinite number, and neither can be written.
@@ -530,42 +554,10 @@ module MCP
             error_type: :bad_request,
             original_error: e,
           )
-        rescue Faraday::UnauthorizedError => e
-          # Run the OAuth flow at most once per `send_request` invocation.
-          # The `oauth_retried` flag lives outside the `begin` so it survives `retry`,
-          # ensuring a server returning 401 indefinitely raises rather than loops.
-          if @oauth && !oauth_retried
-            oauth_retried = true
-            run_oauth_flow!(unauthorized_error: e)
-            retry
-          end
+        rescue Faraday::UnauthorizedError, Faraday::ForbiddenError => e
+          retry if renew_authorization(e, renewals)
 
-          raise RequestHandlerError.new(
-            "You are unauthorized to make #{method} requests",
-            { method: method, params: params },
-            error_type: :unauthorized,
-            original_error: e,
-          )
-        rescue Faraday::ForbiddenError => e
-          # OAuth 2.0 step-up: a 403 carrying `error="insufficient_scope"` in
-          # the Bearer challenge means the existing access token is valid
-          # but lacks scopes the server now requires for this operation.
-          # Re-run the full authorization flow with the escalated scope from
-          # the challenge and retry once. A plain 403 without the challenge is
-          # surfaced unchanged.
-          if @oauth && !step_up_retried && insufficient_scope_challenge?(e)
-            step_up_retried = true
-            run_step_up_flow!(forbidden_error: e)
-
-            retry
-          end
-
-          raise RequestHandlerError.new(
-            "You are forbidden to make #{method} requests",
-            { method: method, params: params },
-            error_type: :forbidden,
-            original_error: e,
-          )
+          raise refusal_error(e, method, params)
         rescue Faraday::ResourceNotFound => e
           # A request that carried a session id reads a 404 as the end of that session, whatever its body.
           error_response = modern_error_response(stream, e, request_id) unless @session_id
@@ -998,6 +990,60 @@ module MCP
           !(value.start_with?("=?base64?") && value.end_with?("?="))
       end
 
+      def repeating_when_refused(method, params, renewals)
+        repeated = false
+
+        begin
+          yield repeated
+        rescue Faraday::UnauthorizedError, Faraday::ForbiddenError => e
+          begin
+            raise refusal_error(e, method, params) unless renew_authorization(e, renewals)
+
+            resume_listening
+          rescue StandardError => failure
+            raise RequestInterrupted, failure
+          end
+
+          repeated = true
+          retry
+        end
+      end
+
+      def renew_authorization(error, renewals)
+        return false unless @oauth
+
+        if error.is_a?(Faraday::UnauthorizedError)
+          return false if renewals.include?(:oauth)
+
+          renewals << :oauth
+          run_oauth_flow!(unauthorized_error: error)
+        else
+          # OAuth 2.0 step-up: a 403 carrying `error="insufficient_scope"` in
+          # the Bearer challenge means the existing access token is valid
+          # but lacks scopes the server now requires for this operation.
+          # Re-run the full authorization flow with the escalated scope from
+          # the challenge and retry once. A plain 403 without the challenge is
+          # surfaced unchanged.
+          return false if renewals.include?(:step_up) || !insufficient_scope_challenge?(error)
+
+          renewals << :step_up
+          run_step_up_flow!(forbidden_error: error)
+        end
+
+        true
+      end
+
+      def refusal_error(error, method, params)
+        refusal = error.is_a?(Faraday::UnauthorizedError) ? "unauthorized" : "forbidden"
+
+        RequestHandlerError.new(
+          "You are #{refusal} to make #{method} requests",
+          { method: method, params: params },
+          error_type: refusal.to_sym,
+          original_error: error,
+        )
+      end
+
       # Drives the OAuth orchestrator on a 401 from the MCP endpoint.
       # The `WWW-Authenticate` header (when present) supplies the `resource_metadata`
       # URL and an optional `scope` challenge per RFC 9728 Section 5.1.
@@ -1345,7 +1391,7 @@ module MCP
       # no response, so any success status acknowledges it, as it does for the TypeScript and Python clients,
       # which check the content type of a response only for a request; the spec has the server answer
       # a notification with 202, but a server answering with another 2xx is accepted as well.
-      def resolve_response_body(stream, response, request_id, method, params)
+      def resolve_response_body(stream, response, request_id, method, params, renewals)
         return stream.response if stream.response
 
         # 202 Accepted is the server's ACK for a JSON-RPC notification or response; no body is expected.
@@ -1369,7 +1415,7 @@ module MCP
 
           # SEP-1699: a graceful close after a priming event (an event with an id) but before
           # the response means "reconnect via GET to resume".
-          return await_response_after_disconnect(stream, method, params) if stream.primed?
+          return await_response_after_disconnect(stream, method, params, renewals) if stream.primed?
 
           raise RequestHandlerError.new(
             "No valid JSON-RPC response found in SSE stream",
@@ -1401,8 +1447,12 @@ module MCP
       # In every case the server is not left waiting, matching how the TypeScript and Python SDKs convert handler
       # failures into JSON-RPC error responses.
       def dispatch_server_request(message)
+        send_client_response(response_to_server_request(message))
+      end
+
+      def response_to_server_request(message)
         handler = @server_request_handlers[message["method"]]
-        response = if handler
+        if handler
           begin
             {
               jsonrpc: JsonRpcHandler::Version::V2_0,
@@ -1450,8 +1500,6 @@ module MCP
             },
           }
         end
-
-        send_client_response(response)
       end
 
       def send_client_response(response)
@@ -1529,14 +1577,15 @@ module MCP
       # the resumed stream. A delay that would run past the deadline is never shortened: the client stops
       # reconnecting instead, so the server's `retry:` is honored in full or not acted on at all.
       # https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1699
-      def await_response_after_disconnect(stream, method, params)
+      def await_response_after_disconnect(stream, method, params, renewals)
         stream.abortable = true
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @max_reconnection_wait
+        # A renewal starts the budget anew: a user may sign in during one, which is not time spent on reconnecting.
+        deadlines = Hash.new { |hash, count| hash[count] = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @max_reconnection_wait }
         gave_up_waiting = false
 
         MAX_RECONNECTION_ATTEMPTS.times do
           delay = reconnection_delay_seconds(stream)
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay > deadline
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay > deadlines[renewals.size]
             gave_up_waiting = true
             break
           end
@@ -1544,20 +1593,27 @@ module MCP
           sleep(delay)
           stream.reset_parser!
 
-          # Bound the resumed stream's idle time by what is left of the budget, rather than leaving it to
-          # whatever the Faraday adapter defaults to. `listen_for_server_requests` guards its own GET the same way;
-          # without this, a caller-supplied adapter with no default read timeout would let a server hold
-          # the connection open past the budget by simply sending nothing.
-          read_timeout = remaining_reconnection_budget(deadline)
+          last_event_id = stream.last_event_id
+          retry_ms = stream.retry_ms
 
           reconnect_response = begin
-            redacting_authorization_header do
-              client.get("") do |req|
-                req.headers.update(session_headers)
-                req.headers["Accept"] = SSE_ACCEPT_HEADER
-                req.headers[LAST_EVENT_ID_HEADER] = stream.last_event_id if stream.last_event_id
-                req.options.read_timeout = read_timeout
-                req.options.on_data = stream.on_data
+            repeating_when_refused(method, params, renewals) do |repeated|
+              stream.restart_from(last_event_id, retry_ms) if repeated
+
+              # Bound the resumed stream's idle time by what is left of the budget, rather than leaving it to
+              # whatever the Faraday adapter defaults to. `listen_for_server_requests` guards its own GET the same way;
+              # without this, a caller-supplied adapter with no default read timeout would let a server hold
+              # the connection open past the budget by simply sending nothing.
+              read_timeout = remaining_reconnection_budget(deadlines[renewals.size])
+
+              redacting_authorization_header do
+                client.get("") do |req|
+                  req.headers.update(session_headers)
+                  req.headers["Accept"] = SSE_ACCEPT_HEADER
+                  req.headers[LAST_EVENT_ID_HEADER] = last_event_id if last_event_id
+                  req.options.read_timeout = read_timeout
+                  req.options.on_data = stream.on_data
+                end
               end
             end
           rescue StreamAbort
