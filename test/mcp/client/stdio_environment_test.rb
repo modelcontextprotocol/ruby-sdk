@@ -49,6 +49,17 @@ module MCP
         end
       end
 
+      def test_default_environment_preserves_the_locale
+        skip("The locale is inherited on Unix only") if Gem.win_platform?
+
+        variables = { "LANG" => "ja_JP.UTF-8", "LC_ALL" => "C.UTF-8", "LC_CTYPE" => "en_US.UTF-8" }
+        with_environment(variables) do
+          assert_equal(variables, server_environment.slice(*variables.keys))
+          assert_equal({ "LANG" => "C" }, server_environment(env: { "LANG" => "C" }).slice(*variables.keys))
+          assert_empty(server_environment(env: { "LANG" => nil }).slice(*variables.keys))
+        end
+      end
+
       def test_default_environment_does_not_inherit_bundle_gemfile
         with_environment("BUNDLE_GEMFILE" => File.expand_path("client/Gemfile")) do
           refute(server_environment.key?("BUNDLE_GEMFILE"))
