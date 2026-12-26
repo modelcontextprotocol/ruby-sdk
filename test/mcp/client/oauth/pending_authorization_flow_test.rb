@@ -199,6 +199,35 @@ module MCP
           assert_not_requested(:post, "#{@auth_base}/register")
         end
 
+        def test_finish_records_the_requested_scope_when_the_token_response_has_none
+          storage = JSONStorage.new
+          state = begin_authorization(storage, scope: "mcp:read mcp:write")
+
+          provider = provider_without_callback_handler(storage: storage)
+          Flow.new(provider: provider).finish!(
+            server_url: @server_url,
+            callback_params: { "code" => "auth-code", "state" => state },
+          )
+
+          assert_equal("mcp:read mcp:write", provider.tokens["scope"])
+        end
+
+        def test_finish_redeems_a_pending_authorization_saved_without_a_scope
+          # As an earlier version saved it.
+          storage = JSONStorage.new
+          state = begin_authorization(storage, scope: "mcp:read mcp:write")
+          storage.save_pending_authorization(state, storage.pending_authorization(state).reject { |key, _| key == "scope" })
+
+          provider = provider_without_callback_handler(storage: storage)
+          result = Flow.new(provider: provider).finish!(
+            server_url: @server_url,
+            callback_params: { "code" => "auth-code", "state" => state },
+          )
+
+          assert_equal(:authorized, result)
+          refute(provider.tokens.key?("scope"))
+        end
+
         def test_finish_accepts_symbol_keys
           storage = JSONStorage.new
           state = begin_authorization(storage)

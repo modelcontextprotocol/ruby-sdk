@@ -471,6 +471,40 @@ module MCP
           assert_equal(requested.uniq.length, requested.length, "must not duplicate scopes")
         end
 
+        def test_send_request_step_up_keeps_the_scope_a_token_response_left_out
+          # The token response names no scope, as RFC 6749 Section 5.1 allows when the requested one was granted.
+          # A step-up that forgets it would ask for the challenged scope alone, and two tools would take turns
+          # taking the permission of the other away.
+          challenges = ["mcp:read", "mcp:write"].map do |scope|
+            {
+              status: 403,
+              headers: {
+                "WWW-Authenticate" => %(Bearer error="insufficient_scope", scope="#{scope}", resource_metadata="#{@prm_url}"),
+              },
+              body: "",
+            }
+          end
+          success = {
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(jsonrpc: "2.0", id: "1", result: { ok: true }),
+          }
+          stub_request(:post, @mcp_url).to_return(challenges[0], success, challenges[1], success)
+
+          stub_step_up_authorization_server
+          provider = build_step_up_provider
+          transport = HTTP.new(url: @mcp_url, oauth: provider)
+
+          requested = ["read", "write"].map do |name|
+            transport.send_request(
+              request: { jsonrpc: "2.0", id: "1", method: "tools/call", params: { name: name } },
+            )
+            URI.decode_www_form(provider.last_authorization_url.query).to_h["scope"]
+          end
+
+          assert_equal(["mcp:read", "mcp:read mcp:write"], requested)
+        end
+
         def test_send_request_does_not_retry_plain_403
           # A 403 without an `insufficient_scope` Bearer challenge is a hard
           # forbidden, not a step-up signal. Surface it as a `RequestHandlerError`

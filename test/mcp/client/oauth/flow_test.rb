@@ -4280,6 +4280,75 @@ module MCP
           end
         end
 
+        def test_every_grant_records_the_requested_scope_when_the_token_response_has_none
+          state_holder = {}
+          authorization_code = provider_with_token_request_params(
+            nil,
+            redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
+            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+          )
+          cross_app = CrossAppAccessProvider.new(
+            client_id: "xaa-client",
+            client_secret: "xaa-secret",
+            assertion_provider: ->(**) { "id-jag-assertion" },
+          )
+
+          [
+            [{}, "mcp:read mcp:write"],
+            [{ scope: nil }, "mcp:read mcp:write"],
+            [{ scope: "mcp:read" }, "mcp:read"],
+          ].each do |response, recorded|
+            stub_request(:post, "#{@auth_base}/token").to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate({ access_token: "fresh-at", token_type: "Bearer" }.merge(response)),
+            )
+
+            [authorization_code, client_credentials_provider, cross_app].each do |provider|
+              Flow.new(provider: provider).run!(
+                server_url: @server_url,
+                resource_metadata_url: @prm_url,
+                scope: "mcp:read mcp:write",
+              )
+
+              assert_equal(recorded, provider.tokens["scope"], "with #{provider.class} and #{response}")
+            end
+          end
+        end
+
+        def test_run_records_no_scope_when_neither_side_named_one
+          provider = client_credentials_provider
+
+          Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+          refute(provider.tokens.key?("scope"))
+        end
+
+        def test_refresh_keeps_the_stored_scope_when_the_token_response_has_none
+          [
+            [{ "scope" => "mcp:read mcp:write" }, {}, "mcp:read mcp:write"],
+            [{ scope: "mcp:read mcp:write" }, {}, "mcp:read mcp:write"],
+            [{ "scope" => "mcp:read mcp:write" }, { scope: "mcp:read" }, "mcp:read"],
+            [{}, {}, nil],
+          ].each do |stored, response, recorded|
+            stub_request(:post, "#{@auth_base}/token").to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate({ access_token: "fresh-at", token_type: "Bearer" }.merge(response)),
+            )
+            provider = refresh_only_provider
+            provider.save_tokens({ "refresh_token" => "saved-rt" }.merge(stored))
+
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            if recorded
+              assert_equal(recorded, provider.tokens["scope"], "stored #{stored}, answered #{response}")
+            else
+              refute(provider.tokens.key?("scope"))
+            end
+          end
+        end
+
         def test_refresh_refuses_a_resource_other_than_the_one_the_tokens_were_requested_for
           server_url = "https://srv.example.com/team/mcp"
           [
