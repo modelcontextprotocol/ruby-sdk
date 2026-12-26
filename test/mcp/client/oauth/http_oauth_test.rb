@@ -2642,6 +2642,86 @@ module MCP
           client.send(:stop_listening)
         end
 
+        def test_send_request_repeats_only_the_answer_to_a_server_request_that_is_refused
+          each_token_refusal do |refusal, provider, refused_token, new_token|
+            call = stub_accepted_tool_call(server_request_event + tool_result_event)
+            stub_request(:post, @mcp_url)
+              .with(headers: { "Authorization" => "Bearer #{refused_token}" }, body: hash_including("id" => 7))
+              .to_return(refusal)
+            answer = stub_request(:post, @mcp_url)
+              .with(headers: { "Authorization" => "Bearer #{new_token}" }, body: hash_including("id" => 7))
+              .to_return(status: 202)
+            client = HTTP.new(url: @mcp_url, oauth: provider)
+            handled = 0
+            client.on_server_request("elicitation/create") do
+              handled += 1
+              { action: "accept", content: {} }
+            end
+
+            response = client.send_request(request: tool_call_request)
+
+            assert_equal({ "content" => [] }, response["result"])
+            assert_requested(call, times: 1)
+            assert_requested(answer, times: 1)
+            assert_equal(1, handled)
+          end
+        end
+
+        def test_send_request_repeats_only_the_resumption_of_a_stream_that_is_refused
+          each_token_refusal do |refusal, provider, refused_token, new_token|
+            call = stub_accepted_tool_call("id: event-1\nretry: 10\ndata:\n\n")
+            stub_request(:get, @mcp_url)
+              .with(headers: { "Authorization" => "Bearer #{refused_token}", "Last-Event-ID" => "event-1" })
+              .to_return(refusal)
+            resumption = stub_request(:get, @mcp_url)
+              .with(headers: { "Authorization" => "Bearer #{new_token}", "Last-Event-ID" => "event-1" })
+              .to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: tool_result_event)
+
+            response = HTTP.new(url: @mcp_url, oauth: provider).send_request(request: tool_call_request)
+
+            assert_equal({ "content" => [] }, response["result"])
+            assert_requested(call, times: 1)
+            assert_requested(resumption, times: 1)
+          end
+        end
+
+        def test_send_request_renews_the_token_once_for_a_request_and_those_made_within_it
+          stub_listener_oauth_refresh_server
+          call = stub_accepted_tool_call("id: event-1\nretry: 10\n#{server_request_event}")
+          resumption = stub_request(:get, @mcp_url).to_return(status: 401)
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer old" }, body: hash_including("id" => 7))
+            .to_return(status: 401)
+          stub_request(:post, @mcp_url)
+            .with(headers: { "Authorization" => "Bearer new" }, body: hash_including("id" => 7))
+            .to_return(status: 202)
+          client = HTTP.new(url: @mcp_url, oauth: build_refreshable_listener_provider)
+
+          error = assert_raises(MCP::Client::RequestHandlerError) { client.send_request(request: tool_call_request) }
+
+          assert_equal(:unauthorized, error.error_type)
+          assert_requested(call, times: 1)
+          assert_requested(resumption, times: 1)
+          assert_requested(:post, "#{@auth_base}/token", times: 1)
+        end
+
+        def test_listener_does_not_renew_the_token_when_an_answer_to_a_server_request_is_refused
+          provider = build_refreshable_listener_provider
+          stub_listener_oauth_refresh_server
+          stub_listener_mcp_session("old")
+          stub_request(:get, @mcp_url)
+            .to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: server_request_event)
+          answer = stub_request(:post, @mcp_url).with(body: hash_including("id" => 7)).to_return(status: 401)
+
+          client = connect_with_ended_listener(provider)
+
+          assert_requested(answer, times: 2)
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_equal("old", provider.access_token)
+        ensure
+          client&.send(:stop_listening)
+        end
+
         def test_listener_is_not_opened_by_requests_of_a_client_without_handlers
           provider = build_refreshable_listener_provider
           stub_listener_oauth_refresh_server
@@ -2825,6 +2905,38 @@ module MCP
             hook&.call
             super()
           end
+        end
+
+        # Yields for each way a server refuses a token that the client can replace: the response, a provider that holds the token,
+        # the token, and the one its OAuth flow obtains.
+        def each_token_refusal
+          stub_listener_oauth_refresh_server
+          yield({ status: 401 }, build_refreshable_listener_provider, "old", "new")
+
+          WebMock.reset!
+          stub_step_up_authorization_server
+          challenge = %(Bearer error="insufficient_scope", scope="mcp:write", resource_metadata="#{@prm_url}")
+          refusal = { status: 403, headers: { "WWW-Authenticate" => challenge } }
+          yield(refusal, build_step_up_provider, "initial-token", "escalated-token")
+        end
+
+        # Accepts a tool call whatever its token is, so that only the requests made within the call are refused.
+        def stub_accepted_tool_call(events)
+          stub_request(:post, @mcp_url)
+            .with(body: hash_including("method" => "tools/call"))
+            .to_return(status: 200, headers: { "Content-Type" => "text/event-stream" }, body: events)
+        end
+
+        def tool_call_request
+          { jsonrpc: "2.0", id: "1", method: "tools/call", params: { name: "transfer" } }
+        end
+
+        def server_request_event
+          "data: #{JSON.generate(jsonrpc: "2.0", id: 7, method: "elicitation/create", params: {})}\n\n"
+        end
+
+        def tool_result_event
+          "data: #{JSON.generate(jsonrpc: "2.0", id: "1", result: { content: [] })}\n\n"
         end
 
         def tools_list_request

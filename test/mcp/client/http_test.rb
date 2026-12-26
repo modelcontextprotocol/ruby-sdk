@@ -1606,6 +1606,20 @@ module MCP
         assert_empty(stream.buffer)
       end
 
+      def test_sse_stream_forgets_what_an_earlier_connection_buffered
+        # Faraday < 2.1 buffers the body of an error response like any other, and the reconnection after it adds to that.
+        stream = HTTP.const_get(:SSEStream).new(abortable: true)
+        error_body = '{"error":"invalid_token"}'
+        chunk = "data: {\"jsonrpc\":\"2.0\",\"id\":\"test_id\",\"result\":{}}\n\n"
+
+        stream.on_data.call(error_body, error_body.bytesize)
+        stream.reset_parser!
+        stream.on_data.call(chunk, chunk.bytesize)
+        stream.ingest_pending!(nil)
+
+        assert_equal({ "jsonrpc" => "2.0", "id" => "test_id", "result" => {} }, stream.response)
+      end
+
       def test_send_request_rejects_sse_event_exceeding_max_message_bytes
         request = {
           jsonrpc: "2.0",
