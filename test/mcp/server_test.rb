@@ -5518,6 +5518,79 @@ module MCP
       assert_equal 1, calls
     end
 
+    test "#handle keeps what a handler writes to server_context from later requests, whatever the request carries" do
+      shared = Object.new
+      configured = { app: "app", shared: shared }
+      server = Server.new(name: "contextual", server_context: configured)
+      seen = []
+      server.define_tool(name: "writer") do |server_context:|
+        seen << [server_context[:user], server_context[:app], server_context[:shared]]
+        server_context[:user] = "alice"
+        Tool::Response.new([])
+      end
+      server.define_prompt(name: "writer") do |_args, server_context:|
+        seen << [server_context[:user], server_context[:app], server_context[:shared]]
+        server_context[:user] = "alice"
+        Prompt::Result.new(messages: [])
+      end
+
+      ["tools/call", "prompts/get"].product([{}, { _meta: { key: "v" } }], [1, 2]) do |method, meta, id|
+        assert_nil server.handle({ jsonrpc: "2.0", method: method, id: id, params: { name: "writer", **meta } })[:error]
+      end
+
+      assert_equal [[nil, "app", shared]] * 8, seen
+      assert_same configured, server.server_context
+      assert_equal({ app: "app", shared: shared }, configured)
+    end
+
+    test "#handle keeps what a tools_list_handler writes to server_context from the tool it returns" do
+      server = Server.new(name: "contextual", server_context: {})
+      seen = []
+      tool = Tool.define(name: "reader") do |server_context:|
+        seen << server_context[:tenant]
+        Tool::Response.new([])
+      end
+      server.tools_list_handler do |_params, server_context:|
+        server_context[:tenant] = "acme"
+        [tool]
+      end
+
+      assert_nil server.handle({ jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "reader" } })[:error]
+      assert_equal [nil], seen
+    end
+
+    test "#handle gives handlers an empty Hash context when no server_context is configured" do
+      server = Server.new(name: "bare")
+      seen = nil
+      server.define_tool(name: "reader") do |server_context:|
+        seen = [server_context[:user], server_context.dig(:_meta, :key)]
+        server_context[:user] = "alice"
+        Tool::Response.new([])
+      end
+
+      2.times do |id|
+        assert_nil server.handle({ jsonrpc: "2.0", method: "tools/call", id: id, params: { name: "reader" } })[:error]
+        assert_equal [nil, nil], seen
+      end
+      assert_nil server.handle({ jsonrpc: "2.0", method: "tools/call", id: 2, params: { name: "reader", _meta: { key: "v" } } })[:error]
+      assert_equal [nil, "v"], seen
+    end
+
+    test "#handle gives handlers a server_context that is not a Hash itself" do
+      context = Struct.new(:count).new(0)
+      server = Server.new(name: "custom", server_context: context)
+      server.define_tool(name: "counter") do |server_context:|
+        server_context.count += 1
+        Tool::Response.new([])
+      end
+
+      2.times do |id|
+        assert_nil server.handle({ jsonrpc: "2.0", method: "tools/call", id: id, params: { name: "counter" } })[:error]
+      end
+
+      assert_equal 2, context.count
+    end
+
     test "#handle tools/call mirrors non-object structuredContent when content is omitted or nil" do
       # Per SEP-2106, `structuredContent` may be any JSON value. Older clients may only read `content`,
       # so the server adds a serialized fallback when the tool provided no content blocks.

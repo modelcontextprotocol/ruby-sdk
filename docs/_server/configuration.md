@@ -152,7 +152,7 @@ end
 
 `data` omits the user-defined `server_context` by default, because that hash is
 application-supplied and may hold values a tracing backend should not receive.
-Enable it when you need to tag spans with the request's subject:
+Enable it when you need to tag spans with the request's subject and the server is built for each request:
 
 ```ruby
 MCP.configure do |config|
