@@ -108,6 +108,8 @@ The helper retains shared-record behavior and is not safe for concurrent calls.
 
 The hook receives a `data` hash and a `request_handler` block. The hook's return value becomes the request result.
 Call `request_handler.call` to execute the request and return its value after logging.
+A request for a method the server does not serve, or with the id of a request that is still in progress,
+is answered with its error whatever the hook returns.
 
 **Signature:**
 

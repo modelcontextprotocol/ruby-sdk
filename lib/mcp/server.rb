@@ -927,12 +927,13 @@ module MCP
       # there regardless of the server's declared capabilities: in this era the method does not exist
       # at all, which is why the check precedes `ensure_capability!`.
       if Methods::MODERN_REMOVED_METHODS.include?(method) && modern_request?(request, session)
-        raise RequestHandlerError.new(
+        error = RequestHandlerError.new(
           "Method not found: #{method} is not part of the modern lifecycle (SEP-2575)",
           request,
           error_type: :method_not_found,
           error_code: JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND,
         )
+        refuse_request!(error, request, method, session: session)
       end
 
       begin
@@ -943,7 +944,7 @@ module MCP
         # which the TypeScript and Python servers return for a handler they never registered, and which the Streamable HTTP transport maps to
         # 404 on the modern lifecycle. Re-raised through RequestHandlerError, the one channel whose message is deliberately surfaced to clients:
         # `JsonRpcHandler`'s blind `rescue StandardError` no longer echoes exception messages into the error `data` member (CWE-209).
-        raise RequestHandlerError.new(
+        error = RequestHandlerError.new(
           "Method not found",
           request,
           error_type: :method_not_found,
@@ -951,6 +952,7 @@ module MCP
           error_data: e.message,
           original_error: e,
         )
+        refuse_request!(error, request, method, session: session)
       end
 
       # `initialize` MUST NOT be cancelled (MCP spec 2025-11-25, cancellation item 2),
@@ -967,11 +969,12 @@ module MCP
         # for either of them. Refused the same way a duplicate `initialize` is, and for the same reason:
         # so that a repeated id cannot silently displace state negotiated by the first one.
         if cancellation.nil?
-          raise RequestHandlerError.new(
+          error = RequestHandlerError.new(
             "Invalid Request: request id #{related_request_id.inspect} is already in flight",
             request,
             error_type: :invalid_request,
           )
+          refuse_request!(error, request, method, session: session)
         end
       end
 
@@ -1124,6 +1127,30 @@ module MCP
         # refusal raises out of the handler.
         session&.unregister_in_flight(related_request_id, cancellation: cancellation) if related_request_id && cancellation
       end
+    end
+
+    # Raises `error` for a request that is refused before its dispatch, once the instrumentation has seen it fail
+    # as it sees any other request. A hook decides the result of a request that is dispatched, but not of this one:
+    # whether it skips its block, rescues the error or raises one of its own, returning here would let the caller
+    # go on to run the method it refuses. The refusal is an ordinary answer, and one any client can provoke at will,
+    # so it is not an exception to report; what a hook raises itself is.
+    def refuse_request!(error, request, method, session:)
+      begin
+        instrument_call(
+          method,
+          server_context: { request: request },
+          exception_already_reported: ->(e) { error.equal?(e) },
+        ) do |instrumentation_data|
+          client = session&.client || @client
+          instrumentation_data.merge!(client: client) if client
+          instrumentation_data.merge!(error: error.error_type)
+          raise error
+        end
+      rescue StandardError
+        # Raised again below, in place of whatever a hook made of it.
+      end
+
+      raise error
     end
 
     # Whether this request belongs to the modern lifecycle, used to refuse the RPCs SEP-2575 removed from it.
