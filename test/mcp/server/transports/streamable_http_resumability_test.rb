@@ -351,6 +351,21 @@ module MCP
           assert_includes second.string, "notifications/tools/list_changed"
         end
 
+        test "a resume of the GET stream ends the keepalive thread of the replaced connection and starts another" do
+          threads = record_keepalive_threads(@transport)
+          session_id = initialize_session
+          first = run_stream(get(session_id))
+          wait_until_between_keepalives(threads[0])
+
+          run_stream(resume(session_id, sse_events(first).first[:id]))
+
+          assert threads[0].join(2), "the keepalive thread outlived the replaced connection"
+          wait_until_between_keepalives(threads[1])
+
+          @transport.close
+          assert threads[1].join(2), "the keepalive thread outlived the transport"
+        end
+
         test "events of a GET stream the client never opened are not stored" do
           session_id = initialize_session
 
@@ -624,6 +639,20 @@ module MCP
         # The JSON-RPC messages among the events written to `stream`, priming events left out.
         def messages(stream)
           sse_events(stream).reject { |event| event[:data].empty? }.map { |event| JSON.parse(event[:data]) }
+        end
+
+        # Until `thread` is in the wait between two keepalives, and not merely blocked on a mutex on its way there.
+        def wait_until_between_keepalives(thread)
+          wait_until { thread.status == "sleep" && thread.backtrace.to_a.any? { |frame| frame.match?(/[`'#](?:sleep|wait)'\z/) } }
+        end
+
+        # The keepalive threads that `transport` starts from here on.
+        def record_keepalive_threads(transport)
+          threads = []
+          transport.define_singleton_method(:start_keepalive_thread) do |*arguments|
+            super(*arguments).tap { |thread| threads << thread }
+          end
+          threads
         end
 
         def wait_until(timeout: 5)

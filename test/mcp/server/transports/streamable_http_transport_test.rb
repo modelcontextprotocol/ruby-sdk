@@ -1857,7 +1857,7 @@ module MCP
           dead_peer.define_singleton_method(:write) { |_data| raise Errno::ECONNRESET }
           dead_peer.define_singleton_method(:close) {}
           # The keepalive tick is a fixed 30 seconds; skipping the wait lets the first ping run at once.
-          @transport.stubs(:sleep)
+          @transport.stubs(:wait_for_get_keepalive_tick)
 
           response = @transport.handle_request(create_rack_request("GET", "/", { "HTTP_MCP_SESSION_ID" => session_id }))
           response[2].call(dead_peer)
@@ -1866,6 +1866,39 @@ module MCP
           wait_until { !@transport.instance_variable_get(:@sessions).key?(session_id) }
 
           refute(@transport.instance_variable_get(:@sessions).key?(session_id))
+        end
+
+        test "the keepalive thread of a GET stream ends with the session, whichever way it ends" do
+          delete = ->(session_id) { @transport.handle_request(create_rack_request("DELETE", "/", { "HTTP_MCP_SESSION_ID" => session_id })) }
+          close = ->(_session_id) { @transport.close }
+
+          threads = record_keepalive_threads(@transport)
+
+          [delete, close].each_with_index do |ending, index|
+            session_id = initialize_test_session
+            open_get_stream(session_id)
+            assert_equal index + 1, threads.size
+            wait_until_between_keepalives(threads[index])
+
+            ending.call(session_id)
+
+            assert threads[index].join(2), "the keepalive thread outlived its session"
+          end
+        end
+
+        test "the keepalive thread of a GET stream ends when the stream is detached and the session stays" do
+          session_id = initialize_test_session
+          threads = record_keepalive_threads(@transport)
+          open_get_stream(session_id)
+          stream = @transport.instance_variable_get(:@sessions)[session_id][:get_sse_stream]
+          wait_until_between_keepalives(threads[0])
+
+          @transport.send(:close_get_stream, session_id, stream)
+
+          assert threads[0].join(2), "the keepalive thread outlived its stream"
+
+          open_get_stream(session_id)
+          wait_until_between_keepalives(threads[1])
         end
 
         test "responds with 405 for unsupported methods" do
@@ -10693,6 +10726,25 @@ module MCP
             flunk("Timed out waiting for condition") if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
             sleep(0.01)
           end
+        end
+
+        def open_get_stream(session_id)
+          response = @transport.handle_request(create_rack_request("GET", "/", { "HTTP_MCP_SESSION_ID" => session_id }))
+          response[2].call(StringIO.new)
+        end
+
+        # Until `thread` is in the wait between two keepalives, and not merely blocked on a mutex on its way there.
+        def wait_until_between_keepalives(thread)
+          wait_until { thread.status == "sleep" && thread.backtrace.to_a.any? { |frame| frame.match?(/[`'#](?:sleep|wait)'\z/) } }
+        end
+
+        # The keepalive threads that `transport` starts from here on.
+        def record_keepalive_threads(transport)
+          threads = []
+          transport.define_singleton_method(:start_keepalive_thread) do |*arguments|
+            super(*arguments).tap { |thread| threads << thread }
+          end
+          threads
         end
 
         # Initializes a session on `transport` and attaches a GET SSE stream to it, so
