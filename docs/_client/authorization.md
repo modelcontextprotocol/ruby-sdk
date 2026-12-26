@@ -49,6 +49,9 @@ pass an `MCP::Client::OAuth::Provider` to the transport instead of a static `Aut
 - On a `403 Forbidden` whose `WWW-Authenticate` header carries `error="insufficient_scope"` (OAuth 2.0 step-up, RFC 6750 Section 3.1 and the MCP scope-selection-strategy),
   run a fresh authorization request for the union of the currently granted scope and the scope named in the challenge, then retry the failed request once.
   The refresh path is bypassed because refreshing would re-issue the same scope set the server just rejected. A `403` without that challenge is surfaced unchanged.
+- Retry only the message that the server refused. When a token expires while a request is running, and the answer to a server request or
+  the reconnection of the stream is refused, that message is sent again, and the request itself is not.
+  A request renews the token at most once, whatever it sends, and asks for more scopes at most once.
 - Request `offline_access` when the client declares the `refresh_token` grant and the authorization server advertises it in
   `scopes_supported` (SEP-2207). The PRM scope selector below runs before this augmentation and cannot disable it.
   Unsupported `offline_access` is stripped from resolved challenge, PRM, and provider scopes.
