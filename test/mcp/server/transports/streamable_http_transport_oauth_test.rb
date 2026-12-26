@@ -1061,16 +1061,13 @@ module MCP
           )
         end
 
-        # Replaces the 30-second keepalive sleep of `the_transport` with a wait on one queue per keepalive thread, handed
+        # Replaces the 30-second keepalive wait of `the_transport` with a wait on one queue per keepalive thread, handed
         # out in the order the threads reach it, and records those threads, so a test can hold a thread at its tick,
-        # release it, and join it. The session reaper sleeps through the same method with its own interval and is left alone.
+        # release it, and join it.
         def park_keepalive_sleeps(the_transport, count)
           parking = KeepaliveParking.new(Array.new(count) { Queue.new }, [])
           pending = parking.wakeups.dup
-          real_sleep = the_transport.method(:sleep)
-          the_transport.define_singleton_method(:sleep) do |seconds|
-            next real_sleep.call(seconds) unless seconds == 30
-
+          the_transport.define_singleton_method(:wait_for_get_keepalive_tick) do |_session_id, _stream|
             parking.threads << Thread.current
             pending.shift.pop
           end
@@ -1096,7 +1093,7 @@ module MCP
 
           response[2].call(stream)
 
-          assert wait_until { wakeup.num_waiting == 1 }, "the keepalive thread did not reach its sleep"
+          assert wait_until { wakeup.num_waiting == 1 }, "the keepalive thread did not reach its wait"
 
           response
         end

@@ -129,6 +129,9 @@ module MCP
         # 15-second default; pass `listen_keepalive_interval: nil` when an upstream proxy pings the stream.
         DEFAULT_LISTEN_KEEPALIVE_INTERVAL = 15
 
+        GET_KEEPALIVE_INTERVAL = 30
+        private_constant :GET_KEEPALIVE_INTERVAL
+
         # The shortest wait the listen keepalive makes when a stream's deadline is nearer than the interval.
         LISTEN_DEADLINE_WAIT_FLOOR = 0.01
 
@@ -2535,6 +2538,8 @@ module MCP
         def cleanup_session_unsafe(session_id)
           return unless (session = @sessions.delete(session_id))
 
+          session[:get_sse_stream_keepalive_wakeup]&.signal
+
           session[:pending_response_queues] = @pending_responses.each_value.filter_map do |pending_response|
             pending_response[:queue] if pending_response[:session_id] == session_id
           end
@@ -3467,6 +3472,7 @@ module MCP
             next false unless session && !session[:get_sse_stream]
 
             session[:get_sse_stream] = stream
+            session[:get_sse_stream_keepalive_wakeup] = ConditionVariable.new
             session[:get_sse_stream_expires_at] = stream_token_expiry(auth_info)
             # From here on the session's GET stream events are stored, since the client now has the cursor to
             # resume them from.
@@ -3505,7 +3511,7 @@ module MCP
                 break
               end
 
-              sleep(30)
+              wait_for_get_keepalive_tick(session_id, stream)
 
               send_keepalive_ping(session_id, stream)
             end
@@ -3515,6 +3521,17 @@ module MCP
             @server.configuration.exception_reporter.call(e, { session_id: session_id })
           ensure
             drop_broken_stream(session_id, stream, nil) unless ended
+          end
+        end
+
+        # Cut short when the session lets go of the stream: a client can open and end sessions far faster than one
+        # interval passes, and each would otherwise leave a sleeping thread behind.
+        def wait_for_get_keepalive_tick(session_id, stream)
+          @mutex.synchronize do
+            session = @sessions[session_id]
+            next unless session && session[:get_sse_stream].equal?(stream)
+
+            session[:get_sse_stream_keepalive_wakeup].wait(@mutex, GET_KEEPALIVE_INTERVAL)
           end
         end
 
@@ -3546,9 +3563,10 @@ module MCP
           close_stream_safely(detached) if detached
         end
 
-        # Removes the GET stream and its deadline from `session` under `@mutex` and returns the stream for closing
-        # outside the lock.
+        # Removes the GET stream and its deadline from `session` under `@mutex`, ends the wait of its keepalive thread,
+        # and returns the stream for closing outside the lock.
         def detach_get_stream(session)
+          session.delete(:get_sse_stream_keepalive_wakeup)&.signal
           session.delete(:get_sse_stream_expires_at)
           session.delete(:get_sse_stream)
         end
@@ -3841,6 +3859,7 @@ module MCP
             if stream_id == session[:get_stream_id]
               replaced = detach_get_stream(session)
               session[:get_sse_stream] = stream
+              session[:get_sse_stream_keepalive_wakeup] = ConditionVariable.new
               session[:get_sse_stream_expires_at] = stream_token_expiry(auth_info)
               session[:get_stream_opened] = true
               { kind: :get, replaced: replaced }
