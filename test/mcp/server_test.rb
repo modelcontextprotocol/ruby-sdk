@@ -1208,6 +1208,40 @@ module MCP
       assert_instrumentation_data({ method: "unsupported_method", client: { name: "session-client", version: "1.0" } })
     end
 
+    test "instrumentation of a method of an undeclared capability includes its name, the error and the client from session" do
+      @server.capabilities = { tools: {} }
+      session = ServerSession.new(server: @server, transport: mock)
+      session.store_client_info(client: { name: "session-client", version: "1.0" })
+
+      @server.handle({ jsonrpc: "2.0", method: "prompts/list", id: 1 }, session: session)
+
+      assert_instrumentation_data({
+        method: "prompts/list",
+        error: :method_not_found,
+        client: { name: "session-client", version: "1.0" },
+      })
+    end
+
+    test "instrumentation of a method removed from the modern lifecycle includes its name and the error" do
+      Methods::MODERN_REMOVED_METHODS.each do |method|
+        session = ServerSession.new(server: @server, transport: mock, era: :modern)
+
+        @server.handle(modern_request(method, {}), session: session)
+
+        assert_instrumentation_data({ method: method, error: :method_not_found })
+      end
+    end
+
+    test "instrumentation of a request whose id is already in flight includes the method and the error" do
+      session = ServerSession.new(server: @server, transport: mock)
+      session.register_in_flight(1)
+
+      response = @server.handle({ jsonrpc: "2.0", method: "tools/list", id: 1 }, session: session)
+
+      assert_equal JsonRpcHandler::ErrorCode::INVALID_REQUEST, response.dig(:error, :code)
+      assert_instrumentation_data({ method: "tools/list", error: :invalid_request })
+    end
+
     test "#handle returns nil for notification requests" do
       request = {
         jsonrpc: "2.0",
@@ -3057,6 +3091,54 @@ module MCP
 
       assert_equal(["tool failure"], reported)
       assert_equal({ swallowed: true }, response[:result])
+    end
+
+    {
+      "calls its block" => ->(&request_handler) { request_handler.call },
+      "never calls its block" => ->(&_request_handler) { { skipped: true } },
+      "swallows the error" => ->(&request_handler) do
+        request_handler.call
+      rescue StandardError
+        { swallowed: true }
+      end,
+      "raises" => ->(&_request_handler) { raise "around_request failure" },
+    }.each do |behavior, hook|
+      test "#handle refuses a method the server does not serve when around_request #{behavior}" do
+        around = []
+        completed = []
+        reported = []
+        handled = []
+        configuration = MCP::Configuration.new
+        configuration.exception_reporter = ->(e, _server_context) { reported << e.message }
+        configuration.instrumentation_callback = ->(data) { completed << data[:method] }
+        configuration.around_request = ->(data, &request_handler) do
+          around << data[:method]
+          hook.call(&request_handler)
+        end
+
+        server = Server.new(name: "test_server", capabilities: { resources: { subscribe: true } }, configuration: configuration)
+        server.completion_handler { |_params| handled << :completion }
+        server.resources_subscribe_handler { |_params| handled << :subscribe }
+
+        undeclared = server.handle({
+          jsonrpc: "2.0",
+          method: "completion/complete",
+          params: { ref: { type: "ref/prompt", name: "test_prompt" }, argument: { name: "test_argument", value: "" } },
+          id: 1,
+        })
+        removed = server.handle(modern_request("resources/subscribe", { uri: "https://test_resource.invalid" }))
+
+        assert_equal([-32601, "Method not found"], undeclared[:error].values_at(:code, :message))
+        assert_equal("Server does not support completions (required for completion/complete)", undeclared[:error][:data])
+        assert_equal(-32601, removed[:error][:code])
+        assert_equal("Method not found: resources/subscribe is not part of the modern lifecycle (SEP-2575)", removed[:error][:message])
+        assert_empty(handled)
+
+        assert_equal(["completion/complete", "resources/subscribe"], around)
+        assert_equal(around, completed)
+        # The refusals themselves are not reported, only what the hook raises.
+        assert_equal(behavior == "raises" ? ["around_request failure"] * 2 : [], reported)
+      end
     end
 
     test "#handle concurrent requests on a shared server report exceptions independently" do
