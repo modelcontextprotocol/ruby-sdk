@@ -296,6 +296,7 @@ module MCP
               code_verifier: pkce[:code_verifier],
               server_url: server_url,
               resource: resource,
+              scope: request_scope,
               client_id: client_info_required_value(client_info, "client_id"),
               as_metadata: as_metadata,
             )
@@ -327,7 +328,7 @@ module MCP
             resource: resource,
           )
 
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, server_url: server_url)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, scope: request_scope, server_url: server_url)
           :authorized
         end
 
@@ -348,7 +349,7 @@ module MCP
           form["resource"] = resource if resource
 
           tokens = post_to_token_endpoint(as_metadata: as_metadata, client_info: client_info, form: form)
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, server_url: server_url)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, scope: effective_scope, server_url: server_url)
 
           :authorized
         end
@@ -420,7 +421,7 @@ module MCP
           form["resource"] = resource if resource
 
           tokens = post_to_token_endpoint(as_metadata: as_metadata, client_info: client_info, form: form)
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, server_url: server_url)
+          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: resource, scope: effective_scope, server_url: server_url)
           :authorized
         end
 
@@ -497,7 +498,13 @@ module MCP
             resource: resource,
           )
 
-          save_tokens_issued_by(preserve_refresh_token(new_tokens, refresh_token), as_metadata: as_metadata, resource: resource, server_url: server_url)
+          save_tokens_issued_by(
+            preserve_refresh_token(new_tokens, refresh_token),
+            as_metadata: as_metadata,
+            resource: resource,
+            scope: read_token(stored_tokens, "scope"),
+            server_url: server_url,
+          )
           :refreshed
         end
 
@@ -578,7 +585,13 @@ module MCP
             redirect_uri: pending["redirect_uri"],
           )
 
-          save_tokens_issued_by(tokens, as_metadata: as_metadata, resource: pending["resource"], server_url: server_url)
+          save_tokens_issued_by(
+            tokens,
+            as_metadata: as_metadata,
+            resource: pending["resource"],
+            scope: pending["scope"],
+            server_url: server_url,
+          )
           :authorized
         end
 
@@ -1095,10 +1108,14 @@ module MCP
         # SEP leaves unbound.
         # Stored in the token hash so it travels through any `storage` a caller supplied, without widening
         # the storage interface that custom implementations have to satisfy.
-        def save_tokens_issued_by(tokens, as_metadata:, resource:, server_url:)
+        #
+        # A response without a `scope` grants the one that was asked for (RFC 6749 Section 5.1), which on a refresh is the one
+        # granted before (Section 6). It is recorded then, because a step-up asks for it again beside the challenged scope.
+        def save_tokens_issued_by(tokens, as_metadata:, resource:, scope:, server_url:)
           issuer = as_metadata["issuer"]
           tokens = tokens.merge("issuer" => issuer) if issuer
           tokens = tokens.merge("server_url" => safe_canonicalize_url(server_url, label: "MCP server URL"))
+          tokens = tokens.merge("scope" => scope) if tokens["scope"].nil? && non_empty_string?(scope)
 
           # Written also when it is `nil`, so that a token response cannot supply the record.
           @provider.save_tokens(tokens.merge("requested_resource" => resource))
@@ -1306,16 +1323,17 @@ module MCP
         end
 
         # Records what `finish!` needs to redeem the code exactly as this authorization began: the PKCE verifier, the MCP server,
-        # the `resource` and `redirect_uri` sent, the client identity used, and the authorization server metadata already validated.
+        # the `resource`, scope and `redirect_uri` sent, the client identity used, and the authorization server metadata already validated.
         # The client secret is not copied: `finish!` reads the registration from storage and requires the same `client_id`.
         # Every value is JSON-compatible, so storage can serialize the entry as-is.
-        def save_pending_authorization(state:, code_verifier:, server_url:, resource:, client_id:, as_metadata:)
+        def save_pending_authorization(state:, code_verifier:, server_url:, resource:, scope:, client_id:, as_metadata:)
           @provider.save_pending_authorization(
             state,
             {
               "code_verifier" => code_verifier,
               "server_url" => safe_canonicalize_url(server_url, label: "MCP server URL"),
               "resource" => resource,
+              "scope" => scope,
               "redirect_uri" => @provider.redirect_uri,
               "client_id" => client_id,
               "authorization_server_metadata" => as_metadata,

@@ -127,6 +127,7 @@ Optional keyword arguments:
   (portable CIMD `client_id`s are kept). Saved `tokens` carry an `"issuer"` member of their own, recording the authorization server that minted them, which is what
   lets a later refresh refuse a server the MCP server has since renamed, a `"requested_resource"` member, recording the `resource` they were requested for,
   and a `"server_url"` member, recording the MCP server they were obtained for: a provider of the SDK sends tokens it stores as a Hash to that server only.
+  When a token response has no `scope`, the requested one is saved in its place, or on a refresh the one stored before.
   Treat both hashes as opaque and persist them as-is, members added by later versions included; a storage that writes out selected members instead
   drops these bindings with no error, and one that raises on an unknown member loses the tokens it was given.
   Give each MCP server a storage of its own: servers that share one take turns replacing each other's tokens, at the cost of an authorization each time.
