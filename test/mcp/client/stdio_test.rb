@@ -11,6 +11,18 @@ module MCP
     class StdioTest < Minitest::Test
       include DeprecationWarningTestHelper
 
+      # Ends when its first message is not `initialize`.
+      HANDSHAKE_ONLY_SERVER = <<~RUBY
+        request = JSON.parse($stdin.gets)
+        exit(1) unless request["method"] == "initialize"
+
+        result = { protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "test-server", version: "1.0" } }
+        $stdout.puts(JSON.generate(jsonrpc: "2.0", id: request["id"], result: result))
+        $stdout.flush
+        $stdin.read
+      RUBY
+      private_constant :HANDSHAKE_ONLY_SERVER
+
       def test_read_timeout_requires_a_finite_positive_number_or_nil
         [nil, 1, 0.5].each do |valid|
           assert_instance_of Stdio, Stdio.new(command: "ruby", read_timeout: valid)
@@ -1843,6 +1855,42 @@ module MCP
         assert_raises(RequestHandlerError) { transport.connect(mode: :auto) }
       end
 
+      def test_connect_auto_restarts_a_server_that_ends_on_the_probe
+        with_server_process(HANDSHAKE_ONLY_SERVER) do |transport, processes|
+          result = transport.connect(mode: :auto)
+
+          assert_equal("2025-11-25", result["protocolVersion"])
+          refute_predicate(transport, :modern?)
+          assert_predicate(transport, :connected?)
+          assert_equal([false, true], processes.map(&:alive?))
+        end
+      end
+
+      def test_connect_auto_starts_a_server_that_always_exits_at_most_twice
+        with_server_process("$stdin.gets") do |transport, processes|
+          error = assert_raises(RequestHandlerError) { transport.connect(mode: :auto) }
+
+          assert_match(/\AServer process (closed stdout unexpectedly|has exited)\z/, error.message)
+          assert_equal(2, processes.size)
+          refute_predicate(transport, :connected?)
+        end
+      end
+
+      def test_connect_with_a_modern_version_leaves_no_ended_server_behind
+        [{ mode: :modern }, { mode: :auto, protocol_version: "2026-07-28" }].each do |options|
+          with_server_process(HANDSHAKE_ONLY_SERVER) do |transport, processes|
+            assert_raises(RequestHandlerError) { transport.connect(**options) }
+
+            assert_equal(1, processes.size)
+
+            transport.connect(mode: :legacy)
+
+            assert_predicate(transport, :connected?)
+            assert_equal([false, true], processes.map(&:alive?))
+          end
+        end
+      end
+
       def test_connect_rejects_an_unknown_mode_before_spawning
         Open3.expects(:popen3).never
         transport = Stdio.new(command: "ruby")
@@ -2675,6 +2723,20 @@ module MCP
         [stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write].compact.each do |io|
           io.close unless io.closed?
         end
+      end
+
+      # Yields a transport whose server is a Ruby process that runs `script`, and the wait threads
+      # of the processes it has started.
+      def with_server_process(script)
+        processes = []
+        transport = Stdio.new(command: RbConfig.ruby, args: ["--disable-gems", "-rjson", "-e", script], read_timeout: 30)
+        transport.define_singleton_method(:start) do
+          super()
+          processes << @wait_thread
+        end
+        yield transport, processes
+      ensure
+        transport.close
       end
 
       # Starts a tool call, cancels it once its thread waits for a response, and leaves that thread waiting.

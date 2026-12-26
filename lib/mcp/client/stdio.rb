@@ -356,6 +356,8 @@ module MCP
           result = with_probe_read_timeout { probe_discover }
         rescue StandardError
           leave_modern_mode
+          # Nothing can be sent to a server that ended during the probe, so the next handshake has to start another one.
+          close if @started && server_ended?
           raise
         end
 
@@ -391,6 +393,10 @@ module MCP
         # so the probe's failure is the real answer and propagates.
         raise if modern_pin
 
+        # A legacy server may end when its first message is not `initialize`, as those of the Rust SDK before 3.0 do,
+        # and the spec asks the client to restart a server that exited.
+        # https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
+        start unless @started
         connect_legacy(client_info: client_info, protocol_version: protocol_version, capabilities: capabilities)
       end
 
@@ -637,6 +643,11 @@ module MCP
           {},
           error_type: :internal_error,
         )
+      end
+
+      # The end of `@stdout` counts as well, because it can be seen before the process has been reaped.
+      def server_ended?
+        !@wait_thread.alive? || (@stdout.wait_readable(0) && @stdout.eof?)
       end
 
       def remaining_read_time(method, params, deadline)
