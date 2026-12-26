@@ -1,0 +1,261 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "faraday"
+require "mcp/client/oauth"
+require "mcp/client/redacted_request"
+
+module MCP
+  class Client
+    class RedactedRequestTest < Minitest::Test
+      def test_request_redacted_replaces_the_error_by_one_without_the_credentials_and_keeps_the_rest
+        error = status_error
+        error.set_backtrace(["middleware.rb:1"])
+
+        replacement = RedactedRequest.request_redacted(error)
+
+        assert_instance_of(Faraday::ClientError, replacement)
+        assert_equal("the server responded with status 400", replacement.message)
+        assert_equal(["middleware.rb:1"], replacement.backtrace)
+        assert_equal(400, replacement.response_status)
+        request = replacement.response[:request]
+        assert_equal(:post, request[:method])
+        assert_equal(URI("https://as.example.com/token"), request[:url])
+        assert_equal("/token", request[:url_path])
+        assert_equal("[redacted]", request[:params])
+        assert_equal("[redacted]", request[:headers]["Authorization"])
+        assert_equal("application/x-www-form-urlencoded", request[:headers]["Content-Type"])
+        assert_equal("[redacted]", request[:body])
+        refute_includes(replacement.inspect + replacement.message, "the-secret")
+        assert_equal("refresh_token=the-secret", error.response[:request][:body])
+      end
+
+      def test_authorization_header_redacted_leaves_the_body
+        error = status_error
+
+        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+
+        assert_equal("[redacted]", error.response[:request][:headers]["Authorization"])
+        assert_equal("refresh_token=the-secret", error.response[:request][:body])
+      end
+
+      def test_request_redacted_replaces_an_error_that_retains_the_env_or_a_response
+        env = Faraday::Env.from(
+          status: 500,
+          method: :post,
+          url: URI("https://user:the-secret@as.example.com/token?key=the-secret"),
+          request_headers: Faraday::Utils::Headers.new("Authorization" => "Basic the-secret"),
+          request_body: "refresh_token=the-secret",
+          response_body: "the-secret is not valid",
+        )
+        errors = [env, Faraday::Response.new(env)].map { |response| Faraday::ServerError.new("failed for #{env.url}", response) }
+        env.freeze
+
+        errors.each do |error|
+          replacement = RedactedRequest.request_redacted(error)
+
+
+          assert_instance_of(Faraday::ServerError, replacement)
+          assert_equal(500, replacement.response_status)
+          assert_equal(URI("https://as.example.com/token"), replacement.response[:request][:url])
+          refute_includes(replacement.inspect + replacement.message, "the-secret")
+        end
+      end
+
+      def test_request_redacted_leaves_out_the_body_of_the_response
+        [
+          Faraday::ParsingError.new(JSON::ParserError.new("unexpected token"), { status: 200, body: '{"access_token":"the-secret"}' }),
+          Faraday::ClientError.new("refused", { status: 400, body: "Invalid refresh_token=the-secret" }),
+        ].each do |error|
+          replacement = RedactedRequest.request_redacted(error)
+
+          assert_equal(error.response_status, replacement.response_status)
+          assert_nil(replacement.response_body)
+          refute_includes(replacement.inspect, "the-secret")
+          assert_includes(error.response_body, "the-secret")
+        end
+      end
+
+      def test_request_redacted_keeps_the_response_of_a_request_whose_url_does_not_parse
+        error = Faraday::ServerError.new("failed", { status: 500, request: { url: "https://user:the-secret@bad host/token" } })
+
+        replacement = RedactedRequest.request_redacted(error)
+
+        assert_equal(500, replacement.response_status)
+        assert_equal("[unparseable URL]", replacement.response[:request][:url])
+      end
+
+      def test_request_redacted_does_not_raise_for_a_class_that_freezes_its_errors_or_a_response_without_a_status
+        freezing_class = Class.new(Faraday::ServerError) do
+          def initialize(message, response)
+            super
+            freeze if message.start_with?("the server responded")
+          end
+        end
+        freezing = freezing_class.new("failed", status_error.response)
+        freezing.set_backtrace(["middleware.rb:1"])
+        without_status = Struct.new(:request_headers).new({ "Authorization" => "Basic the-secret" })
+
+        [freezing, Faraday::ServerError.new("failed", without_status)].each do |error|
+          replacement = RedactedRequest.request_redacted(error)
+
+          assert_kind_of(Faraday::Error, replacement)
+          refute_includes(replacement.inspect + replacement.message, "the-secret")
+        end
+      end
+
+      def test_request_redacted_replaces_an_error_whose_cause_or_wrapped_exception_retains_the_request
+        caused = begin
+          begin
+            raise status_error
+          rescue Faraday::Error
+            raise Faraday::ConnectionFailed, "gave up on https://user:the-secret@as.example.com/token"
+          end
+        rescue Faraday::Error => e
+          e
+        end
+
+        [caused, Faraday::ConnectionFailed.new(status_error)].each do |error|
+          replacement = RedactedRequest.request_redacted(error)
+
+          assert_instance_of(Faraday::ConnectionFailed, replacement)
+          assert_equal("the request failed", replacement.message)
+          assert_nil(replacement.cause)
+          assert_nil(replacement.wrapped_exception)
+        end
+      end
+
+      def test_request_redacted_keeps_the_status_when_the_class_of_the_error_takes_other_arguments
+        error_class = Class.new(Faraday::ClientError) do
+          class << self
+            def name
+              "TokenError"
+            end
+          end
+
+          def initialize(response:)
+            super("refused", response)
+          end
+        end
+
+        replacement = RedactedRequest.request_redacted(error_class.new(response: status_error.response))
+
+        assert_instance_of(Faraday::Error, replacement)
+        assert_equal("TokenError: the server responded with status 400", replacement.message)
+        assert_equal(400, replacement.response_status)
+        refute_includes(replacement.inspect, "the-secret")
+      end
+
+      def test_authorization_header_redacted_replaces_an_error_that_cannot_be_modified
+        # A `FrozenError` prints the Hash it could not modify, the request included.
+        error = status_error
+        error.set_backtrace(["middleware.rb:1"])
+        error.response[:request][:headers].freeze
+        error.response[:request].freeze
+        error.response.freeze
+
+        replacement = RedactedRequest.authorization_header_redacted(error)
+
+        refute_same(error, replacement)
+        assert_instance_of(Faraday::ClientError, replacement)
+        assert_equal(error.message, replacement.message)
+        assert_equal(["middleware.rb:1"], replacement.backtrace)
+        assert_equal(400, replacement.response[:status])
+        assert_equal('{"error":"invalid_grant"}', replacement.response[:body])
+        assert_equal("[redacted]", replacement.response[:request][:headers]["Authorization"])
+        assert_equal("Basic the-secret", error.response[:request][:headers]["Authorization"])
+      end
+
+      def test_authorization_header_redacted_covers_an_error_that_retains_the_env
+        env = Faraday::Env.from(status: 500, request_headers: Faraday::Utils::Headers.new("Authorization" => "Bearer the-secret"))
+        error = Faraday::ServerError.new("failed", env)
+
+        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+        refute_includes(error.inspect, "the-secret")
+      end
+
+      def test_authorization_header_redacted_keeps_the_status_of_an_env_that_cannot_be_modified
+        env = Faraday::Env.from(status: 401, request_headers: Faraday::Utils::Headers.new("Authorization" => "Bearer the-secret"))
+        error = Faraday::UnauthorizedError.new("failed", env)
+        error.response.request_headers.freeze
+        error.response.freeze
+
+        replacement = RedactedRequest.authorization_header_redacted(error)
+
+        refute_same(error, replacement)
+        assert_equal(401, replacement.response[:status])
+        refute_includes(replacement.inspect, "the-secret")
+      end
+
+      def test_a_frozen_request_with_headers_that_are_not_keeps_the_error_for_the_transport
+        error = status_error
+        error.response[:request].freeze
+        error.response.freeze
+
+        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+        assert_equal("[redacted]", error.response[:request][:headers]["Authorization"])
+      end
+
+      def test_request_redacted_replaces_a_parsing_error_whose_message_quotes_the_response
+        env = Faraday::Env.from(
+          status: 200,
+          request_headers: Faraday::Utils::Headers.new("Authorization" => "Basic the-secret"),
+          request_body: "refresh_token=the-secret",
+          response_body: '{"access_token":the-issued-token}',
+        )
+        parser_error = JSON::ParserError.new("unexpected token 'the-issued-token}'")
+        error = Faraday::ParsingError.new(parser_error, Faraday::Response.new(env))
+
+        replacement = RedactedRequest.request_redacted(error)
+
+        assert_instance_of(Faraday::ParsingError, replacement)
+        assert_equal("the response could not be parsed", replacement.message)
+        assert_equal(200, replacement.response_status)
+        assert_nil(replacement.response_body)
+        assert_nil(replacement.wrapped_exception)
+        refute_includes(replacement.inspect, "the-secret")
+        refute_includes(replacement.inspect, "the-issued-token")
+      end
+
+      def test_authorization_header_redacted_keeps_a_parsing_error_and_redacts_its_env
+        env = Faraday::Env.from(
+          status: 200,
+          request_headers: Faraday::Utils::Headers.new("Authorization" => "Bearer the-secret"),
+          response_body: "not json",
+        )
+        error = Faraday::ParsingError.new(JSON::ParserError.new("unexpected token"), Faraday::Response.new(env))
+
+        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+        assert_equal("[redacted]", error.response.env.request_headers["Authorization"])
+      end
+
+      def test_an_error_that_retains_no_request_is_returned_as_it_is
+        error = Faraday::ConnectionFailed.new("connection refused")
+
+        assert_same(error, RedactedRequest.request_redacted(error))
+      end
+
+      private
+
+      def status_error
+        Faraday::ClientError.new(
+          "the server responded with status 400 for POST https://user:the-secret@as.example.com/token?key=the-secret",
+          {
+            status: 400,
+            body: '{"error":"invalid_grant"}',
+            request: {
+              method: :post,
+              url: URI("https://user:the-secret@as.example.com/token?key=the-secret"),
+              url_path: "/token",
+              params: { "key" => "the-secret" },
+              headers: Faraday::Utils::Headers.new(
+                "Authorization" => "Basic the-secret", "Content-Type" => "application/x-www-form-urlencoded",
+              ),
+              body: "refresh_token=the-secret",
+            },
+          },
+        )
+      end
+    end
+  end
+end
