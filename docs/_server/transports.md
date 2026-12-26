@@ -270,7 +270,7 @@ As on every stream of the modern lifecycle, events carry no id and the stream ca
 
 The handler of a streamed request runs while the host writes the response body, on the thread that writes it,
 so the host has to serve Rack streaming bodies, as it does for `subscriptions/listen`, and nothing in front of the transport may buffer the body
-(`Rack::Deflater`, for example, or the [controller pattern](#rails-controller), with which the option cannot be combined:
+(the [controller pattern](#rails-controller), for example, with which the option cannot be combined:
 it raises `ArgumentError` together with `serve_subscriptions_listen: false`).
 By then the `call` of every middleware in front of the transport has returned, so request state that a middleware clears
 when its `call` returns is gone when the handler runs; state released when the body is closed, as the Rails executor does, is still there.

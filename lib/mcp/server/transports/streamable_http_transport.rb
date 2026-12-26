@@ -29,9 +29,11 @@ module MCP
         # delivering them as they are written, and on a long-lived `subscriptions/listen` stream that
         # also swallows the keepalive frames a dropped peer would otherwise be detected by.
         # The TypeScript and Python SDKs send it on their SSE responses for the same reason.
+        #
+        # `no-transform` keeps `Rack::Deflater` from calling `each` on a streaming body, which has only `call`.
         SSE_HEADERS = {
           "content-type" => "text/event-stream",
-          "cache-control" => "no-cache",
+          "cache-control" => "no-cache, no-transform",
           "connection" => "keep-alive",
           "x-accel-buffering" => "no",
         }.freeze
