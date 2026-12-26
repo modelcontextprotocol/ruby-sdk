@@ -439,6 +439,55 @@ module MCP
         end
       end
 
+      test "an integer is checked against multipleOf without being written out in decimal" do
+        huge = 3 * 10**30
+        draft7 = { "$schema": "http://json-schema.org/draft-07/schema#", multipleOf: 3 }
+        schema = InputSchema.new(properties: { integer: { multipleOf: 3 }, decimal: { multipleOf: 0.1 }, draft7: { "$ref": "#/$defs/draft7" } }, "$defs": { draft7: draft7 })
+        JSONSchemer::Draft202012::Vocab::Validation::MultipleOf.any_instance.expects(:BigDecimal).never
+
+        assert_nil(message_of(schema, integer: huge, decimal: huge, draft7: huge))
+        assert_nil(message_of(schema, integer: -6, decimal: 0, draft7: 0))
+        assert_equal("Invalid arguments: number at `/integer` is not a multiple of: 3", message_of(schema, integer: huge + 1))
+        assert_equal("Invalid arguments: number at `/draft7` is not a multiple of: 3", message_of(schema, draft7: huge + 1))
+      end
+
+      test "multipleOf gives an integer and the equal float the same answer for a divisor of 17 digits" do
+        schema = InputSchema.new(properties: { small: { multipleOf: 0.1 + 0.2 }, large: { multipleOf: 1.0000000000000002e+16 } })
+
+        assert_nil(message_of(schema, small: 3, large: 10**16))
+        assert_nil(message_of(schema, small: 3.0, large: 1e16))
+        [7_500_000_000_000_001, 7_500_000_000_000_001.0].each do |value|
+          assert_equal("Invalid arguments: number at `/small` is not a multiple of: 0.30000000000000004", message_of(schema, small: value))
+        end
+      end
+
+      test "multipleOf gives the answer of json_schemer under a BigDecimal.limit of the application" do
+        schema = InputSchema.new(properties: { a: { multipleOf: 12 } })
+        plain = JSONSchemer.schema({ "multipleOf" => 12 })
+        configured = BigDecimal.limit(1)
+
+        [10, 12, 20, 24].each do |value|
+          assert_equal(plain.valid?(value), message_of(schema, a: value).nil?, "for #{value}")
+        end
+      ensure
+        BigDecimal.limit(configured)
+      end
+
+      test "a multipleOf that is not a number, where the meta schema does not look, is not read as one" do
+        schema = InputSchema.new(properties: { a: { "$ref": "#/extra" } }, extra: { multipleOf: "2" })
+
+        assert_raises(TypeError) { schema.validate_arguments("a" => 6) }
+      end
+
+      test "multipleOf treats a decimal divisor and a decimal value as written" do
+        schema = InputSchema.new(properties: { tenth: { multipleOf: 0.1 }, tiny: { multipleOf: 1e-7 }, half: { multipleOf: 2.5 } })
+
+        assert_nil(message_of(schema, tenth: 1, tiny: 3, half: 5))
+        assert_nil(message_of(schema, tenth: 0.3, tiny: 0.0000003, half: 7.5))
+        assert_equal("Invalid arguments: number at `/half` is not a multiple of: 2.5", message_of(schema, half: 6))
+        assert_equal("Invalid arguments: number at `/tenth` is not a multiple of: 0.1", message_of(schema, tenth: 0.35))
+      end
+
       test "the content keywords annotate a string, which is not decoded or validated for them" do
         vocabulary = ["core", "applicator", "validation", "content"].to_h { |name| ["https://json-schema.org/draft/2020-12/vocab/#{name}", true] }
         payload = { type: "string", contentEncoding: "base64", contentMediaType: "application/json", contentSchema: { type: "array", items: { type: "integer" } } }

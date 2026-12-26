@@ -189,6 +189,26 @@ module MCP
       end
       private_constant :ContentAnnotation
 
+      # json_schemer writes the value out in decimal to divide it, which is slow for an integer of millions of digits
+      # on a Ruby built without GMP. The addition converts a Float divisor the way the division in json_schemer does,
+      # except under a `BigDecimal.limit`, which the two do not follow alike in every version of bigdecimal.
+      module IntegerMultiple
+        ZERO = BigDecimal(0)
+
+        def validate(instance, instance_location, keyword_location, _context)
+          return super unless instance.is_a?(Integer) && BigDecimal.limit.zero?
+
+          result(instance, instance_location, keyword_location, instance.modulo((ZERO + value).to_r).zero?)
+        end
+
+        class << self
+          def adopt(keyword)
+            keyword.extend(self) if keyword.is_a?(JSONSchemer::Draft202012::Vocab::Validation::MultipleOf)
+          end
+        end
+      end
+      private_constant :IntegerMultiple
+
       # Metaschema validation depends only on schema content, so a given schema
       # never needs to be validated more than once. Caching the result lets repeated
       # (e.g. dynamically rebuilt) schemas skip the costly traversal.
@@ -364,6 +384,7 @@ module MCP
 
             seen[node] = true
             ContentAnnotation.adopt(node)
+            IntegerMultiple.adopt(node)
             if node.respond_to?(:ref_schema)
               ReusedReference.adopt(node)
               by_anchor?(node) ? by_anchor << node : pending << resolved_target(node)
