@@ -7,7 +7,7 @@ module MCP
 
       def initialize(resource:, annotations: nil)
         @resource = resource
-        @annotations = annotations
+        @annotations = Annotations.from(annotations)
       end
 
       def to_h

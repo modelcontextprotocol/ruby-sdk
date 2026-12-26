@@ -7,9 +7,9 @@ module MCP
     attr_reader :audience, :priority, :last_modified
 
     class << self
-      # What a resource or a resource template is given as its annotations: `nil` or an `Annotations`, kept as it is,
-      # or a Hash, which becomes one. A Hash may spell `lastModified` as the wire does, and its keys may be Strings.
-      # Anything else, and a Hash that `new` would not take, raises `ArgumentError`.
+      # What a resource, a resource template or content is given as its annotations: `nil` or an `Annotations`,
+      # kept as it is, or a Hash, which becomes one. A Hash may spell `lastModified` as the wire does, and its keys
+      # may be Strings. Anything else, and a Hash that `new` would not take, raises `ArgumentError`.
       #
       # @api private
       def from(value)
