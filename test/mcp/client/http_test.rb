@@ -1392,6 +1392,131 @@ module MCP
         assert_requested(second_get)
       end
 
+      def test_send_request_resumes_a_stream_whose_connection_drops_after_a_priming_event
+        # A TLS connection that ends without a `close_notify` surfaces as an SSL error.
+        [Faraday::ConnectionFailed, Faraday::SSLError].each do |error_class|
+          WebMock.reset!
+          resumption = stub_request(:get, url).with(headers: { "Last-Event-ID" => "event-1" }).to_return(resumed_result)
+          dropping_client, calls = client_dropping_calls("id: event-1\ndata:\n\n", error_class.new("dropped"))
+
+          response = dropping_client.send_request(request: reconnection_request)
+
+          assert_equal({ "content" => [] }, response["result"])
+          assert_equal(1, calls.size, "the tool call must not be sent again")
+          assert_requested(resumption, times: 1)
+        end
+      end
+
+      def test_send_request_does_not_resume_a_dropped_stream_that_is_not_resumable
+        primed = "id: event-1\ndata:\n\n"
+        [
+          [": no event id yet\n\n", Faraday::ConnectionFailed.new("dropped"), nil],
+          # The application's own limit on the request has run out.
+          [primed, Faraday::TimeoutError.new("timed out"), nil],
+          # The 2026-07-28 revision has no resumption.
+          [primed, Faraday::ConnectionFailed.new("dropped"), :modern],
+        ].each do |events, dropped, mode|
+          WebMock.reset!
+          stub_discover
+          resumption = stub_request(:get, url)
+          dropping_client, calls = client_dropping_calls(events, dropped)
+          dropping_client.connect(mode: mode) if mode
+
+          error = assert_raises(RequestHandlerError) { dropping_client.send_request(request: reconnection_request) }
+
+          assert_same(dropped, error.original_error)
+          assert_equal(1, calls.size)
+          assert_not_requested(resumption)
+        end
+      end
+
+      def test_send_request_resumes_again_after_a_reconnection_that_fails
+        [
+          ->(stub) { stub.to_return(status: 503, body: "unavailable") },
+          ->(stub) { stub.to_raise(Errno::ECONNREFUSED) },
+          ->(stub) { stub.to_timeout },
+        ].each do |failure|
+          WebMock.reset!
+          stub_reconnection_with_retry(10)
+          resumption = failure.call(stub_request(:get, url)).then.to_return(resumed_result)
+          client.stubs(:sleep)
+
+          response = client.send_request(request: reconnection_request)
+
+          assert_equal({ "content" => [] }, response["result"])
+          assert_requested(:post, url, times: 1)
+          assert_requested(resumption, times: 2)
+        end
+      end
+
+      def test_send_request_raises_the_last_failure_when_the_reconnection_attempts_are_exhausted
+        stub_reconnection_with_retry(10)
+        resumption = stub_request(:get, url).to_return({ status: 502 }, { status: 503 })
+        client.stubs(:sleep)
+
+        error = assert_raises(RequestHandlerError) { client.send_request(request: reconnection_request) }
+
+        assert_includes(error.message, "after 2 reconnection attempts")
+        assert_equal(503, error.original_error.response[:status])
+        assert_same(error.original_error, error.cause)
+        assert_requested(resumption, times: 2)
+      end
+
+      def test_send_request_keeps_failed_reconnection_attempts_within_the_budget
+        timeouts = nil
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:on_request) do |env|
+            timeouts = [env.request.open_timeout, env.request.read_timeout] if env.method == :get
+          end
+        end
+        budget_client = HTTP.new(url: url, max_reconnection_wait: 0.5) { |faraday| faraday.use(middleware) }
+        stub_reconnection_with_retry(300)
+        resumption = stub_request(:get, url).to_return(status: 503)
+
+        error = assert_raises(RequestHandlerError) { budget_client.send_request(request: reconnection_request) }
+
+        assert_includes(error.message, "would exceed the 0.5 second reconnection budget")
+        assert_equal(503, error.original_error.response[:status])
+        assert_requested(resumption, times: 1)
+        timeouts.each { |timeout| assert_operator(timeout, :<=, 0.2) }
+      end
+
+      def test_send_request_does_not_resume_again_after_a_client_error
+        [400, 401, 403, 404, 405, 429].each do |status|
+          WebMock.reset!
+          stub_reconnection_with_retry(10)
+          resumption = stub_request(:get, url).to_return(status: status)
+          client.stubs(:sleep)
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: reconnection_request) }
+
+          assert_equal(status, error.original_error.response[:status])
+          assert_requested(resumption, times: 1)
+        end
+      end
+
+      def test_send_request_does_not_resume_when_the_answer_to_a_server_request_is_not_delivered
+        # The server does not send the request again on a resumed stream, and would wait for its answer there.
+        server_request = %(id: event-2\ndata: {"jsonrpc":"2.0","id":7,"method":"roots/list"}\n\n)
+        answer = ->(request) { request.body.include?("Method not found") }
+
+        stub_reconnection_with_retry(10)
+        resumption = stub_request(:get, url).to_return(resumed_result.merge(body: server_request))
+        stub_request(:post, url).with(&answer).to_raise(Errno::ECONNREFUSED)
+        client.stubs(:sleep)
+
+        assert_raises(RequestHandlerError) { client.send_request(request: reconnection_request) }
+        assert_requested(resumption, times: 1)
+
+        WebMock.reset!
+        resumption = stub_request(:get, url)
+        stub_request(:post, url).with(&answer).to_raise(Errno::ECONNREFUSED)
+        dropping_client, = client_dropping_calls(server_request, StandardError.new("not reached"))
+
+        assert_raises(RequestHandlerError) { dropping_client.send_request(request: reconnection_request) }
+        assert_not_requested(resumption)
+      end
+
       def test_send_request_parses_json_response_when_adapter_does_not_stream
         # The Faraday test adapter ignores `on_data`, like adapters without
         # streaming support; the body must be read from `response.body`.
@@ -1604,6 +1729,20 @@ module MCP
 
         assert_equal({ "jsonrpc" => "2.0", "id" => "test_id", "result" => {} }, stream.response)
         assert_empty(stream.buffer)
+      end
+
+      def test_sse_stream_forgets_what_an_earlier_connection_buffered
+        # Faraday < 2.1 buffers the body of an error response like any other, and the reconnection after it adds to that.
+        stream = HTTP.const_get(:SSEStream).new(abortable: true)
+        error_body = '{"error":"invalid_token"}'
+        chunk = "data: {\"jsonrpc\":\"2.0\",\"id\":\"test_id\",\"result\":{}}\n\n"
+
+        stream.on_data.call(error_body, error_body.bytesize)
+        stream.reset_parser!
+        stream.on_data.call(chunk, chunk.bytesize)
+        stream.ingest_pending!(nil)
+
+        assert_equal({ "jsonrpc" => "2.0", "id" => "test_id", "result" => {} }, stream.response)
       end
 
       def test_send_request_rejects_sse_event_exceeding_max_message_bytes
@@ -4403,6 +4542,35 @@ module MCP
           headers: { "Content-Type" => "text/event-stream" },
           body: %(data: {"jsonrpc":"2.0","id":"test_id","result":{"content":[]}}\n\n),
         )
+      end
+
+      def resumed_result
+        {
+          status: 200,
+          headers: { "Content-Type" => "text/event-stream" },
+          body: %(data: {"jsonrpc":"2.0","id":"test_id","result":{"content":[]}}\n\n),
+        }
+      end
+
+      # A client whose tool calls receive `events` and then fail with `error`, as they do when the connection drops while
+      # the stream is read, and the list of those calls. Its other requests go to WebMock.
+      def client_dropping_calls(events, error)
+        calls = []
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            next super(env) unless env.method == :post && JSON.parse(env.body)["method"] == "tools/call"
+
+            calls << env.body
+            env.status = 200
+            env.response_headers = Faraday::Utils::Headers.new("Content-Type" => "text/event-stream")
+            env.request.on_data.call(events, events.bytesize, env)
+            raise error
+          end
+        end
+        dropping_client = HTTP.new(url: url) { |faraday| faraday.use(middleware) }
+        dropping_client.stubs(:sleep)
+
+        [dropping_client, calls]
       end
     end
   end
