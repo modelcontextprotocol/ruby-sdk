@@ -603,6 +603,48 @@ module MCP
 
           assert_includes(error.message, "Token request to #{@auth_base}/token failed: Faraday::ServerError (HTTP 500).")
           refute_includes(error.message, "secret-value")
+          refute_includes(error.cause.inspect + error.cause.message, "secret-value")
+        end
+
+        def test_run_reports_a_status_error_of_the_registration_without_the_url_that_faraday_puts_in_its_message
+          stub_request(:get, @as_metadata_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              issuer: @auth_base,
+              authorization_endpoint: "#{@auth_base}/authorize",
+              token_endpoint: "#{@auth_base}/token",
+              registration_endpoint: "#{@auth_base}/register?key=secret-value",
+              code_challenge_methods_supported: ["S256"],
+            ),
+          )
+          stub_request(:post, "#{@auth_base}/register?key=secret-value").to_return(status: 500, body: "{}")
+          provider = Provider.new(
+            **authorization_code_provider_arguments(->(_url) {}, -> { ["code", "state"] }),
+            http_client_customizer: ->(faraday) { faraday.response(:raise_error) },
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_equal("Dynamic client registration failed: Faraday::ServerError: the server responded with status 500.", error.message)
+          refute_includes(error.cause.inspect + error.cause.message, "secret-value")
+        end
+
+        def test_run_reports_a_status_error_of_the_discovery_without_the_url_that_faraday_puts_in_its_message
+          url = "#{@prm_url}?key=secret-value"
+          stub_request(:get, url).to_return(status: 500)
+          stub_request(:get, @prm_url).to_return(status: 500)
+          stub_request(:get, "https://srv.example.com/.well-known/oauth-protected-resource").to_return(status: 500)
+          provider = client_credentials_provider(http_client_customizer: ->(faraday) { faraday.response(:raise_error) })
+
+          error = assert_raises(Flow::MetadataUnreachableError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: url)
+          end
+
+          assert_includes(error.message, "GET #{@prm_url} raised Faraday::ServerError: the server responded with status 500")
+          refute_includes(error.full_message(highlight: false), "secret-value")
         end
 
         def stub_as_metadata_with_a_query_on_the_token_endpoint
@@ -664,6 +706,56 @@ module MCP
           end
           assert_match(/client_credentials grant/, error.message)
           assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_run_redacts_the_token_request_from_the_error_a_customizer_middleware_retains
+          stub_request(:post, "#{@auth_base}/token").to_return(status: 500, body: "")
+          provider = client_credentials_provider(
+            token_endpoint_auth_method: "client_secret_basic",
+            http_client_customizer: ->(faraday) { faraday.response(:raise_error) },
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_kind_of(Faraday::ServerError, error.cause)
+          assert_equal("[redacted]", error.cause.response[:request][:headers]["Authorization"])
+          assert_equal("[redacted]", error.cause.response[:request][:body])
+          refute_includes(error.cause.inspect, Base64.strict_encode64("cc-client:cc-secret"))
+          refute_includes(error.cause.inspect, "cc-secret")
+        end
+
+        def test_run_replaces_the_error_by_a_redacted_one_when_a_middleware_froze_what_it_retains
+          stub_request(:post, "#{@auth_base}/token").to_return(status: 500, body: "")
+          freezing = Class.new(Faraday::Middleware) do
+            def call(env)
+              @app.call(env)
+            rescue Faraday::Error => e
+              e.response[:request].freeze
+              e.response.freeze
+              raise
+            end
+          end
+          provider = client_credentials_provider(
+            token_endpoint_auth_method: "client_secret_basic",
+            http_client_customizer: ->(faraday) {
+              faraday.use(freezing)
+              faraday.response(:raise_error)
+            },
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_kind_of(Faraday::ServerError, error.cause)
+          assert_equal(500, error.cause.response[:status])
+          assert_equal("[redacted]", error.cause.response[:request][:headers]["Authorization"])
+          assert_equal("[redacted]", error.cause.response[:request][:body])
+          assert_nil(error.cause.cause)
+          refute_includes(error.cause.inspect, "cc-secret")
+          refute_includes(error.message, "cc-secret")
         end
 
         def test_run_client_credentials_succeeds_with_matching_stored_issuer

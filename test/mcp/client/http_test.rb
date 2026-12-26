@@ -862,6 +862,39 @@ module MCP
         refute_includes(error.original_error.inspect, "secret-token")
       end
 
+      def test_send_request_keeps_the_status_of_an_error_whose_retained_request_a_middleware_froze
+        frozen_errors = []
+        freezing = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            @app.call(env)
+          rescue Faraday::Error => e
+            e.response[:request][:headers].freeze
+            e.response[:request].freeze
+            e.response.freeze
+            frozen_errors << e
+            raise
+          end
+        end
+        # Outside `raise_error`, which the transport adds before the customizer runs, so that its error passes through.
+        client = HTTP.new(url: url, headers: { "Authorization" => "Bearer secret-token" }) do |faraday|
+          faraday.builder.insert(0, freezing)
+        end
+        stub_request(:post, url).to_return(status: 401)
+
+        error = assert_raises(RequestHandlerError) do
+          client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+        end
+
+        assert_equal(1, frozen_errors.size)
+        refute_same(frozen_errors.first, error.original_error)
+        assert_equal(:unauthorized, error.error_type)
+        assert_kind_of(Faraday::UnauthorizedError, error.original_error)
+        assert_equal(401, error.original_error.response[:status])
+        assert_equal("[redacted]", error.original_error.response[:request][:headers]["Authorization"])
+        assert_nil(error.original_error.cause)
+        refute_includes(error.original_error.inspect, "secret-token")
+      end
+
       def test_send_request_redacts_a_lowercase_authorization_key_in_replaced_request_headers
         # A middleware that replaces the headers with a plain Hash loses the canonical spelling
         # `Faraday::Utils::Headers` guarantees, so the name is matched regardless of case.

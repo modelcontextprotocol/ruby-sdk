@@ -160,6 +160,45 @@ module MCP
           assert_match(/status 400/, error.message)
         end
 
+        def test_request_redacts_the_request_from_the_error_a_middleware_of_the_given_client_retains
+          stub_request(:post, @token_endpoint).to_return(status: 500, body: "")
+          http_client = Faraday.new { |faraday| faraday.response(:raise_error) }
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) do
+            IDJAGTokenExchange.request(
+              token_endpoint: @token_endpoint,
+              id_token: "idp-id-token",
+              client_id: "idp-client",
+              audience: "https://auth.example.com",
+              resource: "https://srv.example.com/mcp",
+              http_client: http_client,
+            )
+          end
+
+          assert_kind_of(Faraday::ServerError, error.cause)
+          assert_equal("[redacted]", error.cause.response[:request][:body])
+          refute_includes(error.cause.inspect, "idp-id-token")
+        end
+
+        def test_request_keeps_the_userinfo_and_query_of_the_endpoint_out_of_the_error_and_its_cause
+          stub_request(:post, "https://idp.example.com/token?key=endpoint-secret").to_return(status: 500, body: "")
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) do
+            IDJAGTokenExchange.request(
+              token_endpoint: "https://user:endpoint-secret@idp.example.com/token?key=endpoint-secret",
+              id_token: "idp-id-token",
+              client_id: "idp-client",
+              audience: "https://auth.example.com",
+              resource: "https://srv.example.com/mcp",
+              http_client: Faraday.new { |faraday| faraday.response(:raise_error) },
+            )
+          end
+
+          assert_equal("Token exchange request to https://idp.example.com/token failed: Faraday::ServerError (HTTP 500).", error.message)
+          assert_nil(error.cause.cause)
+          refute_includes(error.full_message(highlight: false) + error.cause.inspect, "endpoint-secret")
+        end
+
         def test_request_raises_on_unparseable_response
           stub_request(:post, @token_endpoint).to_return(status: 200, body: "not json")
 
