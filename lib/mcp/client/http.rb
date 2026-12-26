@@ -143,6 +143,7 @@ module MCP
           @retry_ms = nil
           @response_headers = nil
           @received_data = false
+          @answering = false
         end
 
         # Whether the server sent a SEP-1699 priming event (any event carrying an id),
@@ -154,6 +155,12 @@ module MCP
         # Whether the current connection carried any non-error event stream bytes, comments included.
         def received_data?
           @received_data
+        end
+
+        # Whether an error raised while the stream was read came from the POST that answers a server request on it,
+        # and not from the stream itself.
+        def answering?
+          @answering
         end
 
         # Faraday `on_data` streaming callback. SSE chunks are parsed incrementally;
@@ -240,7 +247,11 @@ module MCP
               # A server-to-client request (e.g. `elicitation/create`) delivered on the stream while
               # the original request is still pending. One that is not JSON-RPC 2.0 is dropped unanswered,
               # as the TypeScript client drops it at schema validation, and so is one whose id cannot be written back.
-              @on_request&.call(parsed) unless unwritable_id?(parsed["id"])
+              next if unwritable_id?(parsed["id"])
+
+              @answering = true
+              @on_request&.call(parsed)
+              @answering = false
             end
           end
         end
@@ -496,6 +507,13 @@ module MCP
               end
             end
           rescue StreamAbort
+            nil
+          rescue Faraday::ConnectionFailed, Faraday::SSLError => e
+            # A connection that drops after a priming event is resumed like one the server closes. Not on a modern connection,
+            # whose streams are not resumable, and not when the answer to a server request is what failed.
+            raise if request_id.nil? || modern? || !stream.primed? || stream.answering?
+
+            await_response_after_disconnect(stream, method, params, oauth_retries, e)
             nil
           end
 
@@ -1546,19 +1564,21 @@ module MCP
         )
       end
 
-      # SEP-1699 resumability: the server closed the SSE stream after a priming event
-      # without delivering the response. Treat the graceful close like a network failure:
+      # SEP-1699 resumability: the SSE stream ended after a priming event without delivering the response,
+      # because the server closed it or because of a network failure, which `error` then holds. Either way
       # wait the `retry:` interval the server asked for (default 1000ms), then reconnect with
       # a GET carrying `Last-Event-ID` so the server can replay the pending response on
       # the standalone stream. Mirrors the TypeScript SDK's `StreamableHTTPClientTransport`
       # reconnection and the Python SDK's `_handle_reconnection` (including its 2-attempt cap).
+      # An attempt that fails to connect, drops, times out, or is answered with a 5xx is spent like one whose stream
+      # ends without the response; a 4xx is the server's answer and ends the request.
       #
       # This runs on the caller's thread, so the attempts are bounded by `max_reconnection_wait` as well as
       # by their count: the deadline gates each wait, and what is left of it becomes the read timeout of
       # the resumed stream. A delay that would run past the deadline is never shortened: the client stops
       # reconnecting instead, so the server's `retry:` is honored in full or not acted on at all.
       # https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1699
-      def await_response_after_disconnect(stream, method, params, oauth_retries)
+      def await_response_after_disconnect(stream, method, params, oauth_retries, error = nil)
         stream.abortable = true
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @max_reconnection_wait
         gave_up_waiting = false
@@ -1587,6 +1607,8 @@ module MCP
                   req.headers["Accept"] = SSE_ACCEPT_HEADER
                   req.headers[LAST_EVENT_ID_HEADER] = stream.last_event_id if stream.last_event_id
                   req.options.read_timeout = read_timeout
+                  # Connecting comes out of the same budget; 60 seconds is what `Net::HTTP` allows for it by default.
+                  req.options.open_timeout = [req.options.open_timeout || req.options.timeout || 60, read_timeout].min
                   req.options.on_data = stream.on_data
                 end
               end
@@ -1594,6 +1616,13 @@ module MCP
           rescue StreamAbort
             # The awaited response arrived on the reconnected stream.
             nil
+          rescue Faraday::ConnectionFailed, Faraday::SSLError, Faraday::ServerError => e
+            # `Faraday::ServerError` includes `Faraday::TimeoutError`. An answer to a server request that could not be
+            # delivered ends the request: the server would wait for it on every stream resumed after.
+            raise if stream.answering?
+
+            error = e
+            next
           end
 
           # Same fallback as `resolve_response_body` for adapters that do not stream via `on_data`.
@@ -1610,10 +1639,14 @@ module MCP
           "#{MAX_RECONNECTION_ATTEMPTS} reconnection attempts"
         end
 
-        raise RequestHandlerError.new(
-          "Server closed the SSE stream without a response for #{method} after #{reason}",
-          { method: method, params: params },
-          error_type: :internal_error,
+        raise(
+          RequestHandlerError.new(
+            "Server closed the SSE stream without a response for #{method} after #{reason}",
+            { method: method, params: params },
+            error_type: :internal_error,
+            original_error: error,
+          ),
+          cause: error,
         )
       end
     end
