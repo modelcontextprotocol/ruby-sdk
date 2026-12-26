@@ -8510,6 +8510,30 @@ module MCP
           assert_equal("no", get_stream[1]["x-accel-buffering"])
         end
 
+        test "Rack::Deflater leaves the SSE responses to a client that accepts gzip as they are" do
+          app = Rack::Deflater.new(@transport)
+          session_id = initialize_test_session
+          gzip = { "HTTP_ACCEPT_ENCODING" => "gzip" }
+          legacy = gzip.merge("CONTENT_TYPE" => "application/json", "HTTP_MCP_SESSION_ID" => session_id)
+          listen = modern_rack_request(modern_listen_body(id: "listen-1", params: { notifications: { toolsListChanged: true } }))
+
+          {
+            "\"id\":\"ping-1\",\"result\":{}" => create_rack_request("POST", "/", legacy, { jsonrpc: "2.0", id: "ping-1", method: "ping" }.to_json).env,
+            "notifications/tools/list_changed" => create_rack_request("GET", "/", legacy).env,
+            "notifications/subscriptions/acknowledged" => listen.env.merge(gzip),
+          }.each do |expected, env|
+            status, headers, body = app.call(env)
+            stream = TestStream.new
+            body.call(stream)
+            @server.notify_tools_list_changed
+
+            assert_equal(200, status)
+            assert_equal("text/event-stream", headers["content-type"])
+            refute(headers.key?("content-encoding"))
+            assert_includes(stream.string, expected)
+          end
+        end
+
         test "subscriptions/listen acknowledgement omits notification types the server does not support" do
           server = Server.new(name: "listen_test", capabilities: { tools: { listChanged: true } })
           transport = StreamableHTTPTransport.new(server)
