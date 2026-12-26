@@ -17,8 +17,10 @@ jobs:
           - { ruby: '3.3', os: ubuntu-latest, allowed-failure: false }
           - { ruby: '3.4', os: ubuntu-latest, allowed-failure: false }
           - { ruby: '4.0', os: ubuntu-latest, allowed-failure: false }
+          - { ruby: '4.1', os: ubuntu-latest, allowed-failure: false }
           - { ruby: 'head', os: ubuntu-latest, allowed-failure: true }
           # Windows runs the latest Ruby only: this entry covers the platform, and the entries above cover the Ruby versions.
+          # TODO: Change this entry to Ruby 4.1 once ruby/setup-ruby provides Ruby 4.1 for Windows.
           - { ruby: '4.0', os: windows-latest, allowed-failure: true }
     name: Test Ruby ${{ matrix.entry.ruby }}${{ startsWith(matrix.entry.os, 'windows') && ' on Windows' || '' }}
     steps:
@@ -41,7 +43,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: 4.0 # Specify the latest supported Ruby version.
+          ruby-version: 4.1 # Specify the latest supported Ruby version.
           bundler-cache: true
       - run: bundle exec rake rubocop
 
@@ -54,6 +56,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: 4.0 # Specify the latest supported Ruby version.
+          ruby-version: 4.1 # Specify the latest supported Ruby version.
           bundler-cache: true
       - run: bundle exec yard --no-output
