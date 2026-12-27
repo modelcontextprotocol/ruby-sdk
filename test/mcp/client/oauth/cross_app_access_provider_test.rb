@@ -27,6 +27,20 @@ module MCP
           refute(info.key?("issuer"))
         end
 
+        def test_inspect_prints_no_value_of_the_token_request_params
+          provider = CrossAppAccessProvider.new(
+            client_id: "xaa-client",
+            client_secret: "xaa-secret",
+            assertion_provider: ->(**) { "id-jag" },
+            issuer: "https://auth.example.com",
+            token_request_params: { "api_key" => "the-secret" },
+          )
+
+          assert_includes(provider.inspect, 'token_request_params=["api_key"]')
+          refute_includes(provider.inspect, "the-secret")
+          refute_includes(provider.inspect, "xaa-secret")
+        end
+
         def test_initialize_warns_at_the_call_site_when_issuer_is_omitted
           [{}, { issuer: nil }].each do |args|
             constructor_line = __LINE__ + 2
