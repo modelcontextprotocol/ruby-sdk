@@ -112,7 +112,7 @@ module MCP
 
           body = "".dup
 
-          Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: @open_timeout, read_timeout: @read_timeout) do |http|
+          Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https", open_timeout: @open_timeout, read_timeout: @read_timeout) do |http|
             http.request(request) do |response|
               unless response.is_a?(Net::HTTPOK)
                 raise IntrospectionError, "Introspection endpoint responded with status #{response.code}"

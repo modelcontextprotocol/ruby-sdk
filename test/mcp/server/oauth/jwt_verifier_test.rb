@@ -672,6 +672,27 @@ module MCP
           assert_includes(verifier.inspect, 'key=[present] algorithms=["HS256"]')
         end
 
+        def test_passes_unbracketed_hostname_to_net_http_for_ipv6_jwks_uri
+          ipv6_jwks_uri = "http://[::1]:9000/.well-known/jwks.json"
+          verifier = JWTVerifier.new(resource_metadata: METADATA, jwks_uri: ipv6_jwks_uri)
+          observed_address = nil
+          original_start = Net::HTTP.method(:start)
+
+          stub_request(:get, ipv6_jwks_uri).to_return(
+            body: JSON.generate(@jwks),
+            headers: { "Content-Type" => "application/json" },
+          )
+
+          Net::HTTP.stub(:start, lambda { |address, *args, **kwargs, &block|
+            observed_address = address
+            original_start.call(address, *args, **kwargs, &block)
+          }) do
+            assert_equal("user-1", verifier.verify(encode(claims)).subject)
+          end
+
+          assert_equal("::1", observed_address)
+        end
+
         private
 
         def claims
