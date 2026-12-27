@@ -200,10 +200,10 @@ module MCP
       assert_nil subclass.meta
     end
 
-    test ".contents raises NotImplementedError unless implemented" do
+    test ".contents raises AbstractMethodError unless implemented" do
       resource_class = Class.new(Resource)
 
-      assert_raises(NotImplementedError) { resource_class.contents }
+      assert_raises(AbstractMethodError) { resource_class.contents }
     end
 
     test ".define creates a resource class whose block implements contents" do

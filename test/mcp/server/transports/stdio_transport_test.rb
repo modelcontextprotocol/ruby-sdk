@@ -272,8 +272,8 @@ module MCP
           end
         end
 
-        test "open answers a tool that raises NotImplementedError with an internal error and keeps reading" do
-          @server.define_tool(name: "not_implemented") { |**| raise NotImplementedError, "later" }
+        test "open answers a tool that raises AbstractMethodError with an internal error and keeps reading" do
+          @server.define_tool(name: "not_implemented") { |**| raise AbstractMethodError, "later" }
           frames = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"not_implemented\"}}\n" \
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
           input = StringIO.new(frames)

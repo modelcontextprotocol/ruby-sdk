@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "core_ext/abstract_method_error"
 require_relative "tool/annotations"
 require_relative "tool/input_schema"
 require_relative "tool/output_schema"
@@ -18,7 +19,7 @@ module MCP
       attr_reader :meta_value
 
       def call(*args, server_context: nil)
-        raise NotImplementedError, "Subclasses must implement call"
+        raise AbstractMethodError, "Subclasses must implement call"
       end
 
       def to_h

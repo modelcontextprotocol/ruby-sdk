@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "json_rpc_handler"
+require_relative "mcp/core_ext/abstract_method_error"
 require_relative "mcp/configuration"
 require_relative "mcp/protocol_deprecations"
 require_relative "mcp/string_utils"

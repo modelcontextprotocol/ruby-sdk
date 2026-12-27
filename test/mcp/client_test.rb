@@ -2515,7 +2515,7 @@ module MCP
     end
 
     def test_call_tool_with_cancellation_propagates_worker_exceptions
-      [NotImplementedError, LoadError, SystemStackError].each do |exception|
+      [AbstractMethodError, LoadError, SystemStackError].each do |exception|
         failure = exception.new("transport failure")
         transport = mock
         transport.expects(:send_request).raises(failure)

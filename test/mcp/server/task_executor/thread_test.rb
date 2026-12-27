@@ -57,7 +57,7 @@ module MCP
           executor.execute do
             threads << ::Thread.current
             gate.pop
-            raise NotImplementedError, "todo"
+            raise AbstractMethodError, "todo"
           end
           executor.execute { threads << ::Thread.current }
           gate << :go

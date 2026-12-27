@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../core_ext/abstract_method_error"
+
 module MCP
   class Server
     # Abstract base class for holding the live `Task` objects of this process (SEP-2663). What a server shares with
@@ -17,15 +19,15 @@ module MCP
     # @api private
     class TaskRegistry
       def save(task)
-        raise NotImplementedError, "Subclasses must implement save"
+        raise AbstractMethodError, "Subclasses must implement save"
       end
 
       def find(task_id)
-        raise NotImplementedError, "Subclasses must implement find"
+        raise AbstractMethodError, "Subclasses must implement find"
       end
 
       def delete(task_id)
-        raise NotImplementedError, "Subclasses must implement delete"
+        raise AbstractMethodError, "Subclasses must implement delete"
       end
 
       # Removes every task whose TTL has elapsed, whether or not it was ever looked up again, and returns the removed tasks.
@@ -34,14 +36,14 @@ module MCP
       #
       # @return [Array<Task>]
       def delete_expired
-        raise NotImplementedError, "Subclasses must implement delete_expired"
+        raise AbstractMethodError, "Subclasses must implement delete_expired"
       end
 
       # The number of tasks held, which `TaskManager` compares with its `max_tasks`.
       #
       # @return [Integer]
       def size
-        raise NotImplementedError, "Subclasses must implement size"
+        raise AbstractMethodError, "Subclasses must implement size"
       end
     end
   end

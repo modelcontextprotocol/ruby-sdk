@@ -1527,18 +1527,18 @@ module MCP
         ],
         configuration: configuration,
       )
-      server.define_tool(name: "not_implemented") { |**| raise NotImplementedError, "later" }
+      server.define_tool(name: "not_implemented") { |**| raise AbstractMethodError, "later" }
       server.define_tool(name: "missing_gem") { |**| raise LoadError, "cannot load such file -- missing" }
       server.define_tool(name: "too_deep") { |**| raise SystemStackError, "stack level too deep" }
-      server.define_custom_method(method_name: "custom/later") { |_params| raise NotImplementedError, "later" }
+      server.define_custom_method(method_name: "custom/later") { |_params| raise AbstractMethodError, "later" }
       requests = {
-        { method: "tools/call", params: { name: "without_a_block" } } => [NotImplementedError, "Internal error calling tool without_a_block"],
-        { method: "tools/call", params: { name: "not_implemented" } } => [NotImplementedError, "Internal error calling tool not_implemented"],
+        { method: "tools/call", params: { name: "without_a_block" } } => [AbstractMethodError, "Internal error calling tool without_a_block"],
+        { method: "tools/call", params: { name: "not_implemented" } } => [AbstractMethodError, "Internal error calling tool not_implemented"],
         { method: "tools/call", params: { name: "missing_gem" } } => [LoadError, "Internal error calling tool missing_gem"],
         { method: "tools/call", params: { name: "too_deep" } } => [SystemStackError, "Internal error calling tool too_deep"],
-        { method: "prompts/get", params: { name: "without_a_template" } } => [NotImplementedError, "Internal error handling prompts/get request"],
-        { method: "resources/read", params: { uri: "unimplemented://res" } } => [NotImplementedError, "Internal error handling resources/read request"],
-        { method: "custom/later", params: {} } => [NotImplementedError, "Internal error handling custom/later request"],
+        { method: "prompts/get", params: { name: "without_a_template" } } => [AbstractMethodError, "Internal error handling prompts/get request"],
+        { method: "resources/read", params: { uri: "unimplemented://res" } } => [AbstractMethodError, "Internal error handling resources/read request"],
+        { method: "custom/later", params: {} } => [AbstractMethodError, "Internal error handling custom/later request"],
       }
 
       requests.each_with_index do |(request, (exception_class, data)), index|

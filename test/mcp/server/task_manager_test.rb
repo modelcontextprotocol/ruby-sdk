@@ -125,7 +125,10 @@ module MCP
       end
 
       test "work that raises outside StandardError fails the task" do
-        [NotImplementedError.new("todo"), SystemStackError.new("stack level too deep")].each do |exception|
+        [
+          AbstractMethodError.new("Subclasses must implement call"),
+          SystemStackError.new("stack level too deep"),
+        ].each do |exception|
           task = @manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise exception }
 
           assert_equal Task::STATUS_FAILED, task.status
@@ -188,7 +191,7 @@ module MCP
       test "a reporter that raises outside StandardError does not unbalance the scheduled work" do
         manager = TaskManager.new(
           executor: TaskExecutor::Synchronous.new,
-          exception_reporter: ->(_exception, _context) { raise NotImplementedError, "no reporter" },
+          exception_reporter: ->(_exception, _context) { raise AbstractMethodError, "no reporter" },
         )
 
         task = manager.create_task(method: Methods::TOOLS_CALL) { |_task| raise "boom" }
@@ -395,7 +398,7 @@ module MCP
         seen = []
         manager.on_status_change do |_task|
           seen << [stale.map(&:cancelled?), manager.instance_variable_get(:@works).size]
-          raise NotImplementedError, "the subscriber is broken"
+          raise AbstractMethodError, "the subscriber is broken"
         end
         sleep 0.05
 

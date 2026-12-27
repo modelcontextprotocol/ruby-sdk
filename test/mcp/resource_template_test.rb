@@ -169,10 +169,10 @@ module MCP
       assert_nil subclass.mime_type
     end
 
-    test ".contents raises NotImplementedError unless implemented" do
+    test ".contents raises AbstractMethodError unless implemented" do
       template_class = Class.new(ResourceTemplate)
 
-      assert_raises(NotImplementedError) { template_class.contents(user_id: "42") }
+      assert_raises(AbstractMethodError) { template_class.contents(user_id: "42") }
     end
 
     test ".match_uri extracts a single template variable" do

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../../core_ext/abstract_method_error"
 require_relative "access_token"
 require_relative "errors"
 
@@ -25,7 +26,7 @@ module MCP
         # @return [AccessToken]
         # @raise [InvalidTokenError] when the token is invalid, expired, or not meant for this resource
         def verify(token)
-          raise NotImplementedError, "#{self.class.name}#verify is not implemented"
+          raise AbstractMethodError, "#{self.class.name}#verify is not implemented"
         end
 
         private
