@@ -3949,6 +3949,44 @@ module MCP
           assert_match(/private network/i, error.message)
         end
 
+        def test_run_does_not_contact_an_authorization_server_in_an_ipv4_translation_range
+          authorization_server = "https://[64:ff9b::a9fe:a9fe]"
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: @server_url, authorization_servers: [authorization_server]),
+          )
+          stub_request(:get, /64:ff9b::a9fe:a9fe/).to_return(status: 200, body: "{}")
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: ssrf_test_provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:get, /64:ff9b::a9fe:a9fe/)
+          assert_match(/IPv4 translation range/, error.message)
+        end
+
+        def test_run_does_not_take_a_server_in_an_ipv4_translation_range_for_one_on_a_private_network
+          server_url = "https://[64:ff9b::5db8:d822]/mcp"
+          prm_url = "https://[64:ff9b::5db8:d822]/.well-known/oauth-protected-resource/mcp"
+
+          ["https://169.254.169.254", "https://[64:ff9b::a9fe:a9fe]"].each do |authorization_server|
+            stub_request(:get, prm_url).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(resource: server_url, authorization_servers: [authorization_server]),
+            )
+            stub_request(:get, /oauth-authorization-server|openid-configuration/).to_return(status: 200, body: "{}")
+
+            error = assert_raises(Flow::AuthorizationError) do
+              Flow.new(provider: ssrf_test_provider).run!(server_url: server_url, resource_metadata_url: prm_url)
+            end
+
+            assert_not_requested(:get, /oauth-authorization-server|openid-configuration/)
+            assert_match(/is not on a private network/, error.message)
+          end
+        end
+
         def test_run_does_not_post_to_a_token_endpoint_on_a_private_address
           # The token endpoint receives the client credentials and the authorization code,
           # so an AS document that relocates it inside the client's network is a credential disclosure,
