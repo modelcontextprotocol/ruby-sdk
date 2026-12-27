@@ -23,7 +23,7 @@ module MCP
       # - **Communication Security check** (`secure_url?`): enforces "HTTPS only"
       #   for every OAuth-facing URL, with the loopback carve-out described in
       #   `secure_url?`'s comment.
-      # - **Destination checks** (`same_origin?`, `private_network_host?`):
+      # - **Destination checks** (`same_origin?`, `private_network_host?`, `ipv4_translation_host?`):
       #   answer *where* a URL points, which the scheme alone does not. `Flow` uses
       #   them to refuse server-supplied discovery URLs aimed at hosts the MCP server
       #   has no business steering the client toward.
@@ -49,6 +49,17 @@ module MCP
 
         # The `Bearer` challenge: at the start of the header or after a comma.
         WWW_AUTH_BEARER_PATTERN = /(?:\A|,)\s*Bearer(?:\s+|\z)/i.freeze
+
+        # Backing ranges for `ipv4_translation_host?`: IPv4-translated addresses, NAT64 with the well-known and
+        # the local-use prefix, Teredo, and 6to4.
+        IPV4_TRANSLATION_RANGES = [
+          IPAddr.new("::ffff:0:0:0/96"),
+          IPAddr.new("64:ff9b::/96"),
+          IPAddr.new("64:ff9b:1::/48"),
+          IPAddr.new("2001::/32"),
+          IPAddr.new("2002::/16"),
+        ].freeze
+        private_constant :IPV4_TRANSLATION_RANGES
 
         class << self
           # Parses a `WWW-Authenticate` header and returns the parameters of
@@ -259,6 +270,21 @@ module MCP
 
             ranges = address.ipv4? ? PRIVATE_IPV4_RANGES : PRIVATE_IPV6_RANGES
             ranges.any? { |range| range.include?(address) }
+          end
+
+          # Returns true when `host` is a literal in one of the IPv6 ranges that carry an IPv4 address, which a translator or
+          # a relay on the client's network may deliver to. The answer is the same whatever address it carries:
+          # where `64:ff9b:1::/48` holds it is up to that network, and no authorization server is expected to be addressed
+          # this way.
+          #
+          # Kept apart from `private_network_host?`, since such a literal does not say that its host is on a private network.
+          def ipv4_translation_host?(host)
+            return false if host.nil? || host.empty?
+
+            address = parse_ip_address(host.delete_prefix("[").delete_suffix("]"))
+            return false unless address
+
+            IPV4_TRANSLATION_RANGES.any? { |range| range.include?(address) }
           end
 
           # Returns true when `url` satisfies the structural requirements for

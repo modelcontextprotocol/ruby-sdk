@@ -679,6 +679,31 @@ module MCP
           refute(Discovery.private_network_host?("vault.corp.internal"))
         end
 
+        def test_ipv4_translation_host_recognizes_ipv6_ranges_that_carry_an_ipv4_address
+          # 169.254.169.254 as an IPv4-translated address, NAT64 (well-known and local-use prefix), 6to4 and Teredo write it.
+          assert(Discovery.ipv4_translation_host?("::ffff:0:169.254.169.254"))
+          assert(Discovery.ipv4_translation_host?("64:ff9b::a9fe:a9fe"))
+          assert(Discovery.ipv4_translation_host?("[64:FF9B::169.254.169.254]"))
+          assert(Discovery.ipv4_translation_host?("64:ff9b:1:fffe::a9fe:a9fe"))
+          assert(Discovery.ipv4_translation_host?("2002:a9fe:a9fe::1"))
+          assert(Discovery.ipv4_translation_host?("2001:0:5db8:d822:0:ffff:5601:5601"))
+
+          # A public IPv4 address in one of them makes no difference.
+          assert(Discovery.ipv4_translation_host?("64:ff9b::5db8:d822"))
+        end
+
+        def test_ipv4_translation_host_rejects_other_addresses_and_names
+          refute(Discovery.ipv4_translation_host?("64:ff9b::1:0:0"))
+          refute(Discovery.ipv4_translation_host?("64:ff9b:2::1"))
+          refute(Discovery.ipv4_translation_host?("2001:4860:4860::8888"))
+          refute(Discovery.ipv4_translation_host?("2003::1"))
+          refute(Discovery.ipv4_translation_host?("::ffff:93.184.216.34"))
+          refute(Discovery.ipv4_translation_host?("93.184.216.34"))
+          refute(Discovery.ipv4_translation_host?("srv.example.com"))
+          refute(Discovery.ipv4_translation_host?(nil))
+          refute(Discovery.ipv4_translation_host?(""))
+        end
+
         def test_client_id_metadata_document_url_accepts_https_with_path
           assert(Discovery.client_id_metadata_document_url?("https://app.example.com/client-metadata.json"))
           assert(Discovery.client_id_metadata_document_url?("https://app.example.com/path/to/cm"))
