@@ -92,6 +92,38 @@ module MCP
           end
         end
 
+        # A stream whose writes, once `hold_writes` was called, block until the test releases them and then succeed,
+        # so time can pass while a delivery is writing to this stream.
+        class HeldWriteStream < TestStream
+          def initialize
+            super
+            @held = false
+            @entered = Queue.new
+            @release = Queue.new
+          end
+
+          def hold_writes
+            @held = true
+          end
+
+          def write(data)
+            if @held
+              @entered << :writing
+              @release.pop
+            end
+
+            super
+          end
+
+          def wait_until_writing
+            @entered.pop
+          end
+
+          def release_write
+            @release << :go
+          end
+        end
+
         # The queues a test releases the parked keepalive threads with, and those threads; see `park_keepalive_sleeps`.
         KeepaliveParking = Struct.new(:wakeups, :threads)
 
@@ -820,6 +852,41 @@ module MCP
           assert_equal 1, stream.closes
           refute_includes stream.buffer, "tools/list_changed"
           assert_empty the_transport.instance_variable_get(:@listen_subscriptions)
+        end
+
+        test "a subscriptions/listen stream whose token expires while a delivery writes to the stream before it is closed, not written to" do
+          slow = HeldWriteStream.new
+          short_lived = TestStream.new
+          @verifier = StubVerifier.new(
+            "long-token" => access_token("long-token", subject: "alice", client_id: "client-a"),
+            "short-token" => access_token("short-token", subject: "bob", client_id: "client-b", expires_at: Time.now.to_i + 60),
+          )
+          the_transport = transport(listen_keepalive_interval: nil, max_stream_lifetime: nil, stream_write_timeout: nil)
+
+          { "long-token" => slow, "short-token" => short_lived }.each do |token, stream|
+            response = the_transport.handle_request(modern_rack_request(
+              modern_body("subscriptions/listen", { notifications: { toolsListChanged: true } }),
+              headers: { "HTTP_AUTHORIZATION" => "Bearer #{token}" },
+            ))
+            response[2].call(stream)
+          end
+          slow.hold_writes
+
+          delivery = Thread.new { the_transport.send_notification("notifications/tools/list_changed") }
+          slow.wait_until_writing
+
+          Time.stub(:now, Time.now + 61) do
+            slow.release_write
+            delivery.join
+          end
+
+          assert_includes slow.buffer, "tools/list_changed"
+          refute_includes short_lived.buffer, "tools/list_changed"
+          assert short_lived.closed?, "the listen stream was not closed at the write after its token expired"
+          assert_equal 1, short_lived.closes
+          assert_equal 1, the_transport.instance_variable_get(:@listen_subscriptions).size
+        ensure
+          slow.release_write
         end
 
         test "a GET stream whose token expired is closed at the next delivery ahead of the keepalive tick, and the session survives" do
