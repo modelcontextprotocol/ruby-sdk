@@ -628,6 +628,19 @@ module MCP
           refute(Discovery.private_network_host?("::ffff:93.184.216.34"))
         end
 
+        def test_private_network_host_blocks_translation_prefixes
+          hosts = [
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::5db8:d822",
+            "64:ff9b:1:fffe::a9fe:a9fe",
+            "2002:5db8:d822::1",
+            "2001:0:5db8:d822::1",
+            "::ffff:0:169.254.169.254",
+          ]
+
+          hosts.each { |host| assert(Discovery.private_network_host?(host), host) }
+        end
+
         def test_private_network_host_refuses_non_canonical_ipv4_spellings
           # `inet_aton` accepts forms `IPAddr` rejects, and the resolver reaches the same
           # interfaces through them: `2130706433` and `127.1` are 127.0.0.1, and

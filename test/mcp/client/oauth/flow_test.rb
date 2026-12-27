@@ -3928,6 +3928,27 @@ module MCP
           assert_match(/private network/i, error.message)
         end
 
+        def test_run_does_not_contact_an_authorization_server_in_local_use_translation_prefix
+          authorization_server = "https://[64:ff9b:1:fffe::a9fe:a9fe]"
+          metadata_url = "#{authorization_server}/.well-known/oauth-authorization-server"
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              resource: @server_url,
+              authorization_servers: [authorization_server],
+            ),
+          )
+          stub_request(:get, metadata_url).to_return(status: 200, body: "{}")
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: ssrf_test_provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_not_requested(:get, metadata_url)
+          assert_match(/private network/i, error.message)
+        end
+
         def test_run_does_not_contact_an_authorization_server_spelled_as_a_packed_integer
           # `0xa9fea9fe` is 169.254.169.254 written for `inet_aton`. The connection resolves it to
           # the same address, so the previous test's protection has to survive the rewrite.

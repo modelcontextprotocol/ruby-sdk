@@ -462,6 +462,12 @@ module MCP
           ].freeze
           PRIVATE_IPV6_RANGES = [
             IPAddr.new("::/96"),
+            # Translation prefixes are refused as whole ranges, whatever IPv4 address they carry.
+            IPAddr.new("64:ff9b::/96"),
+            IPAddr.new("64:ff9b:1::/48"),
+            IPAddr.new("2002::/16"),
+            IPAddr.new("2001::/32"),
+            IPAddr.new("::ffff:0:0:0/96"),
             IPAddr.new("fc00::/7"),
             IPAddr.new("fe80::/10"),
           ].freeze
