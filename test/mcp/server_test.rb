@@ -3689,6 +3689,14 @@ module MCP
       assert_equal({ content: { "response" => "success" }, isError: false }, response[:result])
     end
 
+    test "#define_tool includes icons in the listed tool" do
+      @server.define_tool(name: "with_icons", icons: [{ src: "https://example.com/icon.png", mimeType: "image/png" }]) {}
+      response = @server.handle({ jsonrpc: "2.0", method: "tools/list", id: 1 })
+      tools = response.fetch(:result).fetch(:tools).to_h { |tool| [tool[:name], tool] }
+
+      assert_equal([{ mimeType: "image/png", src: "https://example.com/icon.png" }], tools.fetch("with_icons").fetch(:icons))
+    end
+
     test "#define_tool preserves the registered tool after a duplicate definition" do
       server = Server.new(name: "test")
       server.define_tool(name: "example", description: "original") { Tool::Response.new("original") }
@@ -3751,6 +3759,14 @@ module MCP
 
       assert_equal({ category: "example" }, prompts.fetch("annotated").fetch(:_meta))
       refute(prompts.fetch("test_prompt").key?(:_meta))
+    end
+
+    test "#define_prompt includes icons in the listed prompt" do
+      @server.define_prompt(name: "with_icons", icons: [{ src: "https://example.com/icon.png", mimeType: "image/png" }]) {}
+      response = @server.handle({ jsonrpc: "2.0", method: "prompts/list", id: 1 })
+      prompts = response.fetch(:result).fetch(:prompts).to_h { |prompt| [prompt[:name], prompt] }
+
+      assert_equal([{ mimeType: "image/png", src: "https://example.com/icon.png" }], prompts.fetch("with_icons").fetch(:icons))
     end
 
     test "#define_prompt adds a tool to the server" do
