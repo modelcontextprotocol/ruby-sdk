@@ -1628,14 +1628,15 @@ module MCP
         end
 
         reason = if gave_up_waiting
-          "the reconnection delay it asked for would exceed the #{@max_reconnection_wait} second reconnection budget"
+          "the reconnection delay would exceed the #{@max_reconnection_wait} second reconnection budget"
         else
           "#{MAX_RECONNECTION_ATTEMPTS} reconnection attempts"
         end
+        ending = error ? "The SSE stream ended" : "Server closed the SSE stream"
 
         raise(
           RequestHandlerError.new(
-            "Server closed the SSE stream without a response for #{method} after #{reason}",
+            "#{ending} without a response for #{method} after #{reason}",
             { method: method, params: params },
             error_type: :internal_error,
             original_error: error,

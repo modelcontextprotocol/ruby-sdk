@@ -1419,10 +1419,41 @@ module MCP
           client.send_request(request: request)
         end
 
-        assert_includes(error.message, "after 2 reconnection attempts")
+        assert_equal(
+          "Server closed the SSE stream without a response for tools/call after 2 reconnection attempts",
+          error.message,
+        )
         assert_equal(:internal_error, error.error_type)
         assert_requested(first_get)
         assert_requested(second_get)
+      end
+
+      def test_send_request_does_not_say_that_the_server_closed_a_stream_that_a_failure_ended
+        [
+          [10, 300, "2 reconnection attempts"],
+          [300, 0.5, "the reconnection delay would exceed the 0.5 second reconnection budget"],
+        ].each do |retry_ms, budget, reason|
+          WebMock.reset!
+          failing_client = HTTP.new(url: url, max_reconnection_wait: budget)
+          stub_reconnection_with_retry(retry_ms)
+          stub_request(:get, url).to_raise(Errno::ECONNREFUSED)
+
+          error = assert_raises(RequestHandlerError) { failing_client.send_request(request: reconnection_request) }
+
+          assert_equal("The SSE stream ended without a response for tools/call after #{reason}", error.message)
+          assert_kind_of(Faraday::ConnectionFailed, error.original_error)
+        end
+      end
+
+      def test_send_request_keeps_the_failure_of_an_attempt_when_the_server_closes_the_stream_of_a_later_one
+        stub_reconnection_with_retry(10)
+        closed = { status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "id: event-2\nretry: 10\ndata:\n\n" }
+        stub_request(:get, url).to_raise(Errno::ECONNREFUSED).then.to_return(closed)
+
+        error = assert_raises(RequestHandlerError) { client.send_request(request: reconnection_request) }
+
+        assert_equal("The SSE stream ended without a response for tools/call after 2 reconnection attempts", error.message)
+        assert_kind_of(Faraday::ConnectionFailed, error.original_error)
       end
 
       def test_send_request_resumes_a_stream_whose_connection_drops_after_a_priming_event
