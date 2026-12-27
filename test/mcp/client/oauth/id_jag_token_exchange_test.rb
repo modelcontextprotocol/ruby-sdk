@@ -263,6 +263,19 @@ module MCP
           assert_match(/Failed to parse/, error.message)
         end
 
+        def test_request_does_not_quote_a_response_that_is_not_json
+          stub_request(:post, @token_endpoint).to_return(
+            status: 200,
+            body: %({"issued_token_type":"#{IDJAGTokenExchange::ID_JAG_TOKEN_TYPE}","access_token":issued-marker-assertion}),
+          )
+
+          error = assert_raises(IDJAGTokenExchange::ExchangeError) { request_exchange }
+
+          assert_equal("Failed to parse token exchange response: the body is not valid JSON.", error.message)
+          assert_nil(error.cause)
+          refute_includes(error.full_message, "issued-marker-assertion")
+        end
+
         def test_request_raises_on_non_object_json_response
           stub_request(:post, @token_endpoint).to_return(status: 200, body: "[]")
 

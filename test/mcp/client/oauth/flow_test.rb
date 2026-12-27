@@ -4955,6 +4955,38 @@ module MCP
           end
         end
 
+        def test_run_does_not_quote_a_token_response_that_is_not_json
+          stub_request(:post, "#{@auth_base}/token").to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: '{"access_token":issued-marker-token,"token_type":"Bearer"}',
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: client_credentials_provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_equal("Failed to parse token endpoint response: the body is not valid JSON.", error.message)
+          assert_nil(error.cause)
+          refute_includes(error.full_message, "issued-marker-token")
+        end
+
+        def test_run_does_not_quote_a_registration_response_that_is_not_json
+          stub_request(:post, "#{@auth_base}/register").to_return(
+            status: 201,
+            headers: { "Content-Type" => "application/json" },
+            body: '{"client_id":"test-client","client_secret":issued-marker-secret}',
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: ssrf_test_provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_equal("Failed to parse dynamic client registration response: the body is not valid JSON.", error.message)
+          assert_nil(error.cause)
+          refute_includes(error.full_message, "issued-marker-secret")
+        end
+
         def test_token_endpoint_errors_ignore_non_string_and_empty_fields
           [nil, 42, true, [], { secret: "hidden" }, "", " \r\n\t"].each do |value|
             error = refresh_token_endpoint_error(JSON.generate(error: value, error_description: value))
