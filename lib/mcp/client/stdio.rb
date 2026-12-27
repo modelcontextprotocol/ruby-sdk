@@ -43,8 +43,11 @@ module MCP
         SYSTEMDRIVE SYSTEMROOT TEMP USERNAME USERPROFILE GEM_HOME GEM_PATH
       ].freeze
 
+      LOCALE_ENV_VARS = %w[LANG LC_ALL LC_CTYPE].freeze
+      private_constant :LOCALE_ENV_VARS
+
       # Inherited Unix environment, including RubyGems paths.
-      UNIX_INHERITED_ENV_VARS = %w[HOME LOGNAME PATH SHELL TERM USER GEM_HOME GEM_PATH].freeze
+      UNIX_INHERITED_ENV_VARS = [*%w[HOME LOGNAME PATH SHELL TERM USER GEM_HOME GEM_PATH], *LOCALE_ENV_VARS].freeze
 
       DEFAULT_INHERITED_ENV_VARS = Gem.win_platform? ? WINDOWS_INHERITED_ENV_VARS : UNIX_INHERITED_ENV_VARS
 
@@ -197,7 +200,7 @@ module MCP
       def start
         raise "MCP::Client::Stdio already started" if @started
 
-        spawn_env = DEFAULT_INHERITED_ENV_VARS.to_h { |key| [key, ENV[key]] }.compact.merge(@env || {})
+        spawn_env = inherited_env_vars.to_h { |key| [key, ENV[key]] }.compact.merge(@env || {})
         @stdin, @stdout, @stderr, @wait_thread = Open3.popen3(spawn_env, @command, *@args, unsetenv_others: !@inherit_env)
         @stdout.set_encoding("UTF-8")
         @read_buffer = String.new(encoding: Encoding::BINARY)
@@ -524,6 +527,12 @@ module MCP
         end
 
         pending.response
+      end
+
+      def inherited_env_vars
+        return DEFAULT_INHERITED_ENV_VARS if LOCALE_ENV_VARS.none? { |name| @env&.key?(name) }
+
+        DEFAULT_INHERITED_ENV_VARS - LOCALE_ENV_VARS
       end
 
       # Waits until no other thread reads `@stdout`, and returns true once the caller is the one that does.

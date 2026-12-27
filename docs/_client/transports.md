@@ -32,7 +32,8 @@ Use the `MCP::Client::Stdio` transport to interact with MCP servers running as s
 
 By default, the server inherits only these variables that are present in the parent environment:
 
-- Unix: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `GEM_HOME`, `GEM_PATH`.
+- Unix: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `GEM_HOME`, `GEM_PATH`,
+  and `LANG`, `LC_ALL`, `LC_CTYPE` unless `env:` sets one of these three.
 - Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PATHEXT`,
   `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`,
   `GEM_HOME`, `GEM_PATH`.
