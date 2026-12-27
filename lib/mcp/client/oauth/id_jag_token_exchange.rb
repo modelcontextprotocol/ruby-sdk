@@ -22,6 +22,10 @@ module MCP
         GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
         ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token"
         ID_JAG_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id-jag"
+        REPORTED_TOKEN_TYPES = ["access_token", "refresh_token", "id_token", "saml1", "saml2", "jwt"].map do |name|
+          "urn:ietf:params:oauth:token-type:#{name}"
+        end.freeze
+        private_constant :REPORTED_TOKEN_TYPES
 
         class << self
           # Exchanges `id_token` for an ID-JAG at the IdP's token endpoint and returns the assertion string.
@@ -98,7 +102,7 @@ module MCP
             unless issued_token_type == ID_JAG_TOKEN_TYPE
               raise ExchangeError,
                 "Token exchange did not issue an ID-JAG " \
-                  "(expected issued_token_type #{ID_JAG_TOKEN_TYPE.inspect}, got #{issued_token_type.inspect})."
+                  "(expected issued_token_type #{ID_JAG_TOKEN_TYPE.inspect}, got #{reported_token_type(issued_token_type)})."
             end
 
             assertion = parsed["access_token"]
@@ -107,6 +111,13 @@ module MCP
             end
 
             assertion
+          end
+
+          def reported_token_type(value)
+            return "none" if value.nil?
+            return value.inspect if REPORTED_TOKEN_TYPES.include?(value)
+
+            "a value of class #{value.class}, withheld"
           end
 
           # `Accept-Encoding` is deliberately left unset, for the same reason as `Flow.build_http_client`:

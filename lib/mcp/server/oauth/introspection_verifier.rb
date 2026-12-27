@@ -134,7 +134,7 @@ module MCP
 
           parsed
         rescue JSON::ParserError
-          raise IntrospectionError, "Introspection endpoint returned invalid JSON"
+          raise IntrospectionError, "Introspection endpoint returned invalid JSON", cause: nil
         end
 
         # RFC 6749 Section 2.3.1: the client id and secret are form-urlencoded before being joined and base64-encoded,

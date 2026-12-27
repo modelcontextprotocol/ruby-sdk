@@ -230,6 +230,16 @@ module MCP
           assert_raises(IntrospectionVerifier::IntrospectionError) { verifier.verify("opaque-token") }
         end
 
+        def test_invalid_json_is_not_quoted_through_the_cause_of_the_error
+          stub_request(:post, ENDPOINT).to_return(status: 200, body: '{"active":true,"username":marker-user-name}')
+
+          error = assert_raises(IntrospectionVerifier::IntrospectionError) { verifier.verify("opaque-token") }
+
+          assert_equal("Introspection endpoint returned invalid JSON", error.message)
+          assert_nil(error.cause)
+          refute_includes(error.full_message, "marker-user-name")
+        end
+
         def test_rejects_non_object_json_response
           stub_request(:post, ENDPOINT).to_return(status: 200, body: "[]")
 
