@@ -1017,9 +1017,8 @@ module MCP
 
           info = begin
             JSON.parse(response_body_string(response))
-          rescue JSON::ParserError => e
-            raise AuthorizationError,
-              "Failed to parse dynamic client registration response: #{e.message}."
+          rescue JSON::ParserError
+            raise AuthorizationError, "Failed to parse dynamic client registration response: the body is not valid JSON.", cause: nil
           end
 
           unless info.is_a?(Hash) && client_info_required_value(info, "client_id")
@@ -1656,8 +1655,8 @@ module MCP
 
           parsed = begin
             JSON.parse(response_body_string(response))
-          rescue JSON::ParserError => e
-            raise AuthorizationError, "Failed to parse token endpoint response: #{e.message}."
+          rescue JSON::ParserError
+            raise AuthorizationError, "Failed to parse token endpoint response: the body is not valid JSON.", cause: nil
           end
 
           # Token responses MUST be a JSON object per RFC 6749 §5.1. Anything

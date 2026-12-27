@@ -83,8 +83,8 @@ module MCP
             body = response.body.is_a?(String) ? response.body : response.body.to_s
             parsed = begin
               JSON.parse(body)
-            rescue JSON::ParserError => e
-              raise ExchangeError, "Failed to parse token exchange response: #{e.message}."
+            rescue JSON::ParserError
+              raise ExchangeError, "Failed to parse token exchange response: the body is not valid JSON.", cause: nil
             end
 
             unless parsed.is_a?(Hash)
