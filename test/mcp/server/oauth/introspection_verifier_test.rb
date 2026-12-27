@@ -306,6 +306,32 @@ module MCP
           assert_equal("opaque-token", verifier.verify("opaque-token").token)
         end
 
+        def test_passes_unbracketed_hostname_to_net_http_for_ipv6_loopback_endpoint
+          verifier = IntrospectionVerifier.new(
+            introspection_endpoint: "http://[::1]:9000/introspect",
+            client_auth_method: :none,
+            resource_metadata: METADATA,
+          )
+
+          observed_address = nil
+          original_start = Net::HTTP.method(:start)
+
+          stub_request(:post, "http://[::1]:9000/introspect").to_return(
+            status: 200,
+            body: JSON.generate("active" => true, "aud" => AUDIENCE),
+            headers: { "Content-Type" => "application/json" },
+          )
+
+          Net::HTTP.stub(:start, lambda { |address, *args, **kwargs, &block|
+            observed_address = address
+            original_start.call(address, *args, **kwargs, &block)
+          }) do
+            assert_equal("opaque-token", verifier.verify("opaque-token").token)
+          end
+
+          assert_equal("::1", observed_address)
+        end
+
         def test_rejects_unknown_client_auth_method
           error = assert_raises(ArgumentError) do
             IntrospectionVerifier.new(introspection_endpoint: ENDPOINT, client_id: "c", client_auth_method: :jwt, resource_metadata: METADATA)

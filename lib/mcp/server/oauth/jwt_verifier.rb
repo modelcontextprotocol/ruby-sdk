@@ -314,7 +314,7 @@ module MCP
           request = Net::HTTP::Get.new(uri.request_uri, { "Accept" => "application/json" })
           body = "".dup
 
-          Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: @open_timeout, read_timeout: @read_timeout) do |http|
+          Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https", open_timeout: @open_timeout, read_timeout: @read_timeout) do |http|
             http.request(request) do |response|
               unless response.is_a?(Net::HTTPOK)
                 raise JWKSFetchError, "JWKS endpoint responded with status #{response.code}"
