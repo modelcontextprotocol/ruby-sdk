@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-# Runs `npx @modelcontextprotocol/conformance@alpha client` against the conformance client script.
+# Runs the referee's `client` command against the conformance client script.
 require "English"
+require_relative "referee"
 
 module Conformance
   class ClientRunner
@@ -30,7 +31,7 @@ module Conformance
       npx_command = [
         "npx",
         "--yes",
-        "@modelcontextprotocol/conformance@alpha",
+        REFEREE_PACKAGE,
         "client",
         "--command",
         "bundle exec ruby #{client_script}",

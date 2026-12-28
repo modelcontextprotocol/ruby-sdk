@@ -17,8 +17,15 @@ bundle exec rake conformance:test
 
 Runs both server and client conformance tests in sequence. Server conformance starts the conformance server and tests it.
 Client conformance spawns test servers for each scenario and invokes `conformance/client.rb` against them.
-By default both legs select every scenario the referee ships (`--suite all`), the extension-tagged ones included,
-so the Skills server and client implementations are checked; `SCENARIO` and `REQUIREMENTS` below replace that selection.
+By default both legs run the referee's `--suite all`, the extension-tagged scenarios included,
+so the Skills server and client implementations are checked. Without `--spec-version` the referee selects
+only the scenarios of the latest spec release (2026-07-28), so the task then runs both legs again
+at each older spec version listed in `Conformance::OLDER_SPEC_VERSIONS` (`conformance/referee.rb`),
+which covers the scenarios that exist only for older lifecycles and checks the others at each of those versions.
+The task stops at the first run that fails.
+`SCENARIO`, `SPEC_VERSION` and `REQUIREMENTS` below replace that selection with a single run.
+A `SCENARIO` alone runs at the latest spec release where the scenario applies there,
+so reproducing a failure of an older run takes `SPEC_VERSION` as well.
 Scenarios listed in `expected_failures.yml`, which cover the areas the SDK does not implement,
 are allowed to fail without affecting the exit code; the referee flags an entry as stale once its scenario passes.
 
@@ -28,7 +35,7 @@ are allowed to fail without affecting the exit code; the referee flags an entry 
 |----------------|------------------------------------------------------------------------------|---------|
 | `PORT`         | Server port (server conformance only)                                        | `9292`  |
 | `SCENARIO`     | Run a single scenario by name                                                | (all)   |
-| `SPEC_VERSION` | Filter scenarios by spec version                                             | (all)   |
+| `SPEC_VERSION` | Run only the scenarios of one spec version (e.g. `2025-11-25`)               | (each)  |
 | `REQUIREMENTS` | Run a spec revision's frozen requirement set at that revision's wire version | (off)   |
 | `VERBOSE`      | Show raw JSON output when set                                                | (off)   |
 
@@ -57,14 +64,15 @@ bundle exec rake conformance:server PORT=3000
 bundle exec rake conformance:server
 
 # Terminal 2: run all scenarios
-npx @modelcontextprotocol/conformance@alpha server --url http://localhost:9292/mcp --suite all
+npx @modelcontextprotocol/conformance@0.2.0 server --url http://localhost:9292/mcp --suite all
 
 # Terminal 2: run a single scenario
-npx @modelcontextprotocol/conformance@alpha server --url http://localhost:9292/mcp --scenario ping
+npx @modelcontextprotocol/conformance@0.2.0 server --url http://localhost:9292/mcp --scenario ping
 ```
 
 Keeps the server alive between test runs, which avoids the startup overhead when iterating
 on a single scenario. Stop the server with Ctrl+C when done.
+The version in these commands is the one `Conformance::REFEREE_PACKAGE` (`conformance/referee.rb`) gives the rake tasks.
 
 ### List available scenarios
 
@@ -73,6 +81,17 @@ bundle exec rake conformance:list
 ```
 
 Prints all scenario names that can be passed to `SCENARIO`.
+
+### Update the conformance suite
+
+The version of the conformance package is `Conformance::REFEREE_PACKAGE` in `conformance/referee.rb`. When it changes:
+
+- Check which spec release a suite run without `--spec-version` targets
+  (`npx @modelcontextprotocol/conformance@<version> server --help`).
+  A release that the default run no longer covers goes into `Conformance::OLDER_SPEC_VERSIONS`:
+  the scenarios of a release that no run covers stop running, and nothing fails.
+- Run `bundle exec rake conformance:test` and compare the scenarios each run lists with those of the version before.
+- Read the release notes for checks that became stricter, and review `expected_failures.yml`.
 
 ## SDK Tier Report
 
@@ -100,6 +119,7 @@ submissions.
 
 ```
 conformance/
+  referee.rb             # Version of the conformance package and the spec versions a default run covers
   server.rb              # Conformance server (Rack + Puma, default port 9292)
   server_runner.rb       # Starts the server, runs npx conformance server, exits with result code
   client.rb              # Conformance client (invoked by npx conformance client)

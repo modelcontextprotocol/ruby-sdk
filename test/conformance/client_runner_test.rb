@@ -15,7 +15,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "client",
           "--command",
           "bundle exec ruby #{CLIENT_SCRIPT}",
@@ -35,7 +35,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "client",
           "--command",
           "bundle exec ruby #{CLIENT_SCRIPT}",
@@ -55,7 +55,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "client",
           "--command",
           "bundle exec ruby #{CLIENT_SCRIPT}",

@@ -14,7 +14,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "server",
           "--url",
           "http://localhost:#{Server::DEFAULT_PORT}/mcp",
@@ -34,7 +34,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "server",
           "--url",
           "http://localhost:#{Server::DEFAULT_PORT}/mcp",
@@ -54,7 +54,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "server",
           "--url",
           "http://localhost:#{Server::DEFAULT_PORT}/mcp",
@@ -76,7 +76,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "server",
           "--url",
           "http://localhost:#{Server::DEFAULT_PORT}/mcp",
@@ -98,7 +98,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "server",
           "--url",
           "http://localhost:#{Server::DEFAULT_PORT}/mcp",
@@ -135,7 +135,7 @@ module Conformance
         [
           "npx",
           "--yes",
-          "@modelcontextprotocol/conformance@alpha",
+          "@modelcontextprotocol/conformance@0.2.0",
           "server",
           "--url",
           "http://localhost:#{Server::DEFAULT_PORT}/mcp",
