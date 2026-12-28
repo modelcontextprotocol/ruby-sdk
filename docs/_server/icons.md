@@ -39,7 +39,8 @@ icons = [{ src: "https://example.com/icon.png", mimeType: "image/png", sizes: ["
 ## Attaching Icons
 
 - `MCP::Server.new(icons: [...])` advertises the icons in `serverInfo`
-- Tools and prompts take `icons [...]` in a class definition, or `icons:` on `MCP::Tool.define` and `MCP::Prompt.define`
+- Tools and prompts take `icons [...]` in a class definition, `icons:` on `MCP::Tool.define` and `MCP::Prompt.define`,
+  and `icons:` on `MCP::Server#define_tool` and `MCP::Server#define_prompt`
 - Resources and resource templates take `icons [...]` in a class definition, `icons:` on `define`, `icons:` on `MCP::Resource.new`
   and `MCP::ResourceTemplate.new`, and `icons:` on `MCP::Server#define_resource` and `MCP::Server#define_resource_template`
 

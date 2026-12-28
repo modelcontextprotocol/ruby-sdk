@@ -387,8 +387,8 @@ module MCP
       end
     end
 
-    def define_tool(name: nil, title: nil, description: nil, input_schema: nil, output_schema: nil, annotations: nil, meta: nil, &block)
-      tool = Tool.define(name: name, title: title, description: description, input_schema: input_schema, output_schema: output_schema, annotations: annotations, meta: meta, &block)
+    def define_tool(name: nil, title: nil, description: nil, icons: [], input_schema: nil, output_schema: nil, annotations: nil, meta: nil, &block)
+      tool = Tool.define(name: name, title: title, description: description, icons: icons, input_schema: input_schema, output_schema: output_schema, annotations: annotations, meta: meta, &block)
       tool_name = tool.name_value
 
       raise ToolNotUnique, [tool_name] if @tools.key?(tool_name)
@@ -398,8 +398,8 @@ module MCP
       nil
     end
 
-    def define_prompt(name: nil, title: nil, description: nil, arguments: [], meta: nil, &block)
-      prompt = Prompt.define(name: name, title: title, description: description, arguments: arguments, meta: meta, &block)
+    def define_prompt(name: nil, title: nil, description: nil, icons: [], arguments: [], meta: nil, &block)
+      prompt = Prompt.define(name: name, title: title, description: description, icons: icons, arguments: arguments, meta: meta, &block)
       prompt_name = prompt.name_value
 
       validate!(prompts: @prompts.merge(prompt_name => prompt))
