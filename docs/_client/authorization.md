@@ -439,10 +439,11 @@ Both checks run before the request is sent, and neither is configurable.
 - The PRM `authorization_servers` entry and the `authorization_endpoint`, `token_endpoint`, and `registration_endpoint` from Authorization Server metadata must not be
   IP literals in a private, loopback, link-local, or unique-local range, per the SSRF precaution in [RFC 9728 Section 7.7](https://www.rfc-editor.org/rfc/rfc9728#section-7.7).
   The blocked ranges are `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::/96`, `fc00::/7`,
-  and `fe80::/10`, along with the IPv4-mapped IPv6 spellings of each and the `localhost` name.
-  Also blocked are the IPv6 ranges that carry an IPv4 address, whatever address they carry: `::ffff:0:0:0/96` (IPv4-translated),
-  `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), `2001::/32` (Teredo), and `2002::/16` (6to4).
-- That range check is skipped when the MCP server URL you configured is itself on such an address, but not when it is in one of the ranges that carry an IPv4 address.
+  and `fe80::/10`, along with the IPv4-mapped IPv6 spellings of each, and `localhost` and `localhost.localdomain` with every name under them (such as `app.localhost`).
+  Also blocked are special-purpose ranges where no authorization server is expected to be published: `192.0.0.0/24`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`,
+  `2001::/23` (Teredo among them), `fec0::/10`, `ff00::/8`, and the IPv6 ranges that carry an IPv4 address, whatever address they carry: `::ffff:0:0:0/96` (IPv4-translated),
+  `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), and `2002::/16` (6to4).
+- That range check is skipped when the MCP server URL you configured has one of these names or is itself on a private address, but not when it is in one of the special-purpose ranges.
   Pointing the client at a private network is a deliberate act,
   and the authorization server for it usually lives on the same network, so `http://localhost` development and deployments that never leave a corporate network keep working.
 

@@ -935,11 +935,11 @@ module MCP
         end
 
         def ensure_routable_destination!(url, label:, server_url:)
-          return unless private_network_url?(url) || ipv4_translation_url?(url)
+          return unless private_network_url?(url) || special_purpose_url?(url)
           return if private_network_url?(server_url)
 
           raise AuthorizationError,
-            "#{label} #{sanitized_url(url).inspect} points into a private network or IPv4 translation range, " \
+            "#{label} #{sanitized_url(url).inspect} points into a private network or special-purpose range, " \
               "and the MCP server at #{sanitized_url(server_url).inspect} is not on a private network; refusing to contact it."
         end
 
@@ -961,8 +961,8 @@ module MCP
           false
         end
 
-        def ipv4_translation_url?(url)
-          Discovery.ipv4_translation_host?(URI.parse(url.to_s).host)
+        def special_purpose_url?(url)
+          Discovery.special_purpose_host?(URI.parse(url.to_s).host)
         rescue URI::InvalidURIError
           false
         end

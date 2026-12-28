@@ -3949,7 +3949,7 @@ module MCP
           assert_match(/private network/i, error.message)
         end
 
-        def test_run_does_not_contact_an_authorization_server_in_an_ipv4_translation_range
+        def test_run_does_not_contact_an_authorization_server_in_a_special_purpose_range
           authorization_server = "https://[64:ff9b::a9fe:a9fe]"
           stub_request(:get, @prm_url).to_return(
             status: 200,
@@ -3963,14 +3963,16 @@ module MCP
           end
 
           assert_not_requested(:get, /64:ff9b::a9fe:a9fe/)
-          assert_match(/IPv4 translation range/, error.message)
+          assert_match(/special-purpose range/, error.message)
         end
 
-        def test_run_does_not_take_a_server_in_an_ipv4_translation_range_for_one_on_a_private_network
-          server_url = "https://[64:ff9b::5db8:d822]/mcp"
-          prm_url = "https://[64:ff9b::5db8:d822]/.well-known/oauth-protected-resource/mcp"
+        def test_run_does_not_take_a_server_in_a_special_purpose_range_for_one_on_a_private_network
+          servers = ["https://[64:ff9b::5db8:d822]", "https://198.18.0.1"]
+          authorization_servers = ["https://169.254.169.254", "https://[64:ff9b::a9fe:a9fe]"]
 
-          ["https://169.254.169.254", "https://[64:ff9b::a9fe:a9fe]"].each do |authorization_server|
+          servers.product(authorization_servers).each do |server, authorization_server|
+            server_url = "#{server}/mcp"
+            prm_url = "#{server}/.well-known/oauth-protected-resource/mcp"
             stub_request(:get, prm_url).to_return(
               status: 200,
               headers: { "Content-Type" => "application/json" },
@@ -4033,6 +4035,49 @@ module MCP
           end
 
           assert_not_requested(:post, "https://192.168.1.1/register")
+        end
+
+        def test_run_does_not_post_to_a_token_endpoint_named_under_localhost
+          # A local development service commonly holds a certificate for `*.localhost`, so such a request can arrive.
+          ["https://dev.localhost:8443/token", "https://localhost.:8443/token"].each do |token_endpoint|
+            stub_request(:get, @as_metadata_url).to_return(
+              status: 200,
+              headers: { "Content-Type" => "application/json" },
+              body: JSON.generate(
+                issuer: @auth_base,
+                authorization_endpoint: "#{@auth_base}/authorize",
+                token_endpoint: token_endpoint,
+                registration_endpoint: "#{@auth_base}/register",
+                code_challenge_methods_supported: ["S256"],
+                token_endpoint_auth_methods_supported: ["none"],
+              ),
+            )
+            stub_request(:post, token_endpoint).to_return(status: 200, body: "{}")
+
+            error = assert_raises(Flow::AuthorizationError) do
+              Flow.new(provider: ssrf_test_provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_not_requested(:post, token_endpoint)
+            assert_match(/private network/i, error.message, token_endpoint)
+          end
+        end
+
+        def test_run_contacts_a_private_authorization_server_when_the_mcp_server_is_named_under_localhost
+          server_url = "https://app.localhost:8443/mcp"
+          prm_url = "https://app.localhost:8443/.well-known/oauth-protected-resource/mcp"
+          stub_request(:get, prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: server_url, authorization_servers: ["https://127.0.0.1:9443"]),
+          )
+          stub_request(:get, %r{\Ahttps://127\.0\.0\.1:9443/}).to_return(status: 404)
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: ssrf_test_provider).run!(server_url: server_url, resource_metadata_url: prm_url)
+          end
+
+          assert_requested(:get, "https://127.0.0.1:9443/.well-known/oauth-authorization-server")
         end
 
         def test_run_allows_a_private_authorization_server_when_the_mcp_server_is_also_private
