@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
-# Starts the conformance server and runs `npx @modelcontextprotocol/conformance@alpha` against it.
+# Starts the conformance server and runs the referee against it.
 require "English"
 require "net/http"
+require_relative "referee"
 require_relative "server"
 
 module Conformance
@@ -41,7 +42,7 @@ module Conformance
     def build_command
       expected_failures_yml = File.expand_path("expected_failures.yml", __dir__)
 
-      npx_command = ["npx", "--yes", "@modelcontextprotocol/conformance@alpha", "server", "--url", "http://localhost:#{@port}/mcp"]
+      npx_command = ["npx", "--yes", REFEREE_PACKAGE, "server", "--url", "http://localhost:#{@port}/mcp"]
       # A requirement set already fixes which scenarios run, so it replaces the suite selection.
       # The referee's default `active` suite leaves out the extension-tagged scenarios (Skills, Tasks), which `all` selects,
       # as the client leg does; the areas the SDK does not implement are listed in expected_failures.yml.

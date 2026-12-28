@@ -35,16 +35,20 @@ namespace :conformance do
     options[:requirements] = ENV["REQUIREMENTS"] if ENV["REQUIREMENTS"]
     options[:verbose] = true if ENV["VERBOSE"]
 
-    Conformance::ServerRunner.new(**options).run
-    Conformance::ClientRunner.new(**options.reject { |key, _value| key == :port }).run
+    Conformance.runs(options).each do |run_options|
+      Conformance::ServerRunner.new(**run_options).run
+      Conformance::ClientRunner.new(**run_options.reject { |key, _value| key == :port }).run
+    end
   end
 
   desc "List available conformance scenarios"
   task :list do |t|
     next unless npx_available?(t.name)
 
-    system("npx", "--yes", "@modelcontextprotocol/conformance", "list", "--server")
-    system("npx", "--yes", "@modelcontextprotocol/conformance", "list", "--client")
+    require_relative "conformance/referee"
+
+    system("npx", "--yes", Conformance::REFEREE_PACKAGE, "list", "--server")
+    system("npx", "--yes", Conformance::REFEREE_PACKAGE, "list", "--client")
   end
 
   desc "Start the conformance server (PORT)"
