@@ -347,7 +347,7 @@ module MCP
             @transport.instance_variable_set(:@open, true)
 
             # Send response from client in a thread.
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
               response = {
@@ -372,6 +372,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             begin
               writer.close
             rescue
@@ -396,7 +397,7 @@ module MCP
             $stdout = output
             @transport.instance_variable_set(:@open, true)
 
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
               writer.write("{\"jsonrpc\":\"2.0\",\"id\":\"#{request[:id]}\",\"result\":{\"x\":\"\xFF\"}}\n".b)
@@ -409,6 +410,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             writer.close
             reader.close
           end
@@ -425,7 +427,7 @@ module MCP
             $stdout = output
             @transport.instance_variable_set(:@open, true)
 
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
               error_response = {
@@ -445,6 +447,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             begin
               writer.close
             rescue
@@ -469,7 +472,7 @@ module MCP
             $stdout = output
             @transport.instance_variable_set(:@open, true)
 
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
               writer.puts({ jsonrpc: "2.0", id: request[:id], error: [1, 2] }.to_json)
@@ -485,6 +488,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             writer.close
             reader.close
           end
@@ -501,7 +505,7 @@ module MCP
             $stdout = output
             @transport.instance_variable_set(:@open, true)
 
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
               writer.puts("[]")
@@ -517,6 +521,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             writer.close
             reader.close
           end
@@ -534,7 +539,7 @@ module MCP
               $stdout = output
               @transport.instance_variable_set(:@open, true)
 
-              Thread.new do
+              responder = Thread.new do
                 sleep(0.05) # Wait for request to be written to `StringIO`.
                 request = JSON.parse(output.string.lines.first, symbolize_names: true)
                 writer.puts({ jsonrpc: "2.0", id: request[:id], error: member }.to_json)
@@ -550,6 +555,7 @@ module MCP
             ensure
               $stdin = original_stdin
               $stdout = original_stdout
+              join_responder(responder)
               writer.close
               reader.close
             end
@@ -566,7 +572,7 @@ module MCP
               $stdout = output
               @transport.instance_variable_set(:@open, true)
 
-              Thread.new do
+              responder = Thread.new do
                 sleep(0.05) # Wait for request to be written to `StringIO`.
                 request = JSON.parse(output.string.lines.first, symbolize_names: true)
                 writer.puts({ jsonrpc: "2.0", id: request[:id], result: { content: "test response" }, error: member }.to_json)
@@ -582,6 +588,7 @@ module MCP
             ensure
               $stdin = original_stdin
               $stdout = original_stdout
+              join_responder(responder)
               writer.close
               reader.close
             end
@@ -633,7 +640,7 @@ module MCP
             $stdout = output
             @transport.instance_variable_set(:@open, true)
 
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
               error_response = {
@@ -654,6 +661,7 @@ module MCP
             MCP.configuration.exception_reporter = original_reporter
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             begin
               writer.close
             rescue
@@ -682,7 +690,7 @@ module MCP
             session = MCP::ServerSession.new(server: @server, transport: @transport)
             @transport.instance_variable_set(:@session, session)
 
-            Thread.new do
+            responder = Thread.new do
               sleep(0.05) # Wait for request to be written to `StringIO`.
               request = JSON.parse(output.string.lines.first, symbolize_names: true)
 
@@ -714,6 +722,7 @@ module MCP
           ensure
             $stdin = original_stdin
             $stdout = original_stdout
+            join_responder(responder)
             begin
               writer.close
             rescue
@@ -1353,6 +1362,13 @@ module MCP
         end
 
         private
+
+        # Raising here would replace the failure of the test itself.
+        def join_responder(responder)
+          responder.join
+        rescue StandardError
+          nil
+        end
 
         def initialize_request(id:, protocol_version: "2025-11-25")
           {
