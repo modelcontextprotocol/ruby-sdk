@@ -229,14 +229,19 @@ module MCP
         end
 
         # Parses a frame once so era classification can inspect its method and `_meta`.
-        # Returns `nil` for frames that are not JSON objects; those fall back to
+        # Returns `nil` for frames that are neither a JSON object nor a batch to serve; those fall back to
         # `ServerSession#handle_json` so protocol-level error responses stay identical.
         def parse_line(line)
           parsed = JSON.parse(line, symbolize_names: true)
-          parsed.is_a?(Hash) ? parsed : nil
+          parsed if parsed.is_a?(Hash) || batch?(parsed)
         rescue JSON::ParserError, EncodingError
           # `symbolize_names` raises `EncodingError` for a key that is not valid UTF-8; `handle_json` answers the parse error.
           nil
+        end
+
+        # An empty batch and one over the limit are refused as a whole, which is left to `JsonRpcHandler`.
+        def batch?(parsed)
+          parsed.is_a?(Array) && !parsed.empty? && parsed.size <= JsonRpcHandler::MAX_BATCH_LENGTH
         end
 
         # Serves one frame under the dual-era model (SEP-2575): the first era-distinctive message to succeed locks
@@ -245,11 +250,31 @@ module MCP
         # (an `initialize` after a modern lock, a modern envelope after a legacy lock, or a missing envelope after a modern lock)
         # are rejected in-band by `Server#lift_request_envelope`.
         def dispatch_with_era(parsed)
+          return dispatch_batch_with_era(parsed) if batch?(parsed)
+
           # Passing `auth_info:` keeps Ruby 2.7 from taking the request Hash as keyword arguments,
           # which works but warns that the conversion is deprecated.
           response = @session.handle(parsed, auth_info: nil)
           lock_modern_era_on_success(parsed, response)
           response
+        end
+
+        # The messages of a batch are served one at a time, so each one meets the era that the one before it locked,
+        # as the frames of a connection do. A message that is not an object goes as a batch of its own,
+        # for the error that a batch answers it with.
+        def dispatch_batch_with_era(batch)
+          responses = batch.filter_map do |message|
+            message.is_a?(Hash) ? dispatch_with_era(message) : @session.handle([message], auth_info: nil)
+          end
+          return if responses.empty?
+
+          response = responses.one? ? responses.first : responses
+          begin
+            JSON.generate(response)
+          rescue JSON::GeneratorError => e
+            @server.configuration.exception_reporter.call(e, { error: "Failed to generate response" })
+            JSON.generate(JsonRpcHandler.encodable_response(response))
+          end
         end
 
         def lock_modern_era_on_success(parsed, response)

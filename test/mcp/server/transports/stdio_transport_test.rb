@@ -461,6 +461,40 @@ module MCP
           end
         end
 
+        test "send_request serves a batch that arrives while it waits, and the batch locks the era" do
+          reader, writer = IO.pipe
+          output = StringIO.new
+          original_stdin = $stdin
+          original_stdout = $stdout
+
+          begin
+            $stdin = reader
+            $stdout = output
+            @transport.instance_variable_set(:@open, true)
+            server = @transport.instance_variable_get(:@server)
+            @transport.instance_variable_set(:@session, ServerSession.new(server: server, transport: @transport))
+
+            Thread.new do
+              sleep(0.05) # Wait for request to be written to `StringIO`.
+              request = JSON.parse(output.string.lines.first, symbolize_names: true)
+              writer.puts([modern_tools_list_request(id: 50)].to_json)
+              writer.puts({ jsonrpc: "2.0", id: request[:id], result: { roots: [] } }.to_json)
+              writer.flush
+            end
+
+            assert_equal({ roots: [] }, @transport.send_request("roots/list"))
+
+            answer = JSON.parse(output.string.lines[1], symbolize_names: true)
+            assert_equal [50, false], [answer[:id], answer.key?(:error)]
+            assert_equal :modern, session_era
+          ensure
+            $stdin = original_stdin
+            $stdout = original_stdout
+            writer.close
+            reader.close
+          end
+        end
+
         test "send_request raises a client error whose error member is not an object" do
           reader, writer = IO.pipe
           output = StringIO.new
@@ -1219,6 +1253,40 @@ module MCP
 
           refute responses[0].key?(:error)
           assert_equal :modern, session_era
+        end
+
+        test "locks the modern era on a batch as on a single frame" do
+          responses = run_transport_session([
+            [{ jsonrpc: "2.0", method: "server/discover", id: 1 }, modern_tools_list_request(id: 2)],
+            initialize_request(id: 3),
+            { jsonrpc: "2.0", method: "tools/list", id: 4 },
+          ])
+
+          assert_equal [false, false], responses[0].map { |response| response.key?(:error) }
+          assert_equal :modern, session_era
+          assert_equal JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND, responses[1].dig(:error, :code)
+          assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, responses[2].dig(:error, :code)
+        end
+
+        test "a message of a batch meets the era that the message before it locked" do
+          responses = run_transport_session([
+            [modern_tools_list_request(id: 1), initialize_request(id: 2), { jsonrpc: "2.0", method: "tools/list", id: 3 }],
+          ])
+
+          assert_equal(
+            [nil, JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND, JsonRpcHandler::ErrorCode::INVALID_PARAMS],
+            responses[0].map { |response| response.dig(:error, :code) },
+          )
+          assert_equal :modern, session_era
+        end
+
+        test "rejects a removed lifecycle method carrying the envelope in a batch that is the connection's first frame" do
+          ping = modern_tools_list_request(id: 1).merge(method: "ping")
+          responses = run_transport_session([[ping], [ping.merge(id: 2), ping.merge(id: 3)]])
+
+          assert_equal JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND, responses[0].dig(:error, :code)
+          assert_equal [JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND] * 2, responses[1].map { |response| response.dig(:error, :code) }
+          assert_nil session_era
         end
 
         test "rejects a removed lifecycle method carrying the envelope as the connection's first frame" do
