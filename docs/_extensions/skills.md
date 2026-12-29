@@ -46,7 +46,9 @@ server.define_resource(
   name: "git-workflow", # a SKILL.md resource takes its name and description from the frontmatter
   description: "Branching and commit conventions. Use when preparing a commit or a pull request.",
   mime_type: "text/markdown",
-) { skill_md }
+) do
+  MCP::Resource::TextContents.new(uri: "skill://git-workflow/SKILL.md", mime_type: "text/markdown", text: skill_md)
+end
 ```
 
 Every URI a skill lists must be served, or a client reading it fails closed. `MCP::Skill.new` checks what a host may reject:
@@ -154,11 +156,13 @@ and a `SKILL.md` URI resolves only to its own entry, never as a supporting file 
 The specification resolves a read against the entry the host loaded the skill from, so a host acting on a skill
 keeps that entry at least until the skill's `SKILL.md` leaves the model's context and passes it as `skill:`;
 when an enclosing skill lists the file too and no `skill:` is given, the read is refused as `:ambiguous` rather than guessed.
-Calls refused before anything is sent raise `MCP::Client::SkillReadRefusedError` with `reason` `:not_advertised`
-(no handshake of this connection advertised the extension and `resources`), `:connection_changed`, `:latched`,
+A refused call raises `MCP::Client::SkillReadRefusedError`. Before anything is sent its `reason` is `:not_advertised`
+(no handshake of this connection advertised the extension and `resources`), `:latched`,
 `:unknown_skill` (pass `skill:` or call `get_skill` first; also the answer for a URI longer than 8 KiB or deeper than
-128 segments, which this SDK does not resolve), `:ambiguous`, `:dynamic`, `:not_in_manifest`, or `:skill_md_unverified`;
-later releases may add reasons, so treat an unknown one as a refusal.
+128 segments, which this SDK does not resolve), `:ambiguous`, `:dynamic`, `:not_in_manifest`, or `:skill_md_unverified`.
+An answer that arrives after the connection changed is discarded with `:connection_changed`,
+and a file that arrives after another read latched the skill, with `:latched`.
+Later releases may add reasons, so treat an unknown one as a refusal.
 For a skill the host is acting on, `:not_in_manifest` is what the specification calls a read of an unlisted file,
 a verification failure equivalent to a digest mismatch: no content is fetched, the SDK latches nothing
 (the URI may come from model output), and a host that takes it as a sign that the skill changed fetches the entry again

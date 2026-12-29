@@ -28,9 +28,10 @@ module MCP
     end
 
     # A Skills call was refused before it was sent, or its completion was discarded because the connection
-    # changed. `reason` is one of `:not_advertised`, `:connection_changed`, `:latched`, `:unknown_skill`,
-    # `:dynamic`, `:not_in_manifest`, or `:skill_md_unverified`; later releases may add reasons, so treat
-    # an unknown one as a refusal too. Nothing is latched by a refusal.
+    # changed or because another read latched the skill meanwhile. `reason` is one of `:not_advertised`,
+    # `:connection_changed`, `:latched`, `:unknown_skill`, `:ambiguous`, `:dynamic`, `:not_in_manifest`, or
+    # `:skill_md_unverified`; later releases may add reasons, so treat an unknown one as a refusal too.
+    # Nothing is latched by a refusal.
     class SkillReadRefusedError < SkillError
       attr_reader :uri, :skill_uri, :reason
 
