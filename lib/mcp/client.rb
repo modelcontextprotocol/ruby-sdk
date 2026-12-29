@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "client/elicitation"
+require_relative "client/events"
 require_relative "client/modern_envelope"
 require_relative "client/oauth"
 require_relative "client/stdio"
@@ -159,6 +160,10 @@ module MCP
 
     # The Skills extension methods (SEP-2640): `list_skills`, `get_skill`, `read_skill_resource`, `skills_capability`.
     include Skills
+
+    # The Events extension methods (SEP-3415), poll delivery: `list_events`, `poll_events`, `watch_events`,
+    # `events_capability`.
+    include Events
 
     # Fallback polling interval for `wait_task` when the server supplies no `pollIntervalMs` (SEP-2663 tasks extension),
     # matching the Python SDK default.

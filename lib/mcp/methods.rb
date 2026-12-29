@@ -29,6 +29,11 @@ module MCP
     SKILLS_LIST = "skills/list"
     SKILLS_GET = "skills/get"
 
+    # Events extension (SEP-3415), poll delivery: registered only when a server configures events,
+    # so an unconfigured server answers `-32601`, as the extension asks of a server that does not offer it.
+    EVENTS_LIST = "events/list"
+    EVENTS_POLL = "events/poll"
+
     TOOLS_CALL = "tools/call"
     TOOLS_LIST = "tools/list"
 

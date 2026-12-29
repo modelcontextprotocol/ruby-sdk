@@ -393,6 +393,7 @@ module MCP
         @modern_client_info = nil
         @modern_capabilities = nil
         @mcp_param_declarations = {}
+        @mcp_param_event_declarations = {}
       end
 
       # Registers a handler for a server-to-client request (e.g. `elicitation/create`) delivered on an SSE stream.
@@ -563,6 +564,7 @@ module MCP
             e.message,
             { method: method, params: params },
             error_type: :internal_error,
+            original_error: e,
           )
         rescue Faraday::BadRequestError => e
           error_response = modern_error_response(stream, e, request_id)
@@ -943,7 +945,14 @@ module MCP
           end
           metadata_headers[NAME_HEADER] = encode_header_value(name) if name.is_a?(String)
 
-          if method == MCP::Methods::TOOLS_CALL && (declarations = @mcp_param_declarations[params[:name] || params["name"]])
+          registry = case method
+          when MCP::Methods::TOOLS_CALL
+            @mcp_param_declarations
+          when MCP::Methods::EVENTS_POLL
+            @mcp_param_event_declarations
+          end
+
+          if registry && (declarations = registry[params[:name] || params["name"]])
             arguments = params[:arguments] || params["arguments"]
 
             metadata_headers.merge!(McpParamHeaders.build(declarations, arguments))
@@ -961,12 +970,24 @@ module MCP
       # following the spec's guidance to send without custom headers when no reliable declarations are available.
       def capture_mcp_param_declarations(method, params, body)
         return unless modern?
-        return unless method.to_s == MCP::Methods::TOOLS_LIST && body.is_a?(Hash)
+        return unless body.is_a?(Hash)
+
+        # An event type of the Events extension (SEP-3415) declares its headers as a tool does, in `events/list`,
+        # and they are mirrored on `events/poll`; the two kinds are remembered apart, since a tool and an event type
+        # may share a name.
+        member, events = case method.to_s
+        when MCP::Methods::TOOLS_LIST
+          ["tools", false]
+        when MCP::Methods::EVENTS_LIST
+          ["events", true]
+        else
+          return
+        end
 
         result = body["result"]
         return unless result.is_a?(Hash)
 
-        tools = result["tools"]
+        tools = result[member]
         return unless tools.is_a?(Array)
 
         # An uncursored request answered without `nextCursor` is the complete tool universe,
@@ -974,7 +995,8 @@ module MCP
         # the same pruning the Python SDK applies to complete listings.
         cursor = params.is_a?(Hash) && (params[:cursor] || params["cursor"])
         complete = !cursor && result["nextCursor"].nil?
-        registry = complete ? {} : @mcp_param_declarations
+        known = events ? @mcp_param_event_declarations : @mcp_param_declarations
+        registry = complete ? {} : known
 
         tools.each do |tool|
           next unless tool.is_a?(Hash)
@@ -992,7 +1014,13 @@ module MCP
           end
         end
 
-        @mcp_param_declarations = registry if complete
+        return unless complete
+
+        if events
+          @mcp_param_event_declarations = registry
+        else
+          @mcp_param_declarations = registry
+        end
       end
 
       # A header value that is not safe to transmit as-is - non-ASCII, control characters (including CR/LF,

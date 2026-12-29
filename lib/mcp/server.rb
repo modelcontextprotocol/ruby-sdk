@@ -202,6 +202,11 @@ module MCP
     # the extension), or nil when the server serves no skills.
     attr_reader :skills
 
+    # The event types of the Events extension (SEP-3415) as a frozen Array, or nil when the server serves no events.
+    def events
+      @event_types&.values&.freeze
+    end
+
     # Replaces the icons advertised in `serverInfo`; a Hash is converted through `Icon.from`.
     def icons=(value)
       @icons = Icon.from_list(value)
@@ -229,6 +234,7 @@ module MCP
       resources: [],
       resource_templates: [],
       skills: nil,
+      events: nil,
       server_context: nil,
       configuration: nil,
       capabilities: nil,
@@ -348,6 +354,18 @@ module MCP
       # registered later: these need a request id to be run.
       @protocol_request_methods = @handlers.keys.reject { |name| Methods.notification?(name) }.freeze
       register_skills_handlers! if @skills_configured
+
+      # Events (SEP-3415): `nil`, whether omitted or supplied, means the extension is not served; an empty Array serves
+      # an empty list of event types.
+      @event_types = nil
+      @events_methods_registered = false
+
+      unless events.nil?
+        raise ArgumentError, "events must be an Array of MCP::EventType classes (got #{events.class})." unless events.is_a?(Array)
+
+        register_events_handlers!
+        events.each { |event_type| register_event_type!(event_type) }
+      end
       @transport = transport
     end
 
@@ -363,7 +381,8 @@ module MCP
     # @param tool_call_check [#call, nil] For a transport that has to compare a `tools/call` with the schema of
     #   its tool (the custom header check of the streamable HTTP transport): called with the tool the call resolved to
     #   and the request params, after the tool is found and before its arguments are examined. A message it returns
-    #   refuses the call with `-32020` Header mismatch, and the tool does not run. Not part of the public API.
+    #   refuses the call with `-32020` Header mismatch, and the tool does not run. An `events/poll` is checked the same way,
+    #   with its event type in place of the tool. Not part of the public API.
     # @return [Hash, nil] The JSON-RPC response, or `nil` for notifications.
     def handle(request, session: nil, auth_info: nil, tool_call_check: nil)
       JsonRpcHandler.handle(request, id_validation_pattern: nil) do |method, request_id|
@@ -427,10 +446,24 @@ module MCP
         mime_type: mime_type, annotations: annotations, meta: meta,
         &block
       )
+
       ensure_required_members!([resource_template], :uriTemplate, :name)
       @resource_templates << resource_template
 
       validate!
+    end
+
+    # Defines an event type of the Events extension (SEP-3415) and serves it, which also makes the server offer
+    # the extension. The block is the event type's `check`; see `MCP::EventType.define`.
+    def define_event(name:, title: nil, description: nil, input_schema: nil, payload_schema: nil, next_poll_ms: nil, max_events: nil, meta: nil, authorize: nil, &block)
+      event_type = EventType.define(
+        name: name, title: title, description: description, input_schema: input_schema, payload_schema: payload_schema,
+        next_poll_ms: next_poll_ms, max_events: max_events, meta: meta, authorize: authorize,
+        &block
+      )
+      register_event_type!(event_type)
+
+      event_type
     end
 
     def resource_templates=(resource_templates)
@@ -1036,6 +1069,19 @@ module MCP
           when Methods::LOGGING_SET_LEVEL
             validate_object_params!(params)
             configure_logging_level(params, session: session)
+          when Methods::EVENTS_LIST
+            if @events_methods_registered
+              list_events(params, envelope: envelope)
+            else
+              dispatch_optional_context_handler(@handlers[method], params, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info)
+            end
+          when Methods::EVENTS_POLL
+            if @events_methods_registered
+              validate_object_params!(params)
+              poll_events(params, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info, tool_call_check: tool_call_check)
+            else
+              dispatch_optional_context_handler(@handlers[method], params, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info)
+            end
           else
             dispatch_optional_context_handler(@handlers[method], params, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info)
           end
@@ -1626,7 +1672,9 @@ module MCP
     # (stateless Streamable HTTP) cannot keep the promise the `listChanged` and `subscribe` flags make, so they are
     # left out, as `server/discover` leaves them out when `subscriptions/listen` is not served.
     def handshake_capabilities
-      advertised = effective_capabilities
+      # The Events extension needs the 2026-07-28 lifecycle, so the server's own is not offered to a client that
+      # initializes.
+      advertised = @event_types.nil? ? effective_capabilities : without_events_extension(effective_capabilities)
       return advertised unless @transport.respond_to?(:delivers_notifications?) && !@transport.delivers_notifications?
 
       without_notification_flags(advertised)
@@ -2289,6 +2337,232 @@ module MCP
       @skills_methods_registered = true
     end
 
+    def register_events_handlers!
+      return if @events_methods_registered
+
+      [Methods::EVENTS_LIST, Methods::EVENTS_POLL].each do |method_name|
+        raise MethodAlreadyDefinedError, method_name if @handlers.key?(method_name)
+      end
+
+      # Dispatched by name in `handle_request`, which hands them the request envelope; the entries make the methods
+      # exist, and requests of theirs need an id as the protocol's own do.
+      @handlers[Methods::EVENTS_LIST] = method(:list_events)
+      @handlers[Methods::EVENTS_POLL] = method(:poll_events)
+      @protocol_request_methods = (@protocol_request_methods + [Methods::EVENTS_LIST, Methods::EVENTS_POLL]).freeze
+      @event_types = {}
+      @events_methods_registered = true
+    end
+
+    # The event type is examined before the extension's methods are registered, so one that is refused does not
+    # leave a server that served no events offering the extension.
+    def register_event_type!(event_type)
+      unless event_type.is_a?(Class) && event_type <= EventType
+        raise ArgumentError, "An event type must be an MCP::EventType class (got #{event_type.inspect})."
+      end
+
+      name = event_type.name_value
+      raise ArgumentError, "An event type must have a name." unless name.is_a?(String) && !name.empty?
+
+      if event_type.method(:check).owner.equal?(EventType.singleton_class)
+        raise ArgumentError, "Event type #{name} must implement check."
+      end
+      unless event_type.method(:check).parameters.any? { |type, keyword| type == :keyrest || ((type == :key || type == :keyreq) && keyword == :max_events) }
+        raise ArgumentError, "The check of event type #{name} must take max_events: (or **options): a poll may ask for fewer events than are waiting."
+      end
+      raise ArgumentError, "Event type #{name} must have a description." unless event_type.description_value.is_a?(String)
+
+      unless event_type.title_value.nil? || event_type.title_value.is_a?(String)
+        raise ArgumentError, "The title of event type #{name} must be a String."
+      end
+      if event_type.method(:authorize).owner.equal?(EventType.singleton_class)
+        raise ArgumentError, "Event type #{name} must implement authorize."
+      end
+      raise ArgumentError, "Event type #{name} is already defined." if @event_types&.key?(name)
+
+      register_events_handlers!
+      @event_types[name] = event_type
+    end
+
+    # The extension builds on the per-request envelope of the 2026-07-28 lifecycle, so on a connection that
+    # initialized, where it is not advertised either, its methods do not exist.
+    def ensure_events_lifecycle!(request, envelope)
+      return if envelope
+
+      raise RequestHandlerError.new(
+        "Method not found: the Events extension needs the 2026-07-28 lifecycle",
+        request,
+        error_type: :method_not_found,
+        error_code: JsonRpcHandler::ErrorCode::METHOD_NOT_FOUND,
+      )
+    end
+
+    def list_events(request, envelope: nil)
+      ensure_events_lifecycle!(request, envelope)
+
+      page = paginate(@event_types.values, cursor: cursor_from(request), page_size: @page_size, request: request, &:to_h)
+
+      { events: page[:items], nextCursor: page[:next_cursor] }.compact
+    end
+
+    # `events/poll` (SEP-3415): one read of one subscription, which the request describes in full (name, arguments,
+    # cursor), so the server keeps nothing between polls.
+    def poll_events(request, session: nil, related_request_id: nil, cancellation: nil, envelope: nil, auth_info: nil, tool_call_check: nil)
+      ensure_events_lifecycle!(request, envelope)
+
+      name = request[:name]
+      raise events_invalid_params(request, "name must be a string") unless name.is_a?(String)
+
+      event_type = @event_types[name]
+      unless event_type
+        raise events_error(request, "Event type not found: #{name.dump}", Events::ErrorCodes::NOT_FOUND, data: { kind: "event" })
+      end
+
+      # The transport's header check, on the event type the poll resolved to, as for a tool: after the lookup,
+      # so an unknown name answers the same whatever the request carries, and before the arguments are examined.
+      if tool_call_check && (mismatch = tool_call_check.call(event_type, request))
+        raise RequestHandlerError.new(
+          "Header mismatch: #{mismatch}",
+          request,
+          error_type: :invalid_request,
+          error_code: ErrorCodes::HEADER_MISMATCH,
+        )
+      end
+
+      arguments = request[:arguments]
+      raise events_invalid_params(request, "arguments must be an object") unless arguments.nil? || arguments.is_a?(Hash)
+
+      arguments ||= {}
+      max_elements = configuration.max_tool_call_argument_elements
+      if max_elements && JsonElements.exceed?(arguments, max_elements)
+        raise events_invalid_params(request, "arguments contain more than the maximum of #{max_elements} elements")
+      end
+
+      begin
+        event_type.input_schema_value.validate_arguments(arguments)
+      rescue Tool::InputSchema::ValidationError => e
+        raise events_invalid_params(request, e.message)
+      end
+
+      cursor = request[:cursor]
+      unless cursor.nil? || (cursor.is_a?(String) && cursor.valid_encoding?)
+        raise events_invalid_params(request, "cursor must be a string or null")
+      end
+
+      max_age_ms = request[:maxAgeMs]
+      unless max_age_ms.nil? || (max_age_ms.is_a?(Integer) && max_age_ms >= 0)
+        raise events_invalid_params(request, "maxAgeMs must be a non-negative integer")
+      end
+      max_age_ms = nil if max_age_ms && max_age_ms > Events::MAX_AGE_MS_CEILING
+
+      requested = request[:maxEvents]
+      raise events_invalid_params(request, "maxEvents must be a positive integer") unless requested.nil? || (requested.is_a?(Integer) && requested > 0)
+
+      limit = event_type.max_events_value || Events::DEFAULT_MAX_EVENTS
+      limit = requested if requested && requested < limit
+
+      server_context = build_server_context(
+        request: request,
+        session: session,
+        related_request_id: related_request_id,
+        cancellation: cancellation,
+        envelope: envelope,
+        auth_info: auth_info,
+      )
+
+      batch = begin
+        # Poll has no subscribe step, so every poll is where the caller's permission for this event and these arguments
+        # is checked.
+        unless call_with_declared_keywords(event_type.method(:authorize), [arguments], server_context: server_context)
+          raise Events::Error.forbidden("Not permitted to subscribe to #{name}")
+        end
+
+        call_with_declared_keywords(
+          event_type.method(:check),
+          [arguments, cursor],
+          max_age_ms: max_age_ms,
+          max_events: limit,
+          server_context: server_context,
+        )
+      rescue Events::Error => e
+        raise events_error(request, e.message, e.code, data: e.data)
+      end
+
+      events_poll_result(request, event_type, batch, cursor: cursor, limit: limit, max_age_ms: max_age_ms)
+    end
+
+    # What `check` returned is held to what the extension promises a client: a poll from now carries no events,
+    # unless the event type has no position to resume from (a nil cursor in its batch) and so answers every poll
+    # that way, and no poll carries more than its limit. Either is a defect of the event type, answered as
+    # an internal error rather than passed on.
+    def events_poll_result(request, event_type, batch, cursor:, limit:, max_age_ms: nil)
+      name = event_type.name_value
+      problem = if !batch.is_a?(Events::Batch)
+        "returned #{batch.class} instead of an MCP::Events::Batch"
+      elsif cursor.nil? && !batch.events.empty? && !batch.cursor.nil?
+        "returned events for a poll from now (a nil cursor), which carries none"
+      elsif batch.events.size > limit
+        "returned #{batch.events.size} events for a limit of #{limit}"
+      end
+      if problem
+        raise RequestHandlerError.new("Internal error handling events/poll", request, original_error: RuntimeError.new("#{name} check #{problem}"))
+      end
+
+      # `maxAgeMs` holds whether or not the event type applied it: an event older than the client asked for is
+      # left out, and the batch then says that delivery started later than its cursor.
+      events = batch.events
+      # Without a position there is nothing a bound could move and nothing that could have been skipped.
+      replayable = !batch.cursor.nil?
+      if max_age_ms && replayable
+        oldest = Time.now - (max_age_ms / 1000.0)
+        events = events.reject { |event| event.time < oldest }
+      end
+
+      # An event that cannot be written as JSON would fail the whole answer, at every poll from this cursor.
+      events = events.select { |event| event_writable?(event, name, request) }
+
+      {
+        events: events.map { |event| event.to_h(name) },
+        cursor: batch.cursor,
+        truncated: replayable && (batch.truncated || events.size < batch.events.size),
+        hasMore: batch.has_more,
+        nextPollMs: batch.next_poll_ms || event_type.next_poll_ms_value || Events::DEFAULT_NEXT_POLL_MS,
+      }
+    end
+
+    def event_writable?(event, name, request)
+      # Written where it stands in the answer, since how deep data may nest is counted from the top. The array is
+      # the one that a batch of requests puts around its answers.
+      [{ result: { events: [event.to_h(name)] } }].to_json
+      true
+    rescue *TaskManager::WORK_ERRORS => e
+      report_exception(e, { request: request })
+      false
+    end
+
+    # Calls an event type's `check` or `authorize` with the keywords it declares, so an implementation names only
+    # the ones it uses.
+    def call_with_declared_keywords(callable, positional, **keywords)
+      parameters = callable.parameters
+      accepted = if parameters.any? { |type, _| type == :keyrest }
+        keywords
+      else
+        declared = parameters.select { |type, _| type == :key || type == :keyreq }.map(&:last)
+        keywords.slice(*declared)
+      end
+
+      callable.call(*positional, **accepted)
+    end
+
+    def events_invalid_params(request, message)
+      RequestHandlerError.new(message, request, error_type: :invalid_params, error_code: JsonRpcHandler::ErrorCode::INVALID_PARAMS)
+    end
+
+    # The extension's errors carry an object as `data`, so one without specifics carries an empty object rather than
+    # the message a JSON-RPC error of the SDK falls back to.
+    def events_error(request, message, code, data: nil)
+      RequestHandlerError.new(message, request, error_type: :invalid_request, error_code: code, error_data: data || {})
+    end
+
     # A file of a directory-backed skill is served ahead of any resource with the same URI, so registering such
     # a resource would be silently shadowed; it is refused before anything is committed.
     def ensure_no_skill_file_collision!(uris)
@@ -2314,6 +2588,29 @@ module MCP
     # removed (nothing serves it) and `resources` is ensured, when they are not it is absent. Only the nested
     # structures being modified are copied; the stored Hash is left as it is.
     def effective_capabilities
+      # Without `events:` the declaration is the application's own, for an implementation it registered itself.
+      return capabilities_with_skills_extension if @event_types.nil?
+
+      advertised = without_events_extension(capabilities_with_skills_extension)
+
+      # One `extensions` key, so a second spelling cannot serialize after it and undo the declaration.
+      extensions = declared_extensions(advertised).merge(Events.capability)
+      advertised.reject { |key, _| key.to_s == "extensions" }.merge(extensions: extensions)
+    end
+
+    # When event types are served, the Events entry is computed rather than read from the stored Hash: present,
+    # and without settings, since no optional part of the extension (`listChanged`) is served.
+    def without_events_extension(capabilities)
+      extensions = declared_extensions(capabilities)
+      return capabilities unless extensions.keys.any? { |key| key.to_s == Events::EXTENSION_ID }
+
+      remaining = extensions.reject { |key, _| key.to_s == Events::EXTENSION_ID }
+      stripped = capabilities.reject { |key, _| key.to_s == "extensions" }
+      stripped[:extensions] = remaining unless remaining.empty?
+      stripped
+    end
+
+    def capabilities_with_skills_extension
       base = @capabilities
       extensions = declared_extensions(base)
       declared_keys = skills_extension_keys(extensions)

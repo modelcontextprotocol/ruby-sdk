@@ -17,6 +17,8 @@ module MCP
   autoload :Content, "mcp/content"
   autoload :Elicitation, "mcp/elicitation"
   autoload :ErrorCodes, "mcp/error_codes"
+  autoload :EventType, "mcp/event_type"
+  autoload :Events, "mcp/events"
   autoload :Icon, "mcp/icon"
   autoload :JsonElements, "mcp/json_elements"
   autoload :McpParamHeaders, "mcp/mcp_param_headers"
