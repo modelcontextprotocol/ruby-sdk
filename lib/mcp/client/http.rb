@@ -499,6 +499,8 @@ module MCP
         params = request[:params] || request["params"]
         renewals = []
 
+        require_faraday!
+
         begin
           resume_listening
 
@@ -1343,7 +1345,7 @@ module MCP
         require "faraday"
       rescue LoadError
         raise LoadError, "The 'faraday' gem is required to use the MCP client HTTP transport. " \
-          "Add it to your Gemfile: gem 'faraday', '>= 2.0'" \
+          "Add it to your Gemfile: gem 'faraday', '>= 2.0'. " \
           "See https://rubygems.org/gems/faraday for more details."
       end
 
