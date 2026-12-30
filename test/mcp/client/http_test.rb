@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "open3"
 require "event_stream_parser"
 require "faraday"
 require "webmock/minitest"
@@ -26,6 +27,38 @@ module MCP
 
         assert_includes(error.message, "The 'faraday' gem is required to use the MCP client HTTP transport")
         assert_includes(error.message, "Add it to your Gemfile: gem 'faraday', '>= 2.0'")
+      end
+
+      def test_names_the_missing_gem_in_an_application_without_faraday
+        script = <<~'RUBY'
+          module WithoutFaraday
+            def require(name)
+              raise LoadError, "cannot load such file -- #{name}" if name.start_with?("faraday")
+
+              super
+            end
+          end
+          Object.prepend(WithoutFaraday)
+          require "mcp"
+
+          transport = MCP::Client::HTTP.new(url: "http://localhost/mcp")
+          [
+            -> { transport.connect },
+            -> { transport.connect(mode: :modern) },
+            -> { transport.send_request(request: { jsonrpc: "2.0", id: 1, method: "tools/list" }) },
+          ].each do |call|
+            call.call
+          rescue LoadError, StandardError => e
+            puts "#{e.class}: #{e.message}"
+          end
+        RUBY
+
+        output, = Open3.capture2e(RbConfig.ruby, "-W0", "-I", File.expand_path("../../../lib", __dir__), "-", stdin_data: script)
+
+        assert_equal(3, output.lines.size, output)
+        output.each_line do |line|
+          assert(line.start_with?("LoadError: The 'faraday' gem is required to use the MCP client HTTP transport."), line)
+        end
       end
 
       def test_raises_load_error_when_event_stream_parser_not_available
