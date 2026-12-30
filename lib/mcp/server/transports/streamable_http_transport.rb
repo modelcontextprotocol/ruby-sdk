@@ -1563,7 +1563,7 @@ module MCP
             )
           end
 
-          name_member = NAME_MEMBER_BY_METHOD[body[:method]]
+          name_member = name_member_for(body[:method])
           if name_member
             body_name = params.is_a?(Hash) ? params[name_member] : nil
             name_header = request.env["HTTP_MCP_NAME"]
@@ -1586,6 +1586,14 @@ module MCP
           end
 
           nil
+        end
+
+        # `events/poll` of the Events extension (SEP-3415) names its event type in `Mcp-Name` as well, on a server that
+        # serves events; on one that does not, the method does not exist and is answered as such, not for its headers.
+        def name_member_for(method)
+          return :name if method == Methods::EVENTS_POLL && !@server.events.nil?
+
+          NAME_MEMBER_BY_METHOD[method]
         end
 
         # Enforces the SEP-2243 server behavior for custom headers (`-32020`, HTTP 400) on a modern `tools/call`: each

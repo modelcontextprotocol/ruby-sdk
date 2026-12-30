@@ -42,6 +42,12 @@ Therefore, incompatible changes may be shipped in a minor release when they are 
 When such a change ships, the release notes and CHANGELOG entry explicitly call out the incompatibility
 and describe how to migrate.
 
+## Experimental APIs
+
+An API documented as experimental is outside the compatibility promise: it may change or be removed in a minor release.
+The SDK marks an API experimental when it implements a part of MCP that is itself not yet stable, such as an extension
+below the Final stage. Such changes are still recorded in the CHANGELOG, and the mark is removed once the API is stable.
+
 ## How Breaking Changes Are Communicated
 
 - [CHANGELOG.md](CHANGELOG.md) records every release in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format;
