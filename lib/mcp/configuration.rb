@@ -60,7 +60,7 @@ module MCP
     attr_writer :instrumentation_callback
 
     def initialize(exception_reporter: nil, around_request: nil, instrumentation_callback: nil, protocol_version: nil,
-      validate_tool_call_arguments: true, validate_tool_call_results: false, instrument_server_context: false,
+      validate_tool_call_arguments: NOT_GIVEN, validate_tool_call_results: NOT_GIVEN, instrument_server_context: NOT_GIVEN,
       max_tool_call_argument_elements: NOT_GIVEN)
       @exception_reporter = exception_reporter
       @around_request = around_request
@@ -69,13 +69,13 @@ module MCP
       if protocol_version
         validate_protocol_version!(protocol_version)
       end
-      validate_value_of_validate_tool_call_arguments!(validate_tool_call_arguments)
-      validate_value_of_validate_tool_call_results!(validate_tool_call_results)
-      validate_value_of_instrument_server_context!(instrument_server_context)
+      validate_value_of_validate_tool_call_arguments!(validate_tool_call_arguments) unless NOT_GIVEN.equal?(validate_tool_call_arguments)
+      validate_value_of_validate_tool_call_results!(validate_tool_call_results) unless NOT_GIVEN.equal?(validate_tool_call_results)
+      validate_value_of_instrument_server_context!(instrument_server_context) unless NOT_GIVEN.equal?(instrument_server_context)
 
-      @validate_tool_call_arguments = validate_tool_call_arguments
-      @validate_tool_call_results = validate_tool_call_results
-      @instrument_server_context = instrument_server_context
+      @validate_tool_call_arguments = NOT_GIVEN.equal?(validate_tool_call_arguments) ? nil : validate_tool_call_arguments
+      @validate_tool_call_results = NOT_GIVEN.equal?(validate_tool_call_results) ? nil : validate_tool_call_results
+      @instrument_server_context = NOT_GIVEN.equal?(instrument_server_context) ? nil : instrument_server_context
       self.max_tool_call_argument_elements = max_tool_call_argument_elements unless NOT_GIVEN.equal?(max_tool_call_argument_elements)
     end
 
@@ -158,8 +158,13 @@ module MCP
       !@instrumentation_callback.nil?
     end
 
-    attr_reader :validate_tool_call_arguments
-    attr_reader :validate_tool_call_results
+    def validate_tool_call_arguments
+      @validate_tool_call_arguments.nil? ? true : @validate_tool_call_arguments
+    end
+
+    def validate_tool_call_results
+      @validate_tool_call_results.nil? ? false : @validate_tool_call_results
+    end
 
     def max_tool_call_argument_elements
       max_tool_call_argument_elements? ? @max_tool_call_argument_elements : DEFAULT_MAX_TOOL_CALL_ARGUMENT_ELEMENTS
@@ -178,7 +183,7 @@ module MCP
     end
 
     def validate_tool_call_arguments?
-      !!@validate_tool_call_arguments
+      validate_tool_call_arguments
     end
 
     def validate_tool_call_results?
@@ -212,21 +217,26 @@ module MCP
         @protocol_version
       end
 
-      validate_tool_call_arguments = other.validate_tool_call_arguments
-      validate_tool_call_results = other.validate_tool_call_results
-
       merged = Configuration.new(
         exception_reporter: exception_reporter,
         around_request: around_request,
         instrumentation_callback: instrumentation_callback,
         protocol_version: protocol_version,
-        validate_tool_call_arguments: validate_tool_call_arguments,
-        validate_tool_call_results: validate_tool_call_results,
-        instrument_server_context: other.instrument_server_context?,
+        validate_tool_call_arguments: other.flag(:validate_tool_call_arguments, @validate_tool_call_arguments),
+        validate_tool_call_results: other.flag(:validate_tool_call_results, @validate_tool_call_results),
+        instrument_server_context: other.flag(:instrument_server_context, @instrument_server_context),
       )
       limited = [other, self].find(&:max_tool_call_argument_elements?)
       merged.max_tool_call_argument_elements = limited.max_tool_call_argument_elements if limited
       merged
+    end
+
+    protected
+
+    def flag(name, fallback)
+      value = instance_variable_get("@#{name}")
+      value = fallback if value.nil?
+      value.nil? ? NOT_GIVEN : value
     end
 
     private

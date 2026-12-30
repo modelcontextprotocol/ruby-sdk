@@ -185,9 +185,76 @@ module MCP
 
     test "merge preserves validate_tool_call_arguments from other config" do
       config1 = Configuration.new(validate_tool_call_arguments: false)
-      config2 = Configuration.new
+      config2 = Configuration.new(validate_tool_call_arguments: true)
       merged = config1.merge(config2)
       assert merged.validate_tool_call_arguments?
+    end
+
+    test "merge keeps the flags of self that the other configuration does not set" do
+      base = Configuration.new(validate_tool_call_arguments: false, validate_tool_call_results: true, instrument_server_context: true)
+      # A configuration given for another reason, as a server is given one for its `around_request`.
+      other = Configuration.new(around_request: ->(_data, &request_handler) { request_handler.call })
+
+      merged = base.merge(other)
+
+      refute merged.validate_tool_call_arguments
+      refute_predicate merged, :validate_tool_call_arguments?
+      assert merged.validate_tool_call_results
+      assert_predicate merged, :instrument_server_context?
+      assert_predicate merged, :around_request?
+    end
+
+    test "the constructor refuses nil for a flag, and a flag that is not given reads as its default" do
+      [:validate_tool_call_arguments, :validate_tool_call_results, :instrument_server_context].each do |flag|
+        assert_raises(ArgumentError) { Configuration.new(flag => nil) }
+      end
+
+      config = Configuration.new
+      assert(config.validate_tool_call_arguments)
+      refute(config.validate_tool_call_results)
+      refute_predicate(config, :instrument_server_context?)
+    end
+
+    test "a flag that is not given is read and merged without a warning" do
+      original_verbose = $VERBOSE
+      $VERBOSE = true
+
+      assert_silent do
+        config = Configuration.new.merge(Configuration.new)
+        config.validate_tool_call_arguments?
+        config.validate_tool_call_results?
+        config.instrument_server_context?
+      end
+    ensure
+      $VERBOSE = original_verbose
+    end
+
+    test "a server given a configuration keeps the flags of the global configuration that it does not set" do
+      original = MCP.instance_variable_get(:@configuration)
+      MCP.instance_variable_set(:@configuration, Configuration.new(validate_tool_call_arguments: false))
+
+      server = Server.new(name: "test_server", configuration: Configuration.new(around_request: ->(_data, &handler) { handler.call }))
+
+      refute(server.configuration.validate_tool_call_arguments)
+    ensure
+      MCP.instance_variable_set(:@configuration, original)
+    end
+
+    test "merge takes a flag the other configuration sets to its default value" do
+      base = Configuration.new(validate_tool_call_arguments: false, validate_tool_call_results: true, instrument_server_context: true)
+      other = Configuration.new(validate_tool_call_arguments: true, validate_tool_call_results: false, instrument_server_context: false)
+      assigned = Configuration.new
+      assigned.validate_tool_call_arguments = true
+      assigned.validate_tool_call_results = false
+      assigned.instrument_server_context = false
+
+      [other, assigned].each do |configuration|
+        merged = base.merge(configuration)
+
+        assert merged.validate_tool_call_arguments
+        refute merged.validate_tool_call_results
+        refute_predicate merged, :instrument_server_context?
+      end
     end
 
     test "merge preserves validate_tool_call_arguments from self when other not set" do
@@ -248,7 +315,7 @@ module MCP
 
     test "merge preserves validate_tool_call_results from other config" do
       config1 = Configuration.new(validate_tool_call_results: true)
-      config2 = Configuration.new
+      config2 = Configuration.new(validate_tool_call_results: false)
       merged = config1.merge(config2)
       refute merged.validate_tool_call_results?
     end
