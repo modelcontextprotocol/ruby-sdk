@@ -13,13 +13,12 @@ module MCP
 
       module_function
 
-      # For the transport: replaces the `Authorization` header alone, where it is. The request is complete by the time
-      # the error surfaces, and every request builds its own headers from the connection's defaults, so the rewrite
-      # reaches neither those defaults nor a later request.
-      def authorization_header_redacted(error)
-        return error if redact_authorization_header!(error)
+      # For the transport: replaces the `Authorization` header and the headers named in `names`, in the error itself where
+      # that is possible.
+      def headers_redacted(error, names)
+        return error if redact_headers_of!(error, names)
 
-        replacement_for(error, error.message) { response_with_redacted_header(error.response) }
+        replacement_for(error, error.message) { response_with_redacted_headers(error.response, names) }
       end
 
       # For the OAuth flow. The message of the error quotes the URL of the request, or for a parsing error the response body,
@@ -39,10 +38,10 @@ module MCP
         replacement_for(error, message) { response_without_credentials(error.response) }
       end
 
-      # Whether the header could be redacted where it is. Never raises.
-      def redact_authorization_header!(error)
+      # Whether the headers could be redacted where they are. Never raises.
+      def redact_headers_of!(error, names)
         holder, headers_key = retained_request(error.response)
-        redact_header!(holder, headers_key) if holder
+        redact_headers!(holder, headers_key, names) if holder
 
         true
       rescue StandardError
@@ -70,18 +69,19 @@ module MCP
       end
 
       # The headers are a `Faraday::Utils::Headers`, which spells the name `Authorization` whatever the caller wrote,
-      # unless a customizer middleware replaced them with a plain Hash or froze them: the name is matched regardless of case
-      # so such a Hash is covered too, and a frozen object is swapped for a copy.
-      def redact_header!(holder, key)
+      # unless a customizer middleware replaced them with a plain Hash: the name is matched regardless of case so such a Hash is
+      # covered too, and a copy is redacted, since the middleware may use the same Hash for the next request.
+      def redact_headers!(holder, key, names)
         headers = holder[key]
         return unless headers.is_a?(Hash)
 
-        names = headers.each_key.select { |name| name.to_s.casecmp?("authorization") }
-        return if names.empty?
+        names = ["authorization", *names]
+        matched = headers.each_key.select { |header| names.any? { |name| header.to_s.casecmp?(name) } }
+        return if matched.empty?
 
-        headers = holder[key] = headers.dup if headers.frozen?
+        headers = holder[key] = headers.dup
 
-        names.each do |name|
+        matched.each do |name|
           headers[name] = REDACTED
         end
       end
@@ -127,14 +127,14 @@ module MCP
       end
 
       # A copy of the response, as the Hash that `raise_error` builds.
-      def response_with_redacted_header(response)
+      def response_with_redacted_headers(response, names)
         return if response.nil?
 
         response = response.is_a?(Hash) ? response.dup : response_of(env_of(response))
         if response[:request].is_a?(Hash)
           request = response[:request] = response[:request].dup
           request[:headers] = request[:headers].dup if request[:headers].is_a?(Hash)
-          redact_header!(request, :headers)
+          redact_headers!(request, :headers, names)
         end
 
         response
@@ -151,7 +151,7 @@ module MCP
 
       # Without the body: it may hold what the server issued, or repeat what the request sent.
       def response_without_credentials(response)
-        response = response_with_redacted_header(response)
+        response = response_with_redacted_headers(response, [])
         return unless response
 
         response.delete(:body)

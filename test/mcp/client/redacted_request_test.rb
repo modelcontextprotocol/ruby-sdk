@@ -30,10 +30,10 @@ module MCP
         assert_equal("refresh_token=the-secret", error.response[:request][:body])
       end
 
-      def test_authorization_header_redacted_leaves_the_body
+      def test_headers_redacted_leaves_the_body
         error = status_error
 
-        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+        assert_same(error, RedactedRequest.headers_redacted(error, []))
 
         assert_equal("[redacted]", error.response[:request][:headers]["Authorization"])
         assert_equal("refresh_token=the-secret", error.response[:request][:body])
@@ -146,15 +146,16 @@ module MCP
         refute_includes(replacement.inspect, "the-secret")
       end
 
-      def test_authorization_header_redacted_replaces_an_error_that_cannot_be_modified
+      def test_headers_redacted_replaces_an_error_that_cannot_be_modified
         # A `FrozenError` prints the Hash it could not modify, the request included.
         error = status_error
         error.set_backtrace(["middleware.rb:1"])
+        error.response[:request][:headers]["X-Api-Key"] = "the-secret"
         error.response[:request][:headers].freeze
         error.response[:request].freeze
         error.response.freeze
 
-        replacement = RedactedRequest.authorization_header_redacted(error)
+        replacement = RedactedRequest.headers_redacted(error, ["X-Api-Key"])
 
         refute_same(error, replacement)
         assert_instance_of(Faraday::ClientError, replacement)
@@ -162,38 +163,40 @@ module MCP
         assert_equal(["middleware.rb:1"], replacement.backtrace)
         assert_equal(400, replacement.response[:status])
         assert_equal('{"error":"invalid_grant"}', replacement.response[:body])
-        assert_equal("[redacted]", replacement.response[:request][:headers]["Authorization"])
+        assert_equal(["[redacted]", "[redacted]"], replacement.response[:request][:headers].values_at("Authorization", "X-Api-Key"))
         assert_equal("Basic the-secret", error.response[:request][:headers]["Authorization"])
       end
 
-      def test_authorization_header_redacted_covers_an_error_that_retains_the_env
+      def test_headers_redacted_covers_an_error_that_retains_the_env
         env = Faraday::Env.from(status: 500, request_headers: Faraday::Utils::Headers.new("Authorization" => "Bearer the-secret"))
         error = Faraday::ServerError.new("failed", env)
 
-        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+        assert_same(error, RedactedRequest.headers_redacted(error, []))
         refute_includes(error.inspect, "the-secret")
       end
 
-      def test_authorization_header_redacted_keeps_the_status_of_an_env_that_cannot_be_modified
+      def test_headers_redacted_keeps_the_status_of_an_env_that_cannot_be_modified
         env = Faraday::Env.from(status: 401, request_headers: Faraday::Utils::Headers.new("Authorization" => "Bearer the-secret"))
         error = Faraday::UnauthorizedError.new("failed", env)
         error.response.request_headers.freeze
         error.response.freeze
 
-        replacement = RedactedRequest.authorization_header_redacted(error)
+        replacement = RedactedRequest.headers_redacted(error, [])
 
         refute_same(error, replacement)
         assert_equal(401, replacement.response[:status])
         refute_includes(replacement.inspect, "the-secret")
       end
 
-      def test_a_frozen_request_with_headers_that_are_not_keeps_the_error_for_the_transport
+      def test_headers_redacted_leaves_the_headers_of_a_frozen_request_as_they_are
         error = status_error
         error.response[:request].freeze
         error.response.freeze
 
-        assert_same(error, RedactedRequest.authorization_header_redacted(error))
-        assert_equal("[redacted]", error.response[:request][:headers]["Authorization"])
+        replacement = RedactedRequest.headers_redacted(error, [])
+
+        refute_includes(replacement.response[:request][:headers].inspect, "the-secret")
+        assert_equal("Basic the-secret", error.response[:request][:headers]["Authorization"])
       end
 
       def test_request_redacted_replaces_a_parsing_error_whose_message_quotes_the_response
@@ -217,7 +220,7 @@ module MCP
         refute_includes(replacement.inspect, "the-issued-token")
       end
 
-      def test_authorization_header_redacted_keeps_a_parsing_error_and_redacts_its_env
+      def test_headers_redacted_keeps_a_parsing_error_and_redacts_its_env
         env = Faraday::Env.from(
           status: 200,
           request_headers: Faraday::Utils::Headers.new("Authorization" => "Bearer the-secret"),
@@ -225,7 +228,7 @@ module MCP
         )
         error = Faraday::ParsingError.new(JSON::ParserError.new("unexpected token"), Faraday::Response.new(env))
 
-        assert_same(error, RedactedRequest.authorization_header_redacted(error))
+        assert_same(error, RedactedRequest.headers_redacted(error, []))
         assert_equal("[redacted]", error.response.env.request_headers["Authorization"])
       end
 

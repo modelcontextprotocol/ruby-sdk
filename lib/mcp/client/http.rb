@@ -521,7 +521,7 @@ module MCP
           yield if block_given?
 
           response = begin
-            redacting_authorization_header do
+            redacting_request_headers do
               client.post("", request, session_headers.merge(request_metadata_headers(method, params))) do |req|
                 req.options.on_data = stream.on_data
               end
@@ -625,7 +625,7 @@ module MCP
       def send_notification(notification:)
         method = notification[:method] || notification["method"]
 
-        redacting_authorization_header do
+        redacting_request_headers do
           client.post("", notification, session_headers) { |req| req.options.on_data = bounded_on_data }
         end
         nil
@@ -664,7 +664,7 @@ module MCP
         end
 
         begin
-          redacting_authorization_header do
+          redacting_request_headers do
             client.delete("", nil, session_headers) { |req| req.options.on_data = bounded_on_data }
           end
         rescue MessageTooLargeError => e
@@ -1327,16 +1327,20 @@ module MCP
         [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0.001].max
       end
 
-      # Runs a request on the transport's connection and, when Faraday raises, replaces the value of the `Authorization` header
-      # in the request the exception retains before it leaves the transport, so the exception that becomes
-      # `RequestHandlerError#original_error` (and its `cause`) does not print the bearer token through `inspect`.
-      def redacting_authorization_header
+      # Runs a request on the transport's connection and, when Faraday raises, replaces the values of the `Authorization` header
+      # and of the headers the application set on the connection in the request the exception retains, so the exception that becomes
+      # `RequestHandlerError#original_error` (and its `cause`) does not print a bearer token or an API key through `inspect`.
+      def redacting_request_headers
         yield
       rescue Faraday::Error => e
-        redacted = RedactedRequest.authorization_header_redacted(e)
+        redacted = RedactedRequest.headers_redacted(e, application_header_names)
         raise if redacted.equal?(e)
 
         raise redacted, cause: nil
+      end
+
+      def application_header_names
+        @client ? @client.headers.keys - ["Accept", "User-Agent"] : []
       end
 
       def require_faraday!
@@ -1508,7 +1512,7 @@ module MCP
       end
 
       def post_client_response(response)
-        redacting_authorization_header do
+        redacting_request_headers do
           client.post("", response, session_headers) { |req| req.options.on_data = bounded_on_data }
         end
       end
@@ -1596,7 +1600,7 @@ module MCP
               # the connection open past the budget by simply sending nothing.
               read_timeout = remaining_reconnection_budget(deadlines[renewals.size])
 
-              redacting_authorization_header do
+              redacting_request_headers do
                 client.get("") do |req|
                   req.headers.update(session_headers)
                   req.headers["Accept"] = SSE_ACCEPT_HEADER
