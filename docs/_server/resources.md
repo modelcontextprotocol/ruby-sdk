@@ -214,9 +214,9 @@ URI template matching supports simple [RFC 6570](https://www.rfc-editor.org/rfc/
 - A variable matches one or more characters excluding `/`.
 - Extracted values are not percent-decoded.
 - A URI does not match when it holds a `..` segment or a NUL, plain or percent-encoded
-  (`..`, `%2e%2e`, `..%2Fetc`), so such a URI does not reach `contents`. Nothing else is refused:
-  a value can still start with `~`, or be an absolute path behind an encoded separator (`%2Fetc%2Fpasswd`),
-  and `File.expand_path(value, root)` follows either out of `root`.
+  (`..`, `%2e%2e`, `..%2Fetc`, `..?page=2`, `docs:../a.txt`), so such a URI does not reach `contents`.
+  Nothing else is refused: a value can still start with `~`, or be an absolute path behind an encoded separator
+  (`%2Fetc%2Fpasswd`), and `File.expand_path(value, root)` follows either out of `root`.
 
 A handler that builds a file path from a value therefore keeps the result under its own directory:
 it joins the value to the directory first, with `root` an absolute path, and serves nothing that is not below it.
