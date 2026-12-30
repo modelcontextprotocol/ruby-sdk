@@ -7197,6 +7197,47 @@ module MCP
           end
         end
 
+        test "handle_request rejects a Host that is not exactly a host and an optional port" do
+          [
+            "localhost:80@evil.example.com",
+            "localhost:8080, evil.example.com",
+            "localhost:8080\nevil.example.com",
+            "localhost:abc",
+            "[::1].evil.example.com",
+            "[localhost]:80",
+            "[127.0.0.1]",
+            "[::1]8080",
+            "[::1",
+            "",
+          ].each do |host|
+            transport = StreamableHTTPTransport.new(@server)
+            request = create_rack_request(
+              "POST",
+              "/",
+              { "CONTENT_TYPE" => "application/json", "HTTP_HOST" => host },
+              { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params }.to_json,
+            )
+
+            assert_equal(403, transport.handle_request(request).first, "expected #{host.inspect} to be rejected")
+          ensure
+            transport.close
+          end
+        end
+
+        test "handle_request matches a bracketed IPv6 address with a zone in allowed_hosts" do
+          transport = StreamableHTTPTransport.new(@server, allowed_hosts: ["fe80::1%25eth0"])
+          request = create_rack_request(
+            "POST",
+            "/",
+            { "CONTENT_TYPE" => "application/json", "HTTP_HOST" => "[fe80::1%25eth0]:8080" },
+            { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params }.to_json,
+          )
+
+          assert_equal(200, transport.handle_request(request).first)
+        ensure
+          transport.close
+        end
+
         test "handle_request matches Host case-insensitively" do
           # Host names are case-insensitive, so an upper-cased loopback Host is allowed.
           request = create_rack_request(
@@ -7275,7 +7316,7 @@ module MCP
         end
 
         test "handle_request rejects opaque and malformed Origins" do
-          ["null", "file:///etc/passwd", "http://localhost:3000/path"].each do |origin|
+          ["null", "file:///etc/passwd", "http://localhost:3000/path", "localhost:3000", "//localhost:3000"].each do |origin|
             transport = StreamableHTTPTransport.new(@server)
             request = create_rack_request(
               "POST",
