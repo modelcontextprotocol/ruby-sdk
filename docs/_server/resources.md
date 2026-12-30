@@ -213,6 +213,18 @@ URI template matching supports simple [RFC 6570](https://www.rfc-editor.org/rfc/
 - Operator expressions such as `{+path}`, `{#fragment}`, or `{?query}` are treated as literal text and never match an expanded URI.
 - A variable matches one or more characters excluding `/`.
 - Extracted values are not percent-decoded.
+- A URI does not match when it holds a `..` segment or a NUL, plain or percent-encoded
+  (`..`, `%2e%2e`, `..%2Fetc`), so such a URI does not reach `contents`. Nothing else is refused:
+  a value can still start with `~`, or be an absolute path behind an encoded separator (`%2Fetc%2Fpasswd`),
+  and `File.expand_path(value, root)` follows either out of `root`.
+
+A handler that builds a file path from a value therefore keeps the result under its own directory:
+it joins the value to the directory first, with `root` an absolute path, and serves nothing that is not below it.
+
+```ruby
+path = File.expand_path(File.join(root, dir, name))
+below_root = path.start_with?("#{root}/")
+```
 
 The `MCP::ResourceTemplate.define` and `MCP::Server#define_resource_template` methods are also available,
 mirroring the resource variants:
