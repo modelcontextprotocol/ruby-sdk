@@ -77,6 +77,9 @@ module MCP
         UNSET_IDLE_TIMEOUT = Object.new.freeze
         private_constant :UNSET_IDLE_TIMEOUT
 
+        HOST_HEADER = /\A(?:\[([^\]:]*:[^\]]*)\]|([^:]+))(?::\d*)?\z/.freeze
+        private_constant :HOST_HEADER
+
         # Default deadline in seconds for a server-to-client request (sampling, elicitation, `roots/list`, `ping`).
         # The spec asks implementations to bound every sent request so a peer that never answers cannot exhaust
         # the sender's resources; without one, a client that opens a session and simply never replies parks
@@ -3370,10 +3373,10 @@ module MCP
 
         # Extracts the host name from a `Host` header value, stripping any port and IPv6 brackets
         # (`[::1]:8080` becomes `::1`, `127.0.0.1:8080` becomes `127.0.0.1`).
+        # Returns nil for a value that is not exactly a host and an optional port.
         def request_hostname(host)
-          return host[/\A\[([^\]]+)\]/, 1] if host.start_with?("[")
-
-          host.split(":").first
+          match = HOST_HEADER.match(host)
+          match[1] || match[2] if match
         end
 
         # Compares the `Origin` authority (host:port) against the request's own `Host`.
@@ -3385,6 +3388,8 @@ module MCP
           return false if host.nil?
 
           normalized = origin.downcase
+          return false unless normalized.start_with?("http://", "https://")
+
           default_port = normalized.start_with?("https://") ? ":443" : ":80"
           authority = normalized.sub(%r{\Ahttps?://}, "")
 
