@@ -52,6 +52,12 @@ pass an `MCP::Client::OAuth::Provider` to the transport instead of a static `Aut
 - Retry only the message that the server refused. When a token expires while a request is running, and the answer to a server request or
   the reconnection of the stream is refused, that message is sent again, and the request itself is not.
   A request renews the token at most once, whatever it sends, and asks for more scopes at most once.
+- Send a message refused with a `401` again with the stored token, once and without renewing, when that token is no longer the one
+  the message was sent with: another request, another client that shares the provider or its storage, or another process has renewed it meanwhile.
+  This does not count as the renewal of the request, so a stored token the server refuses too is still renewed:
+  a message is sent three times at most for `401`s alone, and four times when a step-up follows.
+  A refresh answered `invalid_grant` clears the stored tokens, except when another refresh token and an access token for this server
+  have been stored since the refresh token was read: those are kept, and the message is sent again with them.
 - Request `offline_access` when the client declares the `refresh_token` grant and the authorization server advertises it in
   `scopes_supported` (SEP-2207). The PRM scope selector below runs before this augmentation and cannot disable it.
   Unsupported `offline_access` is stripped from resolved challenge, PRM, and provider scopes.
