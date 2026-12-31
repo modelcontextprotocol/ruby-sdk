@@ -1695,6 +1695,30 @@ module MCP
       end
     end
 
+    test "#handle tools/call answers a name that is not a string without repeating it" do
+      [5, [1], { a: 1 }, nil, 10**20_000].each do |name|
+        response = @server.handle({ jsonrpc: "2.0", method: "tools/call", params: { name: name, arguments: {} }, id: 1 })
+
+        assert_equal({ code: -32602, message: "Invalid params", data: "Missing or invalid name" }, response[:error])
+        refute_match(/\d{20}/, JSON.generate(response))
+        assert_instrumentation_data({ method: "tools/call", error: :invalid_params })
+      end
+    end
+
+    test "#handle tools/call does not ask the tools_list_handler for a name that is not a string" do
+      asked = false
+      server = Server.new(name: "test_server", tools: [TestTool])
+      server.tools_list_handler do |_params|
+        asked = true
+        [TestTool]
+      end
+
+      response = server.handle({ jsonrpc: "2.0", method: "tools/call", params: { name: 5 }, id: 1 })
+
+      assert_equal({ code: -32602, message: "Invalid params", data: "Missing or invalid name" }, response[:error])
+      refute asked
+    end
+
     test "#handle_json returns JSON-RPC error for unknown tool" do
       request = JSON.generate({
         jsonrpc: "2.0",
@@ -1765,6 +1789,16 @@ module MCP
       assert_equal JsonRpcHandler::ErrorCode::INVALID_PARAMS, response.dig(:error, :code)
       assert_equal("Prompt not found unknown_prompt", response[:error][:data])
       assert_instrumentation_data({ method: "prompts/get", error: :prompt_not_found })
+    end
+
+    test "#handle prompts/get answers a name that is not a string without repeating it" do
+      [5, [1], { a: 1 }, nil, 10**20_000].each do |name|
+        response = @server.handle({ jsonrpc: "2.0", method: "prompts/get", id: 1, params: { name: name, arguments: {} } })
+
+        assert_equal({ code: -32602, message: "Invalid params", data: "Missing or invalid name" }, response[:error])
+        refute_match(/\d{20}/, JSON.generate(response))
+        assert_instrumentation_data({ method: "prompts/get", error: :invalid_params })
+      end
     end
 
     test "#handle prompts/get returns invalid params when arguments is not an object" do
@@ -2675,6 +2709,15 @@ module MCP
       assert_equal 1, response[:id]
       assert_equal(-32602, response[:error][:code])
       assert_includes response[:error][:data], "Invalid log level invalid_level"
+    end
+
+    test "#configure_logging_level answers a level that is not a string without repeating it" do
+      [5, [1], { a: 1 }, nil, 10**20_000].each do |level|
+        response = @server.handle({ jsonrpc: "2.0", id: 1, method: "logging/setLevel", params: { level: level } })
+
+        assert_equal({ code: -32602, message: "Invalid params", data: "Missing or invalid level" }, response[:error])
+        refute_match(/\d{20}/, JSON.generate(response))
+      end
     end
 
     test "#configure_logging_level returns an error object when server has not logging capability" do
@@ -4738,6 +4781,37 @@ module MCP
       })
 
       assert_equal(-32_602, response[:error][:code])
+    end
+
+    test "#handle completion/complete answers a ref member that is not a string without repeating it" do
+      server = Server.new(
+        name: "test_server",
+        capabilities: { completions: {} },
+      )
+
+      server.handle({ jsonrpc: "2.0", method: "initialize", id: 1, params: initialize_params })
+      server.handle({ jsonrpc: "2.0", method: "notifications/initialized" })
+
+      [5, [1], { a: 1 }, nil, 10**20_000].each do |value|
+        [
+          { type: value },
+          { type: "ref/prompt", name: value },
+          { type: "ref/resource", uri: value },
+        ].each do |ref|
+          response = server.handle({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "completion/complete",
+            params: {
+              ref: ref,
+              argument: { name: "arg", value: "val" },
+            },
+          })
+
+          assert_equal({ code: -32602, message: "Invalid params", data: "Missing or invalid ref" }, response[:error])
+          refute_match(/\d{20}/, JSON.generate(response))
+        end
+      end
     end
 
     test "#handle completion/complete returns error for missing ref" do

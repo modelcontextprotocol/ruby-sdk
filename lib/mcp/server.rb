@@ -1698,9 +1698,14 @@ module MCP
         raise RequestHandlerError.new("Server does not support logging", request, error_type: :internal_error)
       end
 
-      logging_message_notification = LoggingMessageNotification.new(level: request[:level])
+      level = request[:level]
+      unless level.is_a?(String)
+        raise RequestHandlerError.new("Missing or invalid level", request, error_type: :invalid_params)
+      end
+
+      logging_message_notification = LoggingMessageNotification.new(level: level)
       unless logging_message_notification.valid_level?
-        raise RequestHandlerError.new("Invalid log level #{request[:level]}", request, error_type: :invalid_params)
+        raise RequestHandlerError.new("Invalid log level #{level}", request, error_type: :invalid_params)
       end
 
       if session
@@ -1753,6 +1758,11 @@ module MCP
 
     def call_tool(request, instrumentation_data:, session: nil, related_request_id: nil, cancellation: nil, envelope: nil, auth_info: nil, tool_call_check: nil)
       tool_name = request[:name]
+      unless tool_name.is_a?(String)
+        instrumentation_data.merge!(error: :invalid_params)
+
+        raise RequestHandlerError.new("Missing or invalid name", request, error_type: :invalid_params)
+      end
 
       tool = resolve_tool(request, session: session, related_request_id: related_request_id, cancellation: cancellation, envelope: envelope, auth_info: auth_info)
       unless tool
@@ -2148,6 +2158,12 @@ module MCP
 
     def get_prompt(request, instrumentation_data:, session: nil, related_request_id: nil, cancellation: nil, envelope: nil, auth_info: nil)
       prompt_name = request[:name]
+      unless prompt_name.is_a?(String)
+        instrumentation_data.merge!(error: :invalid_params)
+
+        raise RequestHandlerError.new("Missing or invalid name", request, error_type: :invalid_params)
+      end
+
       prompt = @prompts[prompt_name]
       unless prompt
         instrumentation_data.merge!(error: :prompt_not_found)
@@ -3102,7 +3118,7 @@ module MCP
       end
 
       ref = params[:ref]
-      if !ref.is_a?(Hash) || ref[:type].nil?
+      if !ref.is_a?(Hash) || !ref[:type].is_a?(String)
         raise RequestHandlerError.new("Missing or invalid ref", params, error_type: :invalid_params)
       end
 
@@ -3113,11 +3129,19 @@ module MCP
 
       case ref[:type]
       when "ref/prompt"
+        unless ref[:name].is_a?(String)
+          raise RequestHandlerError.new("Missing or invalid ref", params, error_type: :invalid_params)
+        end
+
         unless @prompts[ref[:name]]
           raise RequestHandlerError.new("Prompt not found: #{ref[:name]}", params, error_type: :invalid_params)
         end
       when "ref/resource"
         uri = ref[:uri]
+        unless uri.is_a?(String)
+          raise RequestHandlerError.new("Missing or invalid ref", params, error_type: :invalid_params)
+        end
+
         found = @resource_index.key?(uri) || @resource_templates.any? { |t| t.uri_template == uri }
         unless found
           raise ResourceNotFoundError.new(uri, params)

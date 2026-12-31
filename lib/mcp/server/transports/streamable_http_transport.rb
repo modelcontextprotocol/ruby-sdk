@@ -1506,7 +1506,7 @@ module MCP
           meta_version = params.is_a?(Hash) && params[:_meta].is_a?(Hash) ? params.dig(:_meta, :"io.modelcontextprotocol/protocolVersion") : nil
           if meta_version && meta_version != header_version
             return header_mismatch_response(
-              "MCP-Protocol-Version header value '#{printable_value(header_version)}' does not match body value '#{printable_value(meta_version)}'",
+              body_value_mismatch("MCP-Protocol-Version", header_version, meta_version),
               body[:id],
             )
           end
@@ -1525,7 +1525,7 @@ module MCP
           end
           if method_header != body[:method]
             return header_mismatch_response(
-              "Mcp-Method header value '#{printable_value(method_header)}' does not match body value '#{printable_value(body[:method])}'",
+              body_value_mismatch("Mcp-Method", method_header, body[:method]),
               body[:id],
             )
           end
@@ -1545,7 +1545,7 @@ module MCP
               decoded_name = decode_header_value(name_header)
               if decoded_name != body_name
                 return header_mismatch_response(
-                  "Mcp-Name header value '#{printable_value(decoded_name)}' does not match body value '#{printable_value(body_name)}'",
+                  body_value_mismatch("Mcp-Name", decoded_name, body_name),
                   body[:id],
                 )
               end
@@ -2270,6 +2270,13 @@ module MCP
         # a valid value comes through unchanged.
         def printable_value(value)
           value.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+        end
+
+        def body_value_mismatch(header, header_value, body_value)
+          mismatch = "#{header} header value '#{printable_value(header_value)}' does not match"
+          return "#{mismatch} the body value, which is not a string" unless body_value.is_a?(String)
+
+          "#{mismatch} body value '#{printable_value(body_value)}'"
         end
 
         def header_mismatch_response(message, id)
