@@ -139,6 +139,32 @@ module MCP
       end
     end
 
+    test "merge reads an object that is no Configuration through its readers" do
+      settings = Struct.new(:validate_tool_call_arguments, :validate_tool_call_results, :protocol_version) do
+        def exception_reporter?
+          false
+        end
+        alias_method :around_request?, :exception_reporter?
+        alias_method :instrumentation_callback?, :exception_reporter?
+        alias_method :max_tool_call_argument_elements?, :exception_reporter?
+
+        def protocol_version?
+          !protocol_version.nil?
+        end
+
+        def instrument_server_context?
+          true
+        end
+      end
+
+      merged = Configuration.new(validate_tool_call_arguments: true).merge(settings.new(false, true, "2025-06-18"))
+
+      refute merged.validate_tool_call_arguments
+      assert merged.validate_tool_call_results
+      assert_predicate merged, :instrument_server_context?
+      assert_equal "2025-06-18", merged.protocol_version
+    end
+
     test "merge takes max_tool_call_argument_elements from the other configuration only when it was set there" do
       five = Configuration.new(max_tool_call_argument_elements: 5)
       unlimited = Configuration.new(max_tool_call_argument_elements: nil)
