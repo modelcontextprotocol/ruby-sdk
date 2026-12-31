@@ -816,6 +816,132 @@ module MCP
         refute_includes(error.original_error.inspect, "secret-token")
       end
 
+      def test_send_request_keeps_the_query_of_the_url_out_of_the_error
+        # Faraday quotes the URL of the request in the message of a status error and retains it in the response.
+        client = HTTP.new(url: "http://example.com/mcp?api_key=secret-key")
+        stub = stub_request(:post, "http://example.com/mcp?api_key=secret-key")
+
+        [400, 401, 403, 404, 422, 500].each do |status|
+          stub.to_return(status: status)
+
+          error = assert_raises(RequestHandlerError) do
+            client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+          end
+
+          assert_no_error_in_the_chain_shows("secret-key", error)
+          assert_same(error.original_error, error.cause)
+          assert_equal(status, error.original_error.response[:status])
+          assert_equal(URI("http://example.com/mcp"), error.original_error.response[:request][:url])
+        end
+
+        assert_requested(stub, times: 6)
+      end
+
+      def test_send_request_keeps_the_parameters_of_the_connection_out_of_the_error
+        client = HTTP.new(url: "http://example.com/mcp") { |faraday| faraday.params["api_key"] = "secret-key" }
+        stub = stub_request(:post, "http://example.com/mcp?api_key=secret-key").to_return(status: 500)
+
+        2.times do
+          error = assert_raises(RequestHandlerError) do
+            client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+          end
+
+          assert_no_error_in_the_chain_shows("secret-key", error)
+          assert_equal("[redacted]", error.original_error.response[:request][:params])
+        end
+
+        assert_requested(stub, times: 2)
+      end
+
+      def test_send_notification_keeps_the_query_of_the_url_out_of_the_error
+        client = HTTP.new(url: "http://example.com/mcp?api_key=secret-key")
+        stub = stub_request(:post, "http://example.com/mcp?api_key=secret-key")
+
+        [401, 500].each do |status|
+          stub.to_return(status: status)
+
+          error = assert_raises(RequestHandlerError) do
+            client.send_notification(notification: { jsonrpc: "2.0", method: "notifications/initialized" })
+          end
+
+          assert_no_error_in_the_chain_shows("secret-key", error)
+          assert_equal(status, error.original_error.response[:status])
+        end
+
+        assert_requested(stub, times: 2)
+      end
+
+      def test_a_request_line_that_the_server_sends_back_is_kept_out_of_the_error
+        # `Net::HTTP` quotes a status line it cannot read, and Faraday takes that text for its `ConnectionFailed`.
+        require "socket"
+
+        WebMock.disable!
+        server = TCPServer.new("127.0.0.1", 0)
+        acceptor = Thread.new do
+          loop do
+            socket = server.accept
+            request_line = socket.gets
+            headers = {}
+            while (line = socket.gets) && line != "\r\n"
+              name, value = line.split(": ", 2)
+              headers[name.downcase] = value&.strip
+            end
+            content_length = headers["content-length"].to_i
+            socket.read(content_length) if content_length.positive?
+            socket.write(request_line)
+            socket.close
+          end
+        rescue IOError, SystemCallError
+          nil
+        end
+
+        begin
+          client = HTTP.new(url: "http://127.0.0.1:#{server.addr[1]}/mcp?api_key=secret-key") do |faraday|
+            faraday.options.timeout = 5
+          end
+
+          [
+            -> { client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" }) },
+            -> { client.send_notification(notification: { jsonrpc: "2.0", method: "notifications/initialized" }) },
+          ].each do |call|
+            error = assert_raises(RequestHandlerError, &call)
+
+            assert_no_error_in_the_chain_shows("secret-key", error)
+            assert_instance_of(Faraday::ConnectionFailed, error.original_error)
+            assert_equal("the request failed (Net::HTTPBadResponse)", error.original_error.message)
+            assert_same(error.original_error, error.cause)
+            assert_nil(error.original_error.cause)
+            assert_nil(error.original_error.wrapped_exception)
+          end
+        ensure
+          acceptor.kill
+          server.close unless server.closed?
+        end
+      ensure
+        WebMock.enable!
+      end
+
+      def test_send_request_keeps_the_reason_of_a_connection_that_is_refused
+        require "socket"
+
+        WebMock.disable!
+        server = TCPServer.new("127.0.0.1", 0)
+        port = server.addr[1]
+        server.close
+        client = HTTP.new(url: "http://127.0.0.1:#{port}/mcp?api_key=secret-key") { |faraday| faraday.options.timeout = 5 }
+
+        error = assert_raises(RequestHandlerError) do
+          client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+        end
+
+        assert_no_error_in_the_chain_shows("secret-key", error)
+        assert_instance_of(Faraday::ConnectionFailed, error.original_error)
+        assert_kind_of(Errno::ECONNREFUSED, error.original_error.wrapped_exception)
+        assert_includes(error.original_error.message, "Connection refused")
+      ensure
+        WebMock.enable!
+      end
+
       def test_resuming_a_stream_redacts_the_authorization_header_from_the_original_error
         # The server closes the stream after a priming event (SEP-1699), so the client resumes it with
         # a GET carrying `Last-Event-ID`; that GET runs after the initial POST completes, still inside `send_request`.
@@ -4646,6 +4772,23 @@ module MCP
 
       def url
         "http://example.com"
+      end
+
+      def assert_no_error_in_the_chain_shows(secret, error)
+        errors = [error]
+        errors.each do |current|
+          [:cause, :original_error, :wrapped_exception].each do |reader|
+            linked = current.public_send(reader) if current.respond_to?(reader)
+            errors << linked if linked && errors.none? { |seen| seen.equal?(linked) }
+          end
+        end
+
+        errors.each do |shown|
+          [shown.message, shown.inspect, shown.full_message(highlight: false)].each do |text|
+            refute_includes(text, secret)
+          end
+          refute_includes(shown.response.inspect, secret) if shown.respond_to?(:response)
+        end
       end
 
       def client
