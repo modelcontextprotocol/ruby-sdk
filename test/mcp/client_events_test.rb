@@ -538,13 +538,20 @@ module MCP
         { "events" => [{ "name" => "n" }] },
         { "events" => [{ "eventId" => 1 }] },
         { "events" => [], "cursor" => 5 },
+        { "events" => [], "cursor" => "c\xFF".dup.force_encoding(Encoding::UTF_8) },
+        { "events" => [{ "eventId" => "e\xFF".dup.force_encoding(Encoding::UTF_8) }], "cursor" => "c" },
         nil,
       ].each do |result|
         @client.stubs(:request).returns({ "result" => result })
 
         assert_raises(Client::EventsResultError, result.inspect) { @client.poll_events(name: "deploy.finished") }
       end
-      [{ "events" => {} }, { "events" => [], "nextCursor" => 5 }, { "events" => [], "nextCursor" => false }].each do |result|
+      [
+        { "events" => {} },
+        { "events" => [], "nextCursor" => 5 },
+        { "events" => [], "nextCursor" => false },
+        { "events" => [], "nextCursor" => "p\xFF".dup.force_encoding(Encoding::UTF_8) },
+      ].each do |result|
         @client.stubs(:request).returns({ "result" => result })
 
         assert_raises(Client::EventsResultError, result.inspect) { @client.list_events }

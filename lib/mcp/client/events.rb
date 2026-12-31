@@ -83,7 +83,7 @@ module MCP
         raise EventsResultError, "events/list returned no `events` Array." unless events.is_a?(Array)
 
         next_cursor = result["nextCursor"]
-        raise EventsResultError, "events/list returned a `nextCursor` that is not a String." unless next_cursor.nil? || next_cursor.is_a?(String)
+        raise EventsResultError, "events/list returned a `nextCursor` that is not a String of valid UTF-8." unless next_cursor.nil? || events_text?(next_cursor)
 
         listed = events.select { |event| event.is_a?(Hash) && !exclude_invalid_event_x_mcp_header?(event) }
 
@@ -118,11 +118,11 @@ module MCP
         end
 
         events = result["events"] if result.is_a?(Hash)
-        unless events.is_a?(Array) && events.all? { |event| event.is_a?(Hash) && event["eventId"].is_a?(String) }
-          raise EventsResultError, "events/poll returned no `events` Array of objects with an `eventId`."
+        unless events.is_a?(Array) && events.all? { |event| event.is_a?(Hash) && events_text?(event["eventId"]) }
+          raise EventsResultError, "events/poll returned no `events` Array of objects with an `eventId` of valid UTF-8."
         end
         next_cursor = result["cursor"]
-        raise EventsResultError, "events/poll returned a cursor that is not a String." unless next_cursor.nil? || next_cursor.is_a?(String)
+        raise EventsResultError, "events/poll returned a cursor that is not a String of valid UTF-8." unless next_cursor.nil? || events_text?(next_cursor)
 
         PollEventsResult.new(
           events: events.freeze,
@@ -208,6 +208,10 @@ module MCP
       end
 
       private
+
+      def events_text?(value)
+        value.is_a?(String) && value.valid_encoding?
+      end
 
       def ensure_events_advertised!
         return if events_capability
