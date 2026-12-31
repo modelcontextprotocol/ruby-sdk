@@ -500,6 +500,7 @@ module MCP
         method = request[:method] || request["method"]
         params = request[:params] || request["params"]
         renewals = []
+        request_headers = nil
 
         require_faraday!
 
@@ -517,7 +518,7 @@ module MCP
             max_message_bytes: @max_message_bytes,
             on_request: lambda do |message|
               answer = response_to_server_request(message)
-              repeating_when_refused(method, params, renewals) { send_client_response(answer) }
+              repeating_when_refused(method, params, renewals) { |_repeated, headers| send_client_response(answer, headers) }
             end,
             request_id: request_id,
           )
@@ -526,7 +527,9 @@ module MCP
 
           response = begin
             redacting_request_headers do
-              client.post("", request, session_headers.merge(request_metadata_headers(method, params))) do |req|
+              connection = client
+              request_headers = session_headers
+              connection.post("", request, request_headers.merge(request_metadata_headers(method, params))) do |req|
                 req.options.on_data = stream.on_data
               end
             end
@@ -580,7 +583,7 @@ module MCP
             original_error: e,
           )
         rescue Faraday::UnauthorizedError, Faraday::ForbiddenError => e
-          retry if renew_authorization(e, renewals)
+          retry if renew_authorization(e, renewals, request_headers)
 
           raise refusal_error(e, method, params)
         rescue Faraday::ResourceNotFound => e
@@ -1043,12 +1046,14 @@ module MCP
 
       def repeating_when_refused(method, params, renewals)
         repeated = false
+        headers = nil
 
         begin
-          yield repeated
+          headers = redacting_request_headers { session_headers }
+          yield repeated, headers
         rescue Faraday::UnauthorizedError, Faraday::ForbiddenError => e
           begin
-            raise refusal_error(e, method, params) unless renew_authorization(e, renewals)
+            raise refusal_error(e, method, params) unless renew_authorization(e, renewals, headers)
 
             resume_listening
           rescue StandardError => failure
@@ -1060,14 +1065,20 @@ module MCP
         end
       end
 
-      def renew_authorization(error, renewals)
+      def renew_authorization(error, renewals, sent_headers)
         return false unless @oauth
 
         if error.is_a?(Faraday::UnauthorizedError)
+          if !renewals.include?(:stored_token) && another_token_stored?(sent_headers)
+            renewals << :stored_token
+            return true
+          end
           return false if renewals.include?(:oauth)
 
           renewals << :oauth
-          run_oauth_flow!(unauthorized_error: error)
+          if run_oauth_flow!(unauthorized_error: error) == :stored_token && !renewals.include?(:stored_token)
+            renewals[renewals.index(:oauth)] = :stored_token
+          end
         else
           # OAuth 2.0 step-up: a 403 carrying `error="insufficient_scope"` in
           # the Bearer challenge means the existing access token is valid
@@ -1082,6 +1093,18 @@ module MCP
         end
 
         true
+      end
+
+      def another_token_stored?(sent_headers)
+        stored = stored_authorization
+
+        !stored.nil? && stored != (sent_headers || {})["Authorization"]
+      end
+
+      def stored_authorization
+        session_headers["Authorization"]
+      rescue StandardError
+        nil
       end
 
       def refusal_error(error, method, params)
@@ -1107,7 +1130,8 @@ module MCP
       def run_oauth_flow!(unauthorized_error:)
         params = parse_www_authenticate_from_error(unauthorized_error)
         flow = MCP::Client::OAuth::Flow.new(provider: @oauth)
-        return if attempt_refresh(flow: flow, resource_metadata_url: params["resource_metadata"])
+        refreshed = attempt_refresh(flow: flow, resource_metadata_url: params["resource_metadata"])
+        return refreshed if refreshed
 
         run_full_authorization_flow!(flow: flow, params: params)
       end
@@ -1186,7 +1210,8 @@ module MCP
       # on success and falsy on either "no refresh token available" or "refresh attempt failed"
       # (in which case the caller should run the full interactive flow).
       def attempt_refresh(flow:, resource_metadata_url:)
-        return false unless refresh_token_available?
+        presented = stored_refresh_token
+        return false if presented.empty?
 
         # Use the snapshotted URL for the same reason as `run_oauth_flow!` above:
         # post-construction `@url` mutation must not redirect token-refresh
@@ -1196,6 +1221,8 @@ module MCP
         flow.refresh!(server_url: @oauth_server_url, resource_metadata_url: resource_metadata_url)
         true
       rescue MCP::Client::OAuth::Flow::InvalidGrantError
+        return :stored_token if other_tokens_stored?(presented)
+
         # The refresh token has been revoked or expired by the AS. Wipe it so
         # the full interactive flow runs fresh on the retry.
         @oauth.clear_tokens!
@@ -1207,11 +1234,17 @@ module MCP
         false
       end
 
-      def refresh_token_available?
-        tokens = @oauth.tokens
-        return false unless tokens.is_a?(Hash)
+      def other_tokens_stored?(refused_refresh_token)
+        ![refused_refresh_token, ""].include?(stored_refresh_token) && !stored_authorization.nil?
+      rescue StandardError
+        false
+      end
 
-        !(tokens["refresh_token"] || tokens[:refresh_token]).to_s.empty?
+      def stored_refresh_token
+        tokens = @oauth.tokens
+        return "" unless tokens.is_a?(Hash)
+
+        (tokens["refresh_token"] || tokens[:refresh_token]).to_s
       end
 
       def capture_session_info(method, headers, body)
@@ -1525,27 +1558,30 @@ module MCP
         end
       end
 
-      def send_client_response(response)
-        post_client_response(response)
+      def send_client_response(response, headers = nil)
+        post_client_response(response, headers)
       rescue JSON::GeneratorError => e
         # What a handler returned cannot be written as JSON. The server is answered as for a handler that raises,
         # and the request this stream belongs to goes on: it was sent, so it must not look as if it had failed to be.
         warn("MCP::Client::HTTP: the answer to a server request cannot be written as JSON: #{e.class}")
         begin
-          post_client_response({
-            jsonrpc: JsonRpcHandler::Version::V2_0,
-            id: response[:id],
-            error: { code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR, message: "Internal error" },
-          })
+          post_client_response(
+            {
+              jsonrpc: JsonRpcHandler::Version::V2_0,
+              id: response[:id],
+              error: { code: JsonRpcHandler::ErrorCode::INTERNAL_ERROR, message: "Internal error" },
+            },
+            headers,
+          )
         rescue JSON::GeneratorError
           # The id itself cannot be written, so there is no answer to give.
           nil
         end
       end
 
-      def post_client_response(response)
+      def post_client_response(response, headers)
         redacting_request_headers do
-          client.post("", response, session_headers) { |req| req.options.on_data = bounded_on_data }
+          client.post("", response, headers || session_headers) { |req| req.options.on_data = bounded_on_data }
         end
       end
 
@@ -1623,7 +1659,7 @@ module MCP
           stream.restart_from(last_event_id, retry_ms)
 
           reconnect_response = begin
-            repeating_when_refused(method, params, renewals) do |repeated|
+            repeating_when_refused(method, params, renewals) do |repeated, headers|
               stream.restart_from(last_event_id, retry_ms) if repeated
 
               # Bound the resumed stream's idle time by what is left of the budget, rather than leaving it to
@@ -1634,7 +1670,7 @@ module MCP
 
               redacting_request_headers do
                 client.get("") do |req|
-                  req.headers.update(session_headers)
+                  req.headers.update(headers)
                   req.headers["Accept"] = SSE_ACCEPT_HEADER
                   req.headers[LAST_EVENT_ID_HEADER] = last_event_id if last_event_id
                   req.options.read_timeout = read_timeout
