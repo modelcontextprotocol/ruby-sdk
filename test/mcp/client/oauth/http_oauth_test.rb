@@ -57,9 +57,15 @@ module MCP
           @mcp_url = "https://srv.example.com/mcp"
           @prm_url = "https://srv.example.com/.well-known/oauth-protected-resource/mcp"
           @auth_base = "https://auth.example.com"
+          @threads_before_the_test = Thread.list
         end
 
+        # `Thread#kill` does not wait, and a listener a test has stopped may still be sending a request,
+        # which WebMock would count in the next test.
         def teardown
+          started = Thread.list - @threads_before_the_test
+          wait_until { started.none?(&:alive?) }
+        ensure
           WebMock.reset!
         end
 
