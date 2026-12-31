@@ -196,7 +196,8 @@ and yields each batch that holds events, moves the cursor or reports a gap:
 - An event whose `eventId` it already yielded is dropped (it remembers the last 1,000).
 - A poll that fails for the connection or for the server, an internal error (`-32603`) included,
   is sent again after a wait of 1 to 5 seconds that doubles up to a minute, whatever the two intervals above are,
-  for as long as it takes: the watch says nothing meanwhile.
+  for as long as it takes: the watch says nothing meanwhile. A stdio server whose process has ended is not waited for:
+  the failure is raised, and closing the transport and connecting again starts the server anew.
 - An event type the server does not know, or whose schema it says has changed, is looked for in `events/list` once more
   and polled again while it is still offered. A second such answer is raised.
 

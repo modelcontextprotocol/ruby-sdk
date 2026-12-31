@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "open3"
+require "tempfile"
 require "faraday"
 require "rack"
 require "mcp/client/http"
@@ -546,6 +547,42 @@ module MCP
       @client.stubs(:request).returns({ "result" => { "events" => {} } })
 
       assert_raises(Client::EventsResultError) { @client.list_events }
+    end
+
+    test "watch_events raises once the process of a stdio server has ended" do
+      script = Tempfile.new(["events_server", ".rb"])
+      script.write(<<~RUBY)
+        require "mcp"
+
+        server = MCP::Server.new(name: "gone", events: [])
+        server.define_event(name: "tick", description: "tick", authorize: proc { |_arguments, server_context:| true }) do |_arguments, cursor, **|
+          MCP::Events::Batch.new(cursor: cursor || "0")
+        end
+        $stdout.sync = true
+        puts server.handle_json($stdin.gets)
+        sleep
+      RUBY
+      script.close
+      transport = Client::Stdio.new(
+        command: RbConfig.ruby,
+        args: ["-I", File.expand_path("../../lib", __dir__), script.path],
+        inherit_env: true,
+        read_timeout: 30,
+      )
+      client = Client.new(transport: transport)
+      client.connect(mode: :modern, capabilities: { extensions: Events.capability })
+      process = transport.instance_variable_get(:@wait_thread)
+      Process.kill("KILL", process.pid)
+      assert process.join(10), "the server process did not end"
+
+      error = Timeout.timeout(10) do
+        assert_raises(Client::RequestHandlerError) { client.watch_events(name: "tick") { |_batch| flunk } }
+      end
+
+      assert_equal "Server process has exited", error.message
+    ensure
+      transport.close
+      script.unlink
     end
 
     test "watch_events needs a block and sane intervals" do
