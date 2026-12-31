@@ -151,8 +151,9 @@ to a server-to-client request, and the answer to the session DELETE. These bodie
 `event_stream_parser`. An over-limit DELETE reply raises a transport error before its status is handled, including 404 or 405; replies with those statuses
 within the limit are still tolerated. It defaults to `4 * 1024 * 1024` (4 MiB); raise it if your server returns larger responses.
 
-On the `initialize` lifecycle, `MCP::Client::HTTP.new` accepts `max_reconnection_wait:`, a positive, finite budget in seconds for resuming an SSE stream
-that ended before the response because the server closed it or the connection dropped. The modern lifecycle has no stream resumption.
+`MCP::Client::HTTP.new` also accepts `max_reconnection_wait:`, a positive, finite budget in seconds for resuming an SSE stream
+that ended before the response because the server closed it or the connection dropped. Streams are resumed on the `initialize` lifecycle only:
+the modern lifecycle has no stream resumption.
 The budget gates every wait between reconnection attempts,
 and what is left of it becomes the read timeout of each resumed stream and limits the time to connect. The server chooses that wait through the SSE `retry:` field, and resuming happens on the calling thread,
 so without a budget a server answering with a large `retry:` parks a thread of your application for as long as it likes. It defaults to `300` (5 minutes).
