@@ -2553,7 +2553,9 @@ module MCP
     def event_writable?(event, name, request)
       # Written where it stands in the answer, since how deep data may nest is counted from the top. The array is
       # the one that a batch of requests puts around its answers.
-      [{ result: { events: [event.to_h(name)] } }].to_json
+      answer = [{ result: { events: [event.to_h(name)] } }]
+      JSON.generate(answer)
+      answer.to_json
       true
     rescue *TaskManager::WORK_ERRORS => e
       report_exception(e, { request: request })
