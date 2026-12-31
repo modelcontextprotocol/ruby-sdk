@@ -197,7 +197,8 @@ and yields each batch that holds events, moves the cursor or reports a gap:
 - A poll that fails for the connection or for the server, an internal error (`-32603`) included,
   is sent again after a wait of 1 to 5 seconds that doubles up to a minute, whatever the two intervals above are,
   for as long as it takes: the watch says nothing meanwhile.
-  A stdio server that has ended or closed its output is not waited for:
+  A stdio server that has ended or closed its output is not waited for,
+  nor is one that closed its input once a write to it has failed (a request it read before is still waited for):
   the failure is raised, and closing the transport and connecting again starts the server anew.
   Neither is a failure that left the transport closed, such as a frame of a stdio server over `max_line_bytes:`.
 - An event type the server does not know, or whose schema it says has changed, is looked for in `events/list` once more
