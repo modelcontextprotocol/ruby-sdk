@@ -1702,9 +1702,15 @@ module MCP
             faraday.use(rewrite_query_middleware)
           end
 
-          assert_raises(MCP::Client::HTTP::InsecureURLError) do
+          error = assert_raises(MCP::Client::HTTP::InsecureURLError) do
             transport.send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
           end
+
+          assert_equal(
+            'Effective request URL "https://srv.example.com/mcp" does not match the URL validated at initialize time ' \
+              '("https://srv.example.com/mcp"), each shown without its query; refusing to send a bearer token.',
+            error.message,
+          )
         end
 
         def test_send_request_rejects_middleware_env_url_rewrite

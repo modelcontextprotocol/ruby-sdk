@@ -39,6 +39,113 @@ module MCP
         assert_equal("refresh_token=the-secret", error.response[:request][:body])
       end
 
+      def test_url_redacted_replaces_an_error_whose_message_quotes_the_url_and_keeps_the_rest
+        error = status_error
+        error.set_backtrace(["middleware.rb:1"])
+
+        replacement = RedactedRequest.url_redacted(error)
+
+        assert_instance_of(Faraday::ClientError, replacement)
+        assert_equal("the server responded with status 400 for POST https://as.example.com/token", replacement.message)
+        assert_equal(["middleware.rb:1"], replacement.backtrace)
+        assert_equal(400, replacement.response[:status])
+        assert_equal('{"error":"invalid_grant"}', replacement.response[:body])
+        request = replacement.response[:request]
+        assert_equal(URI("https://as.example.com/token"), request[:url])
+        assert_equal("/token", request[:url_path])
+        assert_equal("[redacted]", request[:params])
+        assert_equal("refresh_token=the-secret", request[:body])
+        assert_equal(URI("https://user:the-secret@as.example.com/token?key=the-secret"), error.response[:request][:url])
+      end
+
+      def test_url_redacted_redacts_in_place_when_the_message_does_not_quote_the_url
+        hash_error = Faraday::ClientError.new("refused", status_error.response)
+        env = Faraday::Env.from(
+          status: 200,
+          url: URI("https://as.example.com/token?key=the-secret#the-secret"),
+          request_headers: Faraday::Utils::Headers.new,
+        )
+        env_error = Faraday::ParsingError.new(JSON::ParserError.new("unexpected token"), Faraday::Response.new(env))
+
+        assert_same(hash_error, RedactedRequest.url_redacted(hash_error))
+        assert_same(env_error, RedactedRequest.url_redacted(env_error))
+
+        assert_equal(URI("https://as.example.com/token"), hash_error.response[:request][:url])
+        assert_equal("[redacted]", hash_error.response[:request][:params])
+        assert_equal(URI("https://as.example.com/token"), env_error.response.env.url)
+        refute_includes(env_error.inspect, "the-secret")
+      end
+
+      def test_url_redacted_replaces_an_error_that_cannot_be_modified
+        error = Faraday::ClientError.new("refused", status_error.response)
+        error.response[:request].freeze
+        error.response.freeze
+
+        replacement = RedactedRequest.url_redacted(error)
+
+        refute_same(error, replacement)
+        assert_equal("refused", replacement.message)
+        assert_equal(400, replacement.response[:status])
+        assert_equal(URI("https://as.example.com/token"), replacement.response[:request][:url])
+        assert_equal("[redacted]", replacement.response[:request][:params])
+      end
+
+      def test_url_redacted_returns_an_error_whose_url_has_nothing_to_remove_as_it_is
+        url = URI("https://as.example.com/token")
+        with_url = Faraday::ServerError.new("failed for #{url}", { status: 500, request: { url: url, params: nil } })
+
+        [with_url, Faraday::ServerError.new("failed", { status: 500 }), Faraday::ConnectionFailed.new("refused")].each do |error|
+          assert_same(error, RedactedRequest.url_redacted(error))
+        end
+        assert_same(url, with_url.response[:request][:url])
+      end
+
+      def test_peer_text_redacted_replaces_an_error_whose_text_the_peer_may_have_written
+        [
+          Net::HTTPBadResponse.new("wrong status line: \"POST /mcp?key=the-secret HTTP/1.1\""),
+          RuntimeError.new("no answer from https://as.example.com/token?key=the-secret"),
+          status_error,
+        ].each do |rescued|
+          error = raised_while_handling(rescued) { raise Faraday::ConnectionFailed, rescued }
+          assert_includes(error.message, "the-secret")
+
+          replacement = RedactedRequest.peer_text_redacted(error)
+
+          assert_instance_of(Faraday::ConnectionFailed, replacement)
+          assert_equal("the request failed (#{rescued.class.name})", replacement.message)
+          assert_equal(error.backtrace, replacement.backtrace)
+          assert_nil(replacement.response)
+          assert_nil(replacement.cause)
+          assert_nil(replacement.wrapped_exception)
+          refute_includes(replacement.inspect + replacement.full_message, "the-secret")
+        end
+      end
+
+      def test_peer_text_redacted_returns_a_local_failure_as_it_is
+        {
+          Faraday::ConnectionFailed => Errno::ECONNREFUSED.new("connect(2) for 127.0.0.1:9"),
+          Faraday::SSLError => OpenSSL::SSL::SSLError.new("SSL_connect returned=1 errno=0 state=error: certificate verify failed"),
+          Faraday::TimeoutError => Net::ReadTimeout.new,
+        }.each do |error_class, reason|
+          error = raised_while_handling(reason) { raise error_class, reason }
+
+          assert_same(error, RedactedRequest.peer_text_redacted(error))
+          assert_equal(reason.message, error.message)
+          assert_same(reason, error.wrapped_exception)
+        end
+      end
+
+      def test_peer_text_redacted_returns_an_error_with_a_response_or_a_text_of_its_own_as_it_is
+        [
+          Faraday::ConnectionFailed.new("refused"),
+          Faraday::TimeoutError.new,
+          Faraday::ParsingError.new(JSON::ParserError.new("unexpected token"), { status: 200 }),
+          status_error,
+        ].each do |error|
+          assert_same(error, RedactedRequest.peer_text_redacted(error))
+        end
+      end
+
       def test_request_redacted_replaces_an_error_that_retains_the_env_or_a_response
         env = Faraday::Env.from(
           status: 500,
@@ -184,7 +291,7 @@ module MCP
 
         replacement = RedactedRequest.request_redacted(error_class.new(response: status_error.response))
 
-        assert_instance_of(Faraday::Error, replacement)
+        assert_instance_of(Faraday::ClientError, replacement)
         assert_equal("TokenError: the server responded with status 400", replacement.message)
         assert_equal(400, replacement.response_status)
         refute_includes(replacement.inspect, "the-secret")

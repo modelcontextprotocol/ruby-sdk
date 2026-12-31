@@ -1239,12 +1239,14 @@ module MCP
           unless Discovery.resource_covers?(prm: prm_canonical, server: server_canonical)
             raise AuthorizationError,
               "Protected resource metadata `resource` does not match the MCP server URL " \
-                "(server=#{server_canonical}, prm=#{prm_canonical})."
+                "(server=#{Discovery.redact_url(server_canonical)}, prm=#{Discovery.redact_url(prm_canonical)}, " \
+                "each shown without its query)."
           end
 
           unless canonical_except_spelling?(prm_resource, prm_canonical)
             raise AuthorizationError,
-              "Protected resource metadata `resource` is not in canonical form (expected #{prm_canonical})."
+              "Protected resource metadata `resource` is not in canonical form " \
+                "(expected #{Discovery.redact_url(prm_canonical)}, shown without its query)."
           end
 
           prm_resource
@@ -1266,8 +1268,8 @@ module MCP
         # a raw `URI::InvalidURIError` / `ArgumentError`.
         def safe_canonicalize_url(url, label:)
           Discovery.canonicalize_url(url)
-        rescue URI::InvalidURIError, ArgumentError => e
-          raise AuthorizationError, "#{label} #{url.inspect} is not a valid URI: #{e.message}."
+        rescue URI::InvalidURIError, ArgumentError
+          raise AuthorizationError, "#{label} #{Discovery.redact_url(url)} is not a valid URI.", cause: nil
         end
 
         # Validates the RFC 9207 `iss` authorization response parameter against the issuer of the authorization server

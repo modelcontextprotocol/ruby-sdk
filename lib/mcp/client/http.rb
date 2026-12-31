@@ -105,9 +105,10 @@ module MCP
             # Surface the *canonicalized* form (no userinfo, no fragment) so
             # credentials like `user:pass@` cannot leak into logs, stack
             # traces, or exception reporters.
+            effective, expected = [effective, @expected_url].map { |url| MCP::Client::OAuth::Discovery.redact_url(url) }
             raise InsecureURLError,
-              "Effective request URL #{effective.inspect} does not match the URL " \
-                "validated at initialize time (#{@expected_url.inspect}); refusing to send a bearer token."
+              "Effective request URL #{effective.inspect} does not match the URL validated at initialize time " \
+                "(#{expected.inspect}), each shown without its query; refusing to send a bearer token."
           end
           @app.call(env)
         end
@@ -1363,7 +1364,8 @@ module MCP
       def redacting_request_headers
         yield
       rescue Faraday::Error => e
-        redacted = RedactedRequest.headers_redacted(e, application_header_names)
+        redacted = RedactedRequest.url_redacted(RedactedRequest.headers_redacted(e, application_header_names))
+        redacted = RedactedRequest.peer_text_redacted(redacted)
         raise if redacted.equal?(e)
 
         raise redacted, cause: nil

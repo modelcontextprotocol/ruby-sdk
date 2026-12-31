@@ -5656,6 +5656,46 @@ module MCP
           refute_includes(error.message, "t0psecret")
         end
 
+        def test_run_resource_mismatch_error_does_not_show_the_query_of_either_url
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: "https://srv.example.com/mcp?api_key=other-key", authorization_servers: [@auth_base]),
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: ssrf_test_provider).run!(
+              server_url: "https://srv.example.com/mcp?api_key=secret-key",
+              resource_metadata_url: @prm_url,
+            )
+          end
+
+          assert_equal(
+            "Protected resource metadata `resource` does not match the MCP server URL " \
+              "(server=https://srv.example.com/mcp, prm=https://srv.example.com/mcp, each shown without its query).",
+            error.message,
+          )
+        end
+
+        def test_run_malformed_resource_error_does_not_show_the_value
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: "https://srv.example.com/mcp bad?api_key=secret-key", authorization_servers: [@auth_base]),
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: ssrf_test_provider).run!(
+              server_url: "https://srv.example.com/mcp?api_key=secret-key",
+              resource_metadata_url: @prm_url,
+            )
+          end
+
+          assert_equal("PRM `resource` [unparseable URL] is not a valid URI.", error.message)
+          assert_nil(error.cause)
+          refute_includes(error.full_message, "secret-key")
+        end
+
         def test_run_blocks_cross_tenant_query_bypass
           # A hijacked PRM that advertises a different tenant's `resource`
           # MUST cause an audience-binding failure rather than allowing
@@ -5774,7 +5814,8 @@ module MCP
             end
 
             assert_equal(
-              "Protected resource metadata `resource` is not in canonical form (expected #{server_url}).",
+              "Protected resource metadata `resource` is not in canonical form " \
+                "(expected #{server_url.sub(/\?.*/, "")}, shown without its query).",
               error.message,
             )
           end

@@ -5,7 +5,7 @@ module MCP
     # Removes the credentials of a request from the `Faraday::Error` that retains it, before the error leaves the SDK:
     # `Faraday::Error#inspect` prints what is retained, which is what error reporters and log lines do with a `cause`.
     #
-    # Both entry points return the error to raise: the one given, or a replacement to raise with `cause: nil`.
+    # Every entry point returns the error to raise: the one given, or a replacement to raise with `cause: nil`.
     #
     # @api private
     module RedactedRequest
@@ -22,6 +22,26 @@ module MCP
         return error if redact_headers_of!(error, names)
 
         replacement_for(error, error.message) { response_with_redacted_headers(error.response, names) }
+      end
+
+      def url_redacted(error)
+        url = retained_url(error.response)
+        return error if url.nil?
+
+        redacted = redacted_url(url)
+        return error if redacted.to_s == url.to_s
+
+        message = error.message.gsub(url.to_s) { redacted.to_s }
+        return error if message == error.message && redact_url!(error, redacted)
+
+        replacement_for(error, message) { response_without_url_credentials(error.response) }
+      end
+
+      def peer_text_redacted(error)
+        rescued = error.wrapped_exception
+        return error if error.response || rescued.nil? || local_failure?(rescued)
+
+        replacement_for(error, "the request failed (#{rescued.class})") { nil }
       end
 
       # For the OAuth flow. The message of the error quotes the URL of the request, or for a parsing error the response body,
@@ -66,6 +86,25 @@ module MCP
         end
       end
 
+      def retained_url(response)
+        if response.is_a?(Hash)
+          request = response[:request]
+          request[:url] if request.is_a?(Hash)
+        elsif (env = env_of(response))
+          env.url if env.respond_to?(:url)
+        end
+      end
+
+      def redact_url!(error, redacted)
+        holder, = retained_request(error.response)
+        holder[:url] = redacted
+        holder[:params] = REDACTED if holder[:params]
+
+        true
+      rescue StandardError
+        false
+      end
+
       def env_of(response)
         env = response.respond_to?(:env) ? response.env : response
 
@@ -93,11 +132,15 @@ module MCP
       def reason_of(error)
         rescued = error.wrapped_exception
 
-        if rescued && rescued.class.ancestors.any? { |ancestor| LOCAL_FAILURES.include?(ancestor.name) }
+        if rescued && local_failure?(rescued)
           rescued.message[0, MAX_REASON_LENGTH]
         else
           "the request failed"
         end
+      end
+
+      def local_failure?(rescued)
+        rescued.class.ancestors.any? { |ancestor| LOCAL_FAILURES.include?(ancestor.name) }
       end
 
       def retains_response?(error, causes: true)
@@ -119,7 +162,7 @@ module MCP
         false
       end
 
-      # An error class with a constructor of its own may not take these arguments; a `Faraday::Error` then names it.
+      # An error class with a constructor of its own may not take these arguments; the nearest class above it that does then names it.
       def replacement_for(error, message)
         response = begin
           yield
@@ -127,10 +170,15 @@ module MCP
           nil
         end
 
-        begin
-          with_backtrace_of(error, error.class.new(message, response))
-        rescue StandardError
-          with_backtrace_of(error, Faraday::Error.new("#{error.class.name}: #{message}", response))
+        error.class.ancestors.each do |candidate|
+          next unless candidate.is_a?(Class) && candidate <= Faraday::Error
+
+          text = candidate.equal?(error.class) ? message : "#{error.class.name}: #{message}"
+          begin
+            return with_backtrace_of(error, candidate.new(text, response))
+          rescue StandardError
+            next
+          end
         end
       end
 
@@ -175,10 +223,23 @@ module MCP
       end
 
       def request_without_credentials(request)
+        request = request_without_url_credentials(request)
+        request[:body] = REDACTED unless request[:body].nil?
+
+        request
+      end
+
+      def response_without_url_credentials(response)
+        response = response.is_a?(Hash) ? response.dup : response_of(env_of(response))
+        response[:request] = request_without_url_credentials(response[:request]) if response[:request].is_a?(Hash)
+
+        response
+      end
+
+      def request_without_url_credentials(request)
         request = request.dup
         request[:url] = redacted_url(request[:url]) if request[:url]
         request[:params] = REDACTED if request[:params]
-        request[:body] = REDACTED unless request[:body].nil?
 
         request
       end
