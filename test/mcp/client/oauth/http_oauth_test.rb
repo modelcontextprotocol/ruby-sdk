@@ -2350,6 +2350,26 @@ module MCP
           assert_requested(resumed, times: 1)
         end
 
+        def test_an_error_of_the_token_storage_on_resuming_a_stream_does_not_show_the_headers_of_its_request
+          provider = build_refreshable_listener_provider
+          failure = Faraday::ServerError.new(
+            "storage",
+            { status: 500, headers: {}, request: { headers: { "Authorization" => "Bearer storage-secret" } } },
+          )
+          stub_request(:post, @mcp_url).to_return do |_request|
+            provider.define_singleton_method(:access_token) { raise failure }
+
+            { status: 200, headers: { "Content-Type" => "text/event-stream" }, body: "id: event-1\nretry: 100\ndata:\n\n" }
+          end
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          client.stubs(:sleep)
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: tools_list_request) }
+
+          assert_kind_of(Faraday::ServerError, error.original_error)
+          refute_includes(error.original_error.inspect, "storage-secret")
+        end
+
         def test_listener_reopens_after_oauth_token_renewal
           stub_listener_oauth_refresh_server
           reopened = stub_listener_token_expiry
@@ -2874,7 +2894,328 @@ module MCP
           client&.send(:stop_listening)
         end
 
+        def test_a_request_refused_with_a_token_that_was_renewed_meanwhile_is_sent_again_with_the_stored_token
+          provider, redirects = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          refused, release, served = stub_server_that_refuses_the_first_access_token
+          grants = Queue.new
+          stub_request(:post, "#{@auth_base}/token").to_return do |request|
+            grants << URI.decode_www_form(request.body).to_h["refresh_token"]
+
+            grants.size == 1 ? rotated_tokens : invalid_grant
+          end
+
+          threads = requests_in_threads([client, client])
+          2.times { Timeout.timeout(5) { refused.pop } }
+          release << true
+          Timeout.timeout(5) { served.pop }
+          release << true
+          threads.each { |thread| assert(thread.join(10), "a request did not return") }
+
+          assert_equal(["R0"], Array.new(grants.size) { grants.pop })
+          assert_equal(0, redirects.size)
+          assert_equal([{ "tools" => [] }] * 2, threads.map(&:value))
+          assert_equal(["A1", "R1"], provider.tokens.values_at("access_token", "refresh_token"))
+        ensure
+          threads&.each(&:kill)
+        end
+
+        def test_a_refresh_refused_after_another_request_renewed_the_tokens_keeps_them
+          provider, redirects = build_provider_with_a_rotating_refresh_token
+          clients = Array.new(2) { HTTP.new(url: @mcp_url, oauth: provider) }
+          refused, release, served = stub_server_that_refuses_the_first_access_token
+          grants = Queue.new
+          first = Queue.new
+          first << true
+          second_arrived = Queue.new
+          stub_request(:post, "#{@auth_base}/token").to_return do |request|
+            grants << URI.decode_www_form(request.body).to_h["refresh_token"]
+            winner = begin
+              first.pop(true)
+            rescue ThreadError
+              false
+            end
+
+            if winner
+              Timeout.timeout(5) { second_arrived.pop }
+              rotated_tokens
+            else
+              second_arrived << true
+              Timeout.timeout(5) { served.pop }
+              invalid_grant
+            end
+          end
+
+          threads = requests_in_threads(clients)
+          2.times { Timeout.timeout(5) { refused.pop } }
+          2.times { release << true }
+          threads.each { |thread| assert(thread.join(10), "a request did not return") }
+
+          assert_equal(["R0", "R0"], Array.new(grants.size) { grants.pop })
+          assert_equal(0, redirects.size)
+          assert_equal([{ "tools" => [] }] * 2, threads.map(&:value))
+          assert_equal(["A1", "R1"], provider.tokens.values_at("access_token", "refresh_token"))
+        ensure
+          threads&.each(&:kill)
+        end
+
+        def test_a_stored_token_that_the_server_refuses_too_is_renewed
+          provider, redirects = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          stub_listener_oauth_refresh_server
+          stub_request(:post, "#{@auth_base}/token").to_return(rotated_tokens)
+          sent = []
+          stub_request(:post, @mcp_url).to_return do |request|
+            sent << request.headers["Authorization"]
+
+            if sent.last == "Bearer A1"
+              json_rpc_response(request, tools: [])
+            else
+              provider.save_tokens("access_token" => "STALE", "refresh_token" => "R0", "token_type" => "Bearer") if sent.size == 1
+              unauthorized_response
+            end
+          end
+
+          result = client.send_request(request: tools_list_request)["result"]
+
+          assert_equal({ "tools" => [] }, result)
+          assert_equal(["Bearer A0", "Bearer STALE", "Bearer A1"], sent)
+          assert_equal(0, redirects.size)
+        end
+
+        def test_a_request_is_sent_three_times_at_most_when_every_stored_token_is_refused
+          provider, = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          stub_listener_oauth_refresh_server
+          stub_request(:post, "#{@auth_base}/token").to_return(rotated_tokens)
+          sent = []
+          stub_request(:post, @mcp_url).to_return do |request|
+            sent << request.headers["Authorization"]
+            provider.save_tokens("access_token" => "S#{sent.size}", "refresh_token" => "R0", "token_type" => "Bearer")
+
+            unauthorized_response
+          end
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: tools_list_request) }
+
+          assert_equal(:unauthorized, error.error_type)
+          assert_equal(["Bearer A0", "Bearer S1", "Bearer A1"], sent)
+        end
+
+        def test_tokens_kept_after_a_refused_refresh_are_renewed_when_the_server_refuses_them_too
+          provider, redirects = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          stub_listener_oauth_refresh_server
+          grants = []
+          stub_request(:post, "#{@auth_base}/token").to_return do |request|
+            grants << URI.decode_www_form(request.body).to_h["refresh_token"]
+
+            if grants.size == 1
+              provider.save_tokens("access_token" => "A1", "refresh_token" => "R1", "token_type" => "Bearer")
+              invalid_grant
+            else
+              {
+                status: 200,
+                headers: { "Content-Type" => "application/json" },
+                body: JSON.generate(access_token: "A2", token_type: "Bearer", refresh_token: "R2"),
+              }
+            end
+          end
+          sent = []
+          stub_request(:post, @mcp_url).to_return do |request|
+            sent << request.headers["Authorization"]
+
+            sent.last == "Bearer A2" ? json_rpc_response(request, tools: []) : unauthorized_response
+          end
+
+          result = client.send_request(request: tools_list_request)["result"]
+
+          assert_equal({ "tools" => [] }, result)
+          assert_equal(["Bearer A0", "Bearer A1", "Bearer A2"], sent)
+          assert_equal(["R0", "R1"], grants)
+          assert_equal(0, redirects.size)
+        end
+
+        def test_a_refused_refresh_clears_the_tokens_when_the_refused_refresh_token_is_still_stored
+          assert_tokens_cleared_after_a_refused_refresh { |_provider| nil }
+        end
+
+        def test_a_refused_refresh_clears_the_tokens_when_no_refresh_token_is_stored
+          assert_tokens_cleared_after_a_refused_refresh do |provider|
+            provider.save_tokens("access_token" => "A1", "token_type" => "Bearer")
+          end
+        end
+
+        def test_a_refused_refresh_clears_tokens_stored_for_another_server
+          assert_tokens_cleared_after_a_refused_refresh do |provider|
+            provider.save_tokens(
+              "access_token" => "A1", "refresh_token" => "R1", "token_type" => "Bearer", "server_url" => "https://other.example.com/mcp",
+            )
+          end
+        end
+
+        def test_a_request_is_sent_three_times_at_most_when_every_refresh_is_refused_and_other_tokens_are_stored
+          provider, redirects = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          stub_listener_oauth_refresh_server
+          grants = 0
+          stub_request(:post, "#{@auth_base}/token").to_return do |_request|
+            grants += 1
+            provider.save_tokens("access_token" => "A#{grants}", "refresh_token" => "R#{grants}", "token_type" => "Bearer")
+
+            invalid_grant
+          end
+          sent = []
+          stub_request(:post, @mcp_url).to_return do |request|
+            sent << request.headers["Authorization"]
+
+            unauthorized_response
+          end
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: tools_list_request) }
+
+          assert_equal(:unauthorized, error.error_type)
+          assert_equal(["Bearer A0", "Bearer A1", "Bearer A2"], sent)
+          assert_equal(0, redirects.size)
+        end
+
+        def test_the_first_request_is_sent_with_a_token_that_the_customizer_of_the_connection_stored
+          provider, = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider) do |_faraday|
+            provider.save_tokens("access_token" => "A1", "refresh_token" => "R1", "token_type" => "Bearer")
+          end
+          sent = []
+          stub_request(:post, @mcp_url).to_return do |request|
+            sent << request.headers["Authorization"]
+
+            json_rpc_response(request, tools: [])
+          end
+
+          client.send_request(request: tools_list_request)
+
+          assert_equal(["Bearer A1"], sent)
+        end
+
+        def test_a_resumed_stream_refused_with_a_token_that_was_renewed_meanwhile_is_resumed_with_the_stored_token
+          provider, = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          client.stubs(:sleep)
+          token_endpoint = stub_request(:post, "#{@auth_base}/token")
+          event_stream = { "Content-Type" => "text/event-stream" }
+          stub_request(:post, @mcp_url).to_return(status: 200, headers: event_stream, body: "id: event-1\nretry: 100\ndata:\n\n")
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer A0" }).to_return do |_request|
+            provider.save_tokens("access_token" => "A1", "refresh_token" => "R1", "token_type" => "Bearer")
+
+            unauthorized_response
+          end
+          stub_request(:get, @mcp_url).with(headers: { "Authorization" => "Bearer A1", "Last-Event-ID" => "event-1" }).to_return(
+            status: 200,
+            headers: event_stream,
+            body: %(data: {"jsonrpc":"2.0","id":"1","result":{"tools":[]}}\n\n),
+          )
+
+          response = client.send_request(request: tools_list_request)
+
+          assert_equal({ "tools" => [] }, response["result"])
+          assert_not_requested(token_endpoint)
+        end
+
+        def test_a_failure_of_the_token_storage_after_the_last_refusal_leaves_the_request_unauthorized
+          provider, = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          stub_listener_oauth_refresh_server
+          stub_request(:post, "#{@auth_base}/token").to_return(rotated_tokens)
+          stub_request(:post, @mcp_url).with(headers: { "Authorization" => "Bearer A0" }).to_return { unauthorized_response }
+          stub_request(:post, @mcp_url).with(headers: { "Authorization" => "Bearer A1" }).to_return do |_request|
+            provider.define_singleton_method(:access_token) { raise Faraday::ServerError, "storage" }
+
+            unauthorized_response
+          end
+
+          error = assert_raises(RequestHandlerError) { client.send_request(request: tools_list_request) }
+
+          assert_equal(:unauthorized, error.error_type)
+        end
+
         private
+
+        def unauthorized_response
+          { status: 401, headers: { "WWW-Authenticate" => %(Bearer resource_metadata="#{@prm_url}") } }
+        end
+
+        def assert_tokens_cleared_after_a_refused_refresh
+          provider, redirects = build_provider_with_a_rotating_refresh_token
+          client = HTTP.new(url: @mcp_url, oauth: provider)
+          stub_listener_oauth_refresh_server
+          stub_request(:post, "#{@auth_base}/token").to_return do |_request|
+            yield provider
+
+            invalid_grant
+          end
+          stub_request(:post, @mcp_url).to_return { unauthorized_response }
+
+          assert_raises(Flow::AuthorizationError) { client.send_request(request: tools_list_request) }
+
+          assert_nil(provider.tokens)
+          assert_equal(1, redirects.size)
+          assert_requested(:post, @mcp_url, times: 1)
+        end
+
+        def build_provider_with_a_rotating_refresh_token
+          redirects = Queue.new
+          storage = InMemoryStorage.new
+          storage.save_client_information("client_id" => "client", "token_endpoint_auth_method" => "none")
+          storage.save_tokens("access_token" => "A0", "refresh_token" => "R0", "token_type" => "Bearer")
+          provider = Provider.new(
+            client_metadata: { redirect_uris: ["http://localhost:0/callback"], token_endpoint_auth_method: "none" },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(url) { redirects << url },
+            callback_handler: -> { ["code", "state"] },
+            storage: storage,
+          )
+
+          [provider, redirects]
+        end
+
+        def stub_server_that_refuses_the_first_access_token
+          stub_listener_oauth_refresh_server
+          refused = Queue.new
+          release = Queue.new
+          served = Queue.new
+          stub_request(:post, @mcp_url).with(headers: { "Authorization" => "Bearer A0" }).to_return do |_request|
+            refused << true
+            Timeout.timeout(5) { release.pop }
+            { status: 401, headers: { "WWW-Authenticate" => %(Bearer resource_metadata="#{@prm_url}") } }
+          end
+          stub_request(:post, @mcp_url).with(headers: { "Authorization" => "Bearer A1" }).to_return do |request|
+            served << true
+            json_rpc_response(request, tools: [])
+          end
+
+          [refused, release, served]
+        end
+
+        def rotated_tokens
+          {
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(access_token: "A1", token_type: "Bearer", refresh_token: "R1"),
+          }
+        end
+
+        def invalid_grant
+          { status: 400, headers: { "Content-Type" => "application/json" }, body: JSON.generate(error: "invalid_grant") }
+        end
+
+        def requests_in_threads(clients)
+          clients.map do |client|
+            Thread.new do
+              client.send_request(request: tools_list_request)["result"]
+            rescue StandardError => e
+              e
+            end
+          end
+        end
 
         def tool_call_request
           { jsonrpc: "2.0", id: "call", method: "tools/call", params: { name: "transfer", arguments: {} } }
