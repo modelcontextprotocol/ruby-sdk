@@ -78,7 +78,10 @@ module MCP
         ensure_events_advertised!
 
         params = cursor ? { cursor: cursor } : nil
-        result = request(method: Methods::EVENTS_LIST, params: params, meta: meta, cancellation: cancellation)["result"]
+        response = request(method: Methods::EVENTS_LIST, params: params, meta: meta, cancellation: cancellation)
+        raise EventsResultError, "events/list returned no response object." unless response.is_a?(Hash)
+
+        result = response["result"]
         events = result["events"] if result.is_a?(Hash)
         raise EventsResultError, "events/list returned no `events` Array." unless events.is_a?(Array)
 
@@ -107,8 +110,8 @@ module MCP
         params[:maxEvents] = max_events if max_events
 
         refreshed = false
-        result = begin
-          request(method: Methods::EVENTS_POLL, params: params, meta: meta, cancellation: cancellation)["result"]
+        response = begin
+          request(method: Methods::EVENTS_POLL, params: params, meta: meta, cancellation: cancellation)
         rescue ServerError, RequestHandlerError => e
           raise if refreshed || !events_header_mismatch?(e)
 
@@ -116,7 +119,9 @@ module MCP
           fetch_all_pages { |page_cursor| list_events(cursor: page_cursor, cancellation: cancellation) }
           retry
         end
+        raise EventsResultError, "events/poll returned no response object." unless response.is_a?(Hash)
 
+        result = response["result"]
         events = result["events"] if result.is_a?(Hash)
         unless events.is_a?(Array) && events.all? { |event| event.is_a?(Hash) && events_text?(event["eventId"]) }
           raise EventsResultError, "events/poll returned no `events` Array of objects with an `eventId` of valid UTF-8."
