@@ -125,6 +125,50 @@ module MCP
         end
       end
 
+      def test_request_redacted_keeps_the_reason_of_an_error_without_a_response_raised_while_another_is_handled
+        {
+          Faraday::ConnectionFailed => EOFError.new("end of file reached"),
+          Faraday::SSLError => OpenSSL::SSL::SSLError.new("SSL_connect returned=1 errno=0 state=error: certificate verify failed"),
+          Faraday::TimeoutError => Timeout::Error.new("execution expired"),
+        }.each do |error_class, reason|
+          error = raised_while_handling(status_error) { raise error_class, raised_while_handling(status_error) { raise reason } }
+
+          replacement = RedactedRequest.request_redacted(error)
+
+          assert_instance_of(error_class, replacement)
+          assert_equal(reason.message, replacement.message)
+          assert_equal(error.backtrace, replacement.backtrace)
+          assert_nil(replacement.response)
+          assert_nil(replacement.cause)
+          assert_nil(replacement.wrapped_exception)
+          refute_includes(replacement.inspect + replacement.full_message, "the-secret")
+        end
+      end
+
+      def test_request_redacted_keeps_no_reason_that_the_peer_may_have_written
+        [
+          Net::HTTPBadResponse.new("wrong status line: \"refresh_token=the-secret\""),
+          RuntimeError.new("no answer from https://user:the-secret@as.example.com/token?key=the-secret"),
+          "gave up on https://as.example.com/token?key=the-secret",
+        ].each do |rescued|
+          error = raised_while_handling(status_error) do
+            raise Faraday::ConnectionFailed, rescued.is_a?(String) ? rescued : raised_while_handling(status_error) { raise rescued }
+          end
+
+          replacement = RedactedRequest.request_redacted(error)
+
+          assert_equal("the request failed", replacement.message)
+          refute_includes(replacement.inspect + replacement.full_message, "the-secret")
+        end
+      end
+
+      def test_request_redacted_keeps_a_bounded_part_of_a_long_reason
+        reason = Errno::ECONNREFUSED.new("a" * 5_000)
+        error = raised_while_handling(status_error) { raise Faraday::ConnectionFailed, raised_while_handling(status_error) { raise reason } }
+
+        assert_equal(reason.message[0, 512], RedactedRequest.request_redacted(error).message)
+      end
+
       def test_request_redacted_keeps_the_status_when_the_class_of_the_error_takes_other_arguments
         error_class = Class.new(Faraday::ClientError) do
           class << self
@@ -239,6 +283,16 @@ module MCP
       end
 
       private
+
+      def raised_while_handling(handled)
+        begin
+          raise handled
+        rescue handled.class
+          yield
+        end
+      rescue StandardError => e
+        e
+      end
 
       def status_error
         Faraday::ClientError.new(

@@ -10,6 +10,9 @@ module MCP
     # @api private
     module RedactedRequest
       REDACTED = "[redacted]"
+      LOCAL_FAILURES = ["SystemCallError", "SocketError", "EOFError", "Timeout::Error", "OpenSSL::SSL::SSLError"].freeze
+      MAX_REASON_LENGTH = 512
+      private_constant :REDACTED, :LOCAL_FAILURES, :MAX_REASON_LENGTH
 
       module_function
 
@@ -25,6 +28,7 @@ module MCP
       # and a message cannot be modified, so an error that retains a response is always replaced.
       def request_redacted(error)
         return error unless retains_response?(error)
+        return replacement_for(error, reason_of(error)) { nil } unless retains_response?(error, causes: false)
 
         status = status_of(error.response)
         message = if error.is_a?(Faraday::ParsingError)
@@ -86,7 +90,17 @@ module MCP
         end
       end
 
-      def retains_response?(error)
+      def reason_of(error)
+        rescued = error.wrapped_exception
+
+        if rescued && rescued.class.ancestors.any? { |ancestor| LOCAL_FAILURES.include?(ancestor.name) }
+          rescued.message[0, MAX_REASON_LENGTH]
+        else
+          "the request failed"
+        end
+      end
+
+      def retains_response?(error, causes: true)
         pending = [error]
         seen = {}.compare_by_identity
         while (current = pending.shift)
@@ -98,7 +112,7 @@ module MCP
 
             pending << current.wrapped_exception
           end
-          pending << current.cause
+          pending << current.cause if causes
           pending.compact!
         end
 
