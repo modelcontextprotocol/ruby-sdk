@@ -662,6 +662,51 @@ module MCP
       script.unlink
     end
 
+    test "watch_events raises once a stdio server that is still running has closed its input" do
+      script = Tempfile.new(["events_server", ".rb"])
+      script.write(<<~RUBY)
+        require "mcp"
+
+        server = MCP::Server.new(name: "deaf", events: [])
+        server.define_event(name: "tick", description: "tick", authorize: proc { |_arguments, server_context:| true }) do |_arguments, cursor, **|
+          MCP::Events::Batch.new(cursor: cursor || "0")
+        end
+        $stdout.sync = true
+        request = $stdin.gets
+        $stdin.reopen(IO::NULL)
+        puts server.handle_json(request)
+        sleep
+      RUBY
+      script.close
+      transport = Client::Stdio.new(
+        command: RbConfig.ruby,
+        args: ["-I", File.expand_path("../../lib", __dir__), script.path],
+        inherit_env: true,
+        read_timeout: 30,
+      )
+      client = Client.new(transport: transport)
+      client.connect(mode: :modern, capabilities: { extensions: Events.capability })
+      client.expects(:wait_for_next_events_poll).never
+
+      error = Timeout.timeout(10) do
+        assert_raises(Client::RequestHandlerError) { client.watch_events(name: "tick") { |_batch| flunk } }
+      end
+
+      assert_equal "Failed to write to server process", error.message
+      assert_instance_of Errno::EPIPE, error.original_error
+      assert_predicate transport.instance_variable_get(:@wait_thread), :alive?
+      refute_predicate transport, :server_output_ended?
+      assert_predicate transport, :server_input_ended?
+
+      transport.close
+      client.connect(mode: :modern, capabilities: { extensions: Events.capability })
+
+      refute_predicate transport, :server_input_ended?
+    ensure
+      transport.close
+      script.unlink
+    end
+
     test "watch_events raises the failure of a poll that left the transport closed, without waiting" do
       lost = Client::RequestHandlerError.new("connection lost", {}, error_type: :internal_error)
       failing_polls(1) do

@@ -319,6 +319,7 @@ module MCP
           return if cancellation&.cancelled?
           raise if events_capability.nil?
           raise if transport.respond_to?(:server_output_ended?) && transport.server_output_ended?
+          raise if transport.respond_to?(:server_input_ended?) && transport.server_input_ended?
 
           delay = delay ? [delay * 2, MAX_WATCH_RETRY_DELAY].min : rand(WATCH_RETRY_DELAY)
           wait_for_next_events_poll(delay, cancellation)

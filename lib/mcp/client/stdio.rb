@@ -107,6 +107,7 @@ module MCP
         @read_condition = ConditionVariable.new
         @reading = false
         @stdout_ended = false
+        @stdin_ended = false
         @pending_requests = {}.compare_by_identity
       end
 
@@ -206,6 +207,7 @@ module MCP
         @stdout.set_encoding("UTF-8")
         @read_buffer = String.new(encoding: Encoding::BINARY)
         @stdout_ended = false
+        @stdin_ended = false
         @stdin.set_encoding("UTF-8")
 
         # Drain stderr in the background to prevent the pipe buffer from filling up,
@@ -234,6 +236,11 @@ module MCP
       # @api private
       def server_output_ended?
         @started && (@stdout_ended || !@wait_thread.alive?)
+      end
+
+      # @api private
+      def server_input_ended?
+        @started && @stdin_ended
       end
 
       def close
@@ -491,6 +498,7 @@ module MCP
           original_error: e,
         )
       rescue IOError, Errno::EPIPE => e
+        @stdin_ended = true if e.is_a?(Errno::EPIPE)
         raise RequestHandlerError.new(
           "Failed to write to server process",
           {},

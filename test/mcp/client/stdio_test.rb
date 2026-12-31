@@ -1534,6 +1534,24 @@ module MCP
         stdout_write.close
       end
 
+      def test_server_input_ended_stays_false_when_a_write_fails_for_a_stream_closed_on_this_side
+        transport, server_thread, pipes = stub_successful_connect
+        transport.connect
+        server_thread.join
+        pipes[1].close
+
+        error = assert_raises(RequestHandlerError) do
+          transport.send_request(request: { jsonrpc: "2.0", id: "test-id", method: "tools/list" })
+        end
+
+        assert_equal("Failed to write to server process", error.message)
+        assert_instance_of(IOError, error.original_error)
+        refute_predicate(transport, :server_input_ended?)
+      ensure
+        server_thread.join
+        close_pipes(*pipes)
+      end
+
       def test_close_is_noop_when_not_started
         transport = Stdio.new(command: "ruby", args: ["server.rb"])
 
