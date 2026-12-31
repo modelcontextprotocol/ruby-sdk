@@ -290,6 +290,24 @@ module MCP
       assert_nil(ResourceTemplate.define(uri_template: "f:///d/{name}.{ext}", name: "t").match_uri("f:///d/..%2Fx"))
     end
 
+    test ".match_uri matches no URI whose dot-dot segment is followed by a query or a fragment" do
+      template = ResourceTemplate.define(uri_template: "file:///docs/{name}", name: "doc")
+
+      ["..?x", "..#x", "%2e%2e?x", "..%3Fx", "..%23x"].each do |value|
+        assert_nil(template.match_uri("file:///docs/#{value}"), value)
+      end
+      assert_equal({ name: "a..?x" }, template.match_uri("file:///docs/a..?x"))
+    end
+
+    test ".match_uri matches no URI whose dot-dot segment follows the colon of the scheme" do
+      template = ResourceTemplate.define(uri_template: "docs:{dir}/{name}", name: "doc")
+
+      assert_nil(template.match_uri("docs:../a.txt"))
+      assert_nil(template.match_uri("docs:%2e%2e/a.txt"))
+      assert_nil(ResourceTemplate.define(uri_template: "docs%3A{dir}/{name}", name: "doc").match_uri("docs%3A../a.txt"))
+      assert_equal({ dir: "a:..b", name: "a.txt" }, template.match_uri("docs:a:..b/a.txt"))
+    end
+
     test ".match_uri reads a URI in another encoding by its characters" do
       template = ResourceTemplate.define(uri_template: "f:/{x}", name: "t")
       value = "\u30BD..".encode("Windows-31J")

@@ -8,7 +8,7 @@ module MCP
       NOT_SET = Object.new
 
       # A `..` segment or a NUL, plain or percent-encoded, in the UTF-8 bytes of a URI.
-      TRAVERSAL = %r{(?:\A|[/\\]|%2f|%5c)(?:\.|%2e){2}(?:[/\\]|%2f|%5c|\z)|\0|%00}in.freeze
+      TRAVERSAL = %r{(?:\A|[/\\:]|%2f|%5c|%3a)(?:\.|%2e){2}(?:[/\\?#]|%2f|%5c|%3f|%23|\z)|\0|%00}in.freeze
       private_constant :TRAVERSAL
 
       # Variable names are restricted to identifiers, so RFC 6570 operator expressions (e.g. `{?query}`)
