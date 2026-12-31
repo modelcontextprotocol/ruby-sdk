@@ -161,7 +161,7 @@ module MCP
         end
 
         # Whether the server sent a SEP-1699 priming event (any event carrying an id),
-        # which marks the stream as resumable after a graceful close.
+        # which permits resumption after a graceful close on the initialize lifecycle.
         def primed?
           !@last_event_id.nil?
         end
@@ -1469,9 +1469,8 @@ module MCP
           # A stream that ends without a response has acknowledged a notification; there is nothing to resume for.
           return if request_id.nil? && response.success?
 
-          # SEP-1699: a graceful close after a priming event (an event with an id) but before
-          # the response means "reconnect via GET to resume".
-          return await_response_after_disconnect(stream, method, params, renewals) if stream.primed?
+          # Only the initialize lifecycle supports resuming a primed stream via GET (SEP-1699).
+          return await_response_after_disconnect(stream, method, params, renewals) if stream.primed? && !modern?
 
           raise RequestHandlerError.new(
             "No valid JSON-RPC response found in SSE stream",
