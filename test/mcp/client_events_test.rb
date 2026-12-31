@@ -561,6 +561,52 @@ module MCP
       assert_equal "page-2", @client.list_events.next_cursor
     end
 
+    test "a response of the transport that is not a Hash is refused" do
+      answering = Struct.new(:result).new({ "events" => [], "cursor" => "c" })
+      [nil, true, 5, "accepted", [{ "result" => { "events" => [] } }], answering].each do |response|
+        @client.transport.stubs(:send_request).returns(response)
+
+        error = assert_raises(Client::EventsResultError, response.inspect) { @client.poll_events(name: "deploy.finished") }
+        assert_equal "events/poll returned no response object.", error.message
+
+        error = assert_raises(Client::EventsResultError, response.inspect) { @client.list_events }
+        assert_equal "events/list returned no response object.", error.message
+      end
+    end
+
+    test "watch_events raises when the server answers a poll without a message" do
+      json = { "content-type" => "application/json" }
+      [[202, {}, ""], [200, json, ""], [200, json, "null"]].each do |answer|
+        polls = 0
+        stubs = Faraday::Adapter::Test::Stubs.new do |stub|
+          stub.post("/") do |env|
+            message = JSON.parse(env.request_body)
+            if message["method"] == Methods::EVENTS_POLL
+              polls += 1
+              answer
+            else
+              discovered = {
+                supportedVersions: [Configuration::LATEST_MODERN_PROTOCOL_VERSION],
+                capabilities: { extensions: Events.capability },
+                resultType: "complete",
+              }
+              [200, json, { jsonrpc: "2.0", id: message["id"], result: discovered }.to_json]
+            end
+          end
+        end
+        client = Client.new(transport: Client::HTTP.new(url: "http://example.com") { |faraday| faraday.adapter(:test, stubs) })
+        client.connect(mode: :modern)
+        client.stubs(:wait_for_next_events_poll).never
+
+        error = assert_raises(Client::EventsResultError, answer.inspect) do
+          client.watch_events(name: "deploy.finished") { |_batch| flunk }
+        end
+
+        assert_equal "events/poll returned no response object.", error.message
+        assert_equal 1, polls
+      end
+    end
+
     test "watch_events raises once the process of a stdio server has ended" do
       script = Tempfile.new(["events_server", ".rb"])
       script.write(<<~RUBY)
