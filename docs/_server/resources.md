@@ -44,7 +44,7 @@ server = MCP::Server.new(
 `resources/read` requests are routed automatically: when the requested URI matches a registered
 class-based resource, its `contents` method is called. `contents` may return an array of
 `MCP::Resource::TextContents` / `MCP::Resource::BlobContents` objects (or plain hashes), or a single one.
-Like tools, `contents` can opt in to a [`server_context:`](/server/server-context/) keyword argument to receive per-request context.
+Like tools, `contents` can opt in to a [`server_context:`](/server/server-context/) keyword argument.
 A `contents` that takes `server_context:` (or `**`) can depend on the caller, so its result is never marked `cacheScope: "public"`.
 One that takes neither keeps the scope of the server (see [List Result Caching](/server/pagination/#list-result-caching)).
 
@@ -124,12 +124,38 @@ A block that declares `server_context:` receives it:
 
 ```ruby
 server.resources_list_handler do |params, server_context:|
-  server_context[:authenticated] ? real_resources : demo_resources
+  server_context.auth_info&.scope?("admin") ? [PublicNotes, AdminReport] : [PublicNotes]
 end
 ```
 
 The block is invoked once per page, so it must return a stable ordering across the pages of one query; the cursor is a positional offset
 into the returned collection. When no handler is set, the resources passed to `MCP::Server.new` are served unchanged.
+
+**Leaving a resource out of the list does not keep a client from reading it.** Unlike a tool that a `tools_list_handler` leaves out,
+a registered class-based resource is still served by the default `resources/read` to a client that knows its URI,
+since a tool may hand out a link to a resource that is not listed. A resource that only some callers may read has to check the caller in `contents`, or in a `resources_read_handler`:
+
+```ruby
+class AdminReport < MCP::Resource
+  uri "file:///admin-report"
+  resource_name "admin-report"
+  mime_type "text/plain"
+
+  class << self
+    def contents(server_context:)
+      # Answered like a URI that does not exist.
+      raise MCP::Server::ResourceNotFoundError.new(uri) unless server_context.auth_info&.scope?("admin")
+
+      MCP::Resource::TextContents.new(uri: uri, mime_type: mime_type, text: "...")
+    end
+  end
+end
+
+server = MCP::Server.new(name: "my_server", resources: [PublicNotes, AdminReport])
+```
+
+The reverse holds as well: a class-based resource that the block returns is listed, but the default `resources/read` serves it
+only when it is registered on the server.
 
 For unknown URIs, raise `MCP::Server::ResourceNotFoundError` from the handler.
 Per SEP-2164, the server then responds with the standard JSON-RPC Invalid Params error (`-32602`)
@@ -207,6 +233,17 @@ server = MCP::Server.new(
 A `resources/read` request for `users://42/profile` calls `UserProfileTemplate.contents(user_id: "42")`.
 An exact match against a registered resource takes precedence over template matching.
 `contents` can also opt in to a `server_context:` keyword argument.
+
+By default, any client can read every URI that matches a template. When a variable names a user or a tenant, as above,
+`contents` has to compare it with the caller:
+
+```ruby
+def contents(user_id:, server_context:)
+  uri = "users://#{user_id}/profile"
+  raise MCP::Server::ResourceNotFoundError.new(uri) unless server_context.auth_info&.subject == user_id
+  # ...
+end
+```
 
 URI template matching supports simple [RFC 6570](https://www.rfc-editor.org/rfc/rfc6570) level 1 `{variable}` expressions only:
 
