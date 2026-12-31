@@ -590,6 +590,42 @@ module MCP
       script.unlink
     end
 
+    test "watch_events raises once a stdio server that is still running has closed its output" do
+      script = Tempfile.new(["events_server", ".rb"])
+      script.write(<<~RUBY)
+        require "mcp"
+
+        server = MCP::Server.new(name: "mute", events: [])
+        server.define_event(name: "tick", description: "tick", authorize: proc { |_arguments, server_context:| true }) do |_arguments, cursor, **|
+          MCP::Events::Batch.new(cursor: cursor || "0")
+        end
+        $stdout.sync = true
+        puts server.handle_json($stdin.gets)
+        # `$stdout.close` would leave descriptor 1, and so the pipe, open.
+        $stdout.reopen(IO::NULL, "w")
+        sleep
+      RUBY
+      script.close
+      transport = Client::Stdio.new(
+        command: RbConfig.ruby,
+        args: ["-I", File.expand_path("../../lib", __dir__), script.path],
+        inherit_env: true,
+        read_timeout: 30,
+      )
+      client = Client.new(transport: transport)
+      client.connect(mode: :modern, capabilities: { extensions: Events.capability })
+
+      error = Timeout.timeout(10) do
+        assert_raises(Client::RequestHandlerError) { client.watch_events(name: "tick") { |_batch| flunk } }
+      end
+
+      assert_equal "Server process closed stdout unexpectedly", error.message
+      assert_predicate transport.instance_variable_get(:@wait_thread), :alive?
+    ensure
+      transport.close
+      script.unlink
+    end
+
     test "watch_events needs a block and sane intervals" do
       assert_raises(ArgumentError) { @client.watch_events(name: "deploy.finished") }
       assert_raises(ArgumentError) { @client.watch_events(name: "deploy.finished", poll_interval_floor: -1) { |_batch| nil } }

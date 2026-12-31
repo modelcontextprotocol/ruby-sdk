@@ -106,6 +106,7 @@ module MCP
         @read_mutex = Mutex.new
         @read_condition = ConditionVariable.new
         @reading = false
+        @stdout_ended = false
         @pending_requests = {}.compare_by_identity
       end
 
@@ -204,6 +205,7 @@ module MCP
         @stdin, @stdout, @stderr, @wait_thread = Open3.popen3(spawn_env, @command, *@args, unsetenv_others: !@inherit_env)
         @stdout.set_encoding("UTF-8")
         @read_buffer = String.new(encoding: Encoding::BINARY)
+        @stdout_ended = false
         @stdin.set_encoding("UTF-8")
 
         # Drain stderr in the background to prevent the pipe buffer from filling up,
@@ -226,12 +228,12 @@ module MCP
         )
       end
 
-      # Whether the server process was started and has ended. It does not come back: only `close` and then `connect`
-      # starts another.
+      # Whether the server was started and will send nothing more: its process has ended, or a read has met the end of
+      # its output while the process lives on. Neither comes back: only `close` and then `connect` starts another.
       #
       # @api private
-      def server_exited?
-        @started && !@wait_thread.alive?
+      def server_output_ended?
+        @started && (@stdout_ended || !@wait_thread.alive?)
       end
 
       def close
@@ -708,6 +710,7 @@ module MCP
           begin
             @read_buffer << @stdout.readpartial([STDOUT_READ_SIZE, @max_line_bytes - offset].min)
           rescue EOFError
+            @stdout_ended = true
             return offset.zero? ? nil : @read_buffer.slice!(0, offset)
           end
         end
