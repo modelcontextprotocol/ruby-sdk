@@ -2006,6 +2006,43 @@ module MCP
           end
         end
 
+        def test_send_request_reports_why_the_token_request_failed_without_the_request_that_was_refused
+          # The flow runs while the transport handles the 401, which is the `cause` of whatever the flow raises.
+          mcp_url = "#{@mcp_url}?api_key=secret-key"
+          stub_request(:post, mcp_url).to_return(
+            status: 401,
+            headers: { "WWW-Authenticate" => %(Bearer error="invalid_token", resource_metadata="#{@prm_url}") },
+          )
+          stub_listener_oauth_refresh_server
+          stub_request(:post, "#{@auth_base}/token").to_raise(EOFError.new("end of file reached"))
+          state = nil
+          provider = Provider.new(
+            client_metadata: { redirect_uris: ["http://localhost:0/callback"], token_endpoint_auth_method: "none" },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(url) { state = URI.decode_www_form(url.query).to_h.fetch("state") },
+            callback_handler: -> { ["code", state] },
+          )
+          provider.save_client_information("client_id" => "client", "token_endpoint_auth_method" => "none")
+          transport = HTTP.new(url: mcp_url, oauth: provider)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            transport.send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+          end
+
+          assert_includes(error.message, "Token request to #{@auth_base}/token failed: Faraday::ConnectionFailed: end of file reached.")
+          reachable = [error]
+          reachable.each do |current|
+            [:cause, :original_error, :wrapped_exception].each do |reader|
+              linked = current.public_send(reader) if current.respond_to?(reader)
+              reachable << linked if linked && reachable.none? { |known| known.equal?(linked) }
+            end
+          end
+          assert_operator(reachable.size, :>, 1)
+          reachable.each do |current|
+            refute_includes(current.message + current.inspect + current.full_message(highlight: false), "secret-key")
+          end
+        end
+
         def test_send_request_does_not_re_run_oauth_flow_on_repeated_401
           # Server keeps returning 401 even after a successful token exchange.
           # The retry guard MUST limit OAuth flow execution to one attempt per
