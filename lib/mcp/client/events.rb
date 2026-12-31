@@ -82,9 +82,12 @@ module MCP
         events = result["events"] if result.is_a?(Hash)
         raise EventsResultError, "events/list returned no `events` Array." unless events.is_a?(Array)
 
+        next_cursor = result["nextCursor"]
+        raise EventsResultError, "events/list returned a `nextCursor` that is not a String." unless next_cursor.nil? || next_cursor.is_a?(String)
+
         listed = events.select { |event| event.is_a?(Hash) && !exclude_invalid_event_x_mcp_header?(event) }
 
-        ListEventsResult.new(events: listed.freeze, next_cursor: result["nextCursor"], meta: result["_meta"])
+        ListEventsResult.new(events: listed.freeze, next_cursor: next_cursor, meta: result["_meta"])
       end
 
       # Reads one subscription once: the events after `cursor` for the event type `name` with these `arguments`.
