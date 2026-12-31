@@ -1544,6 +1544,24 @@ module MCP
         end
       end
 
+      def test_send_request_does_not_resume_a_gracefully_closed_modern_stream
+        stub_discover
+        client.connect(mode: :modern)
+        call = stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }.to_return(
+          status: 200,
+          headers: { "Content-Type" => "text/event-stream" },
+          body: "id: event-1\ndata:\n\n",
+        )
+        resumption = stub_request(:get, url).to_return(resumed_result)
+        client.stubs(:sleep)
+
+        error = assert_raises(RequestHandlerError) { client.send_request(request: reconnection_request) }
+
+        assert_equal(:parse_error, error.error_type)
+        assert_requested(call, times: 1)
+        assert_not_requested(resumption)
+      end
+
       def test_send_request_does_not_resume_a_dropped_stream_that_is_not_resumable
         primed = "id: event-1\ndata:\n\n"
         [
