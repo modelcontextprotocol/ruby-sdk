@@ -64,10 +64,38 @@ module MCP
       sent = @requests.size
 
       assert_nil client.events_capability
-      assert_raises(Client::EventsNotAdvertisedError) { client.list_events }
+      error = assert_raises(Client::EventsNotAdvertisedError) { client.list_events }
       assert_raises(Client::EventsNotAdvertisedError) { client.poll_events(name: "deploy.finished") }
       assert_raises(Client::EventsNotAdvertisedError) { client.watch_events(name: "deploy.finished") { |_batch| flunk } }
+      assert_match(/\AThe server has not advertised io\.modelcontextprotocol\/events;/, error.message)
       assert_equal sent, @requests.size
+    end
+
+    test "a client that is not connected is told so, before it connects and after it closes" do
+      client = client_for(@server)
+      sent = @requests.size
+      before = assert_raises(Client::EventsNotAdvertisedError) { client.poll_events(name: "deploy.finished") }
+      @client.transport.close
+
+      listing = assert_raises(Client::EventsNotAdvertisedError) { @client.list_events }
+      polling = assert_raises(Client::EventsNotAdvertisedError) { @client.poll_events(name: "deploy.finished") }
+
+      [before, listing, polling].each do |error|
+        assert_equal "The client is not connected; connect on the 2026-07-28 lifecycle to a server that serves events.", error.message
+      end
+      assert_equal sent, @requests.size
+    end
+
+    test "a custom transport that does not say whether it is connected keeps the message about the server" do
+      transport = Class.new do
+        def modern?
+          false
+        end
+      end.new
+
+      error = assert_raises(Client::EventsNotAdvertisedError) { Client.new(transport: transport).list_events }
+
+      assert_match(/\AThe server has not advertised/, error.message)
     end
 
     test "nothing is sent on a connection made with initialize, whatever that server advertised" do
@@ -90,8 +118,9 @@ module MCP
       client.connect(mode: :legacy)
 
       assert_nil client.events_capability
-      assert_raises(Client::EventsNotAdvertisedError) { client.list_events }
+      error = assert_raises(Client::EventsNotAdvertisedError) { client.list_events }
       assert_raises(Client::EventsNotAdvertisedError) { client.poll_events(name: "deploy.finished") }
+      assert_match(/\AThe server has not advertised/, error.message)
       assert_equal ["initialize", "notifications/initialized"], sent
     end
 
@@ -628,6 +657,102 @@ module MCP
 
       assert_equal "Server process closed stdout unexpectedly", error.message
       assert_predicate transport.instance_variable_get(:@wait_thread), :alive?
+    ensure
+      transport.close
+      script.unlink
+    end
+
+    test "watch_events raises the failure of a poll that left the transport closed, without waiting" do
+      lost = Client::RequestHandlerError.new("connection lost", {}, error_type: :internal_error)
+      failing_polls(1) do
+        @client.transport.close
+        lost
+      end
+      @client.stubs(:wait_for_next_events_poll).never
+
+      error = assert_raises(Client::RequestHandlerError) { @client.watch_events(name: "deploy.finished", cursor: "0") { |_batch| flunk } }
+
+      assert_same lost, error
+      assert_nil @client.events_capability
+    end
+
+    test "watch_events raises the failure of the list it asks for again when that left the transport closed, without waiting" do
+      lost = Client::RequestHandlerError.new("connection lost", {}, error_type: :internal_error)
+      failing_polls(1) { Client::ServerError.new("Event type not found", code: Events::ErrorCodes::NOT_FOUND) }
+      failing_requests("events/list", 1) do
+        @client.transport.close
+        lost
+      end
+      @client.stubs(:wait_for_next_events_poll).never
+
+      error = assert_raises(Client::RequestHandlerError) { @client.watch_events(name: "deploy.finished", cursor: "0") { |_batch| flunk } }
+
+      assert_same lost, error
+      assert_nil @client.events_capability
+    end
+
+    test "watch_events returns when it is cancelled, although the failed poll left the transport closed" do
+      cancellation = Cancellation.new(request_id: "watch")
+      lost = Client::RequestHandlerError.new("connection lost", {}, error_type: :internal_error)
+      @client.stubs(:poll_events).with do |**|
+        @client.transport.close
+        cancellation.cancel(reason: "done")
+        true
+      end.raises(lost)
+      @client.stubs(:wait_for_next_events_poll).never
+
+      assert_nil(@client.watch_events(name: "deploy.finished", cursor: "0", cancellation: cancellation) { |_batch| flunk })
+      assert_nil @client.events_capability
+    end
+
+    test "watch_events says that the client is not connected when its transport is closed between two polls" do
+      waits = 0
+      @client.stubs(:wait_for_next_events_poll).with do |_seconds, _cancellation|
+        waits += 1
+        @client.transport.close
+        true
+      end
+
+      error = assert_raises(Client::EventsNotAdvertisedError) { @client.watch_events(name: "deploy.finished", cursor: "5") { |_batch| flunk("nothing moved") } }
+
+      assert_match(/\AThe client is not connected;/, error.message)
+      assert_equal 1, waits
+      assert_equal 1, @polls.size
+    end
+
+    test "watch_events raises once a stdio server has sent a frame over the limit, which closes the transport" do
+      script = Tempfile.new(["events_server", ".rb"])
+      script.write(<<~RUBY)
+        require "mcp"
+
+        server = MCP::Server.new(name: "loud", events: [])
+        server.define_event(name: "tick", description: "tick", authorize: proc { |_arguments, server_context:| true }) do |_arguments, cursor, **|
+          MCP::Events::Batch.new(cursor: cursor || "0")
+        end
+        $stdout.sync = true
+        puts server.handle_json($stdin.gets)
+        $stdin.gets
+        puts "x" * 40_000
+        $stdin.read
+      RUBY
+      script.close
+      transport = Client::Stdio.new(
+        command: RbConfig.ruby,
+        args: ["-I", File.expand_path("../../lib", __dir__), script.path],
+        inherit_env: true,
+        read_timeout: 30,
+        max_line_bytes: 16_384,
+      )
+      client = Client.new(transport: transport)
+      client.connect(mode: :modern, capabilities: { extensions: Events.capability })
+      client.stubs(:wait_for_next_events_poll).never
+
+      error = Timeout.timeout(10) do
+        assert_raises(Client::RequestHandlerError) { client.watch_events(name: "tick") { |_batch| flunk } }
+      end
+
+      assert_equal "Server response frame exceeds 16384 bytes without a newline", error.message
+      refute_predicate transport, :connected?
     ensure
       transport.close
       script.unlink

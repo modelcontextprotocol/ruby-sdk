@@ -199,6 +199,7 @@ and yields each batch that holds events, moves the cursor or reports a gap:
   for as long as it takes: the watch says nothing meanwhile.
   A stdio server that has ended or closed its output is not waited for:
   the failure is raised, and closing the transport and connecting again starts the server anew.
+  Neither is a failure that left the transport closed, such as a frame of a stdio server over `max_line_bytes:`.
 - An event type the server does not know, or whose schema it says has changed, is looked for in `events/list` once more
   and polled again while it is still offered. A second such answer is raised.
 
@@ -247,7 +248,10 @@ where the watch would wait and poll again.
 `poll_events` raises the errors below, and `watch_events` raises those it does not recover from:
 
 - `MCP::Client::EventsNotAdvertisedError`: the server has not advertised the extension, or the connection is not
-  on the 2026-07-28 lifecycle. Nothing was sent.
+  on the 2026-07-28 lifecycle. Nothing was sent. A client that is not connected gets it as well, with a message
+  that says so: a watch whose transport is closed between two polls ends this way.
+  Closing the transport does not end the wait the watch is in, so the error is raised at the next poll:
+  a cancellation is what ends a wait.
 - `MCP::Client::ServerError`: the server answered with a JSON-RPC error, whose `code` and `data` the error carries.
   The codes of the extension are the constants of `MCP::Events::ErrorCodes` (`NOT_FOUND`, `FORBIDDEN`,
   `RESOURCE_EXHAUSTED`, `UNSUPPORTED`); arguments that do not match `inputSchema` are answered with `-32602`.

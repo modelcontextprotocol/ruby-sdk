@@ -216,7 +216,11 @@ module MCP
       def ensure_events_advertised!
         return if events_capability
 
-        raise EventsNotAdvertisedError, "The server has not advertised #{MCP::Events::EXTENSION_ID}; connect on the 2026-07-28 lifecycle to a server that serves events."
+        if connected?
+          raise EventsNotAdvertisedError, "The server has not advertised #{MCP::Events::EXTENSION_ID}; connect on the 2026-07-28 lifecycle to a server that serves events."
+        else
+          raise EventsNotAdvertisedError, "The client is not connected; connect on the 2026-07-28 lifecycle to a server that serves events."
+        end
       end
 
       # Whether a failed request was refused as a header mismatch (`-32020`). A transport hands that code over in
@@ -313,6 +317,7 @@ module MCP
           end
           raise unless events_request_lost?(e)
           return if cancellation&.cancelled?
+          raise if events_capability.nil?
           raise if transport.respond_to?(:server_output_ended?) && transport.server_output_ended?
 
           delay = delay ? [delay * 2, MAX_WATCH_RETRY_DELAY].min : rand(WATCH_RETRY_DELAY)
