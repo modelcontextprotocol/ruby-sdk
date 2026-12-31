@@ -2422,8 +2422,7 @@ module MCP
         test "POST initialize request ignores MCP-Protocol-Version header among legacy versions" do
           # Per SEP-2575 header-primary routing, stable-only header values stay on the legacy path
           # where `initialize` treats the body `params.protocolVersion` as authoritative.
-          # An unknown header value routes to the modern path (see the test below), and under
-          # the dual-era 2026-07-28 header a sessionless `initialize` stays legacy as well.
+          # An unknown header value routes to the modern path (see the test below), and so does 2026-07-28.
           request = create_rack_request(
             "POST",
             "/",
@@ -2487,14 +2486,14 @@ module MCP
         test "POST initialize request negotiates body protocolVersion when header is a newer supported version" do
           older_version = "2025-06-18"
           assert_includes Configuration::SUPPORTED_STABLE_PROTOCOL_VERSIONS, older_version
-          refute_equal Configuration::LATEST_STABLE_PROTOCOL_VERSION, older_version
+          refute_equal Configuration::LATEST_HANDSHAKE_PROTOCOL_VERSION, older_version
 
           request = create_rack_request(
             "POST",
             "/",
             {
               "CONTENT_TYPE" => "application/json",
-              "HTTP_MCP_PROTOCOL_VERSION" => Configuration::LATEST_STABLE_PROTOCOL_VERSION,
+              "HTTP_MCP_PROTOCOL_VERSION" => Configuration::LATEST_HANDSHAKE_PROTOCOL_VERSION,
             },
             {
               jsonrpc: "2.0",
@@ -2589,35 +2588,7 @@ module MCP
             {
               "CONTENT_TYPE" => "application/json",
               "HTTP_MCP_SESSION_ID" => session_id,
-              "HTTP_MCP_PROTOCOL_VERSION" => Configuration::LATEST_STABLE_PROTOCOL_VERSION,
-            },
-            { jsonrpc: "2.0", method: "tools/list", id: "list" }.to_json,
-          )
-
-          response = @transport.handle_request(request)
-          assert_equal 200, response[0]
-        end
-
-        test "POST request with the 2026-07-28 MCP-Protocol-Version header succeeds" do
-          init_request = create_rack_request(
-            "POST",
-            "/",
-            { "CONTENT_TYPE" => "application/json" },
-            { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params(protocolVersion: "2026-07-28") }.to_json,
-          )
-          init_response = @transport.handle_request(init_request)
-          # The handshake never negotiates a modern version (SEP-2575 era model);
-          # the session proceeds on the counter-offered 2025-11-25.
-          assert_equal "2025-11-25", JSON.parse(init_response[2][0])["result"]["protocolVersion"]
-          session_id = init_response[1]["mcp-session-id"]
-
-          request = create_rack_request(
-            "POST",
-            "/",
-            {
-              "CONTENT_TYPE" => "application/json",
-              "HTTP_MCP_SESSION_ID" => session_id,
-              "HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28",
+              "HTTP_MCP_PROTOCOL_VERSION" => Configuration::LATEST_HANDSHAKE_PROTOCOL_VERSION,
             },
             { jsonrpc: "2.0", method: "tools/list", id: "list" }.to_json,
           )
@@ -8358,51 +8329,70 @@ module MCP
           assert_equal(-32020, JSON.parse(response[2][0]).dig("error", "code"))
         end
 
-        test "sessionless POST initialize with the dual-era header stays legacy and is counter-offered" do
-          # The 2026-07-28 header alone cannot route the era: a sessionless `initialize` body is
-          # the legacy-distinctive handshake, so a client sending both connects over the legacy lifecycle
-          # and is counter-offered the latest handshake version (SEP-2575 era model).
-          request = create_rack_request(
-            "POST",
-            "/",
-            { "CONTENT_TYPE" => "application/json", "HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28" },
-            { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params(protocolVersion: "2026-07-28") }.to_json,
-          )
+        test "POST initialize with the modern header is refused and starts no session" do
+          # The header names the lifecycle that has no handshake.
+          # Without `Mcp-Method`, the missing header is refused first.
+          body = { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params(protocolVersion: "2025-11-25") }.to_json
+          unmirrored = @transport.handle_request(modern_rack_request(body, method_header: nil))
+          mirrored = @transport.handle_request(modern_rack_request(body))
 
-          response = @transport.handle_request(request)
-          assert_equal 200, response[0]
-          refute_nil response[1]["mcp-session-id"]
-          assert_equal "2025-11-25", JSON.parse(response[2][0]).dig("result", "protocolVersion")
+          assert_equal(
+            [[400, -32020], [404, -32601]],
+            [unmirrored, mirrored].map { |response| [response[0], JSON.parse(response[2][0]).dig("error", "code")] },
+          )
+          [unmirrored, mirrored].each { |response| assert_empty(response[1].keys.grep(/session/i)) }
+          assert_empty(@transport.instance_variable_get(:@sessions))
         end
 
-        test "session-bound POST with the dual-era header stays on the legacy path" do
-          # A deliberately lenient reading. The header names a version the handshake refused to
-          # negotiate, so it disagrees with the session; the session wins and the request is served
-          # at the negotiated revision, unstamped. Rejecting instead would read the spec's
-          # "invalid or unsupported MCP-Protocol-Version MUST be 400" as covering a version this
-          # server does in fact support (through the modern lifecycle), and would break a client
-          # over what is a SHOULD on its side: sending the negotiated version rather than its own.
+        test "session-bound POST with the modern header is refused, whether or not it carries the modern envelope" do
+          # Its mirrored headers would go uncompared on the legacy path, under a version whose intermediaries count on the comparison.
+          called = []
+          @server.define_tool(name: "echo") { |**| called << "echo" }
+          @server.define_tool(name: "other") { |**| called << "other" }
+          session_id = initialize_test_session
+          legacy_call = { jsonrpc: "2.0", method: "tools/call", id: "call", params: { name: "other", arguments: {} } }.to_json
+
+          [legacy_call, modern_body("tools/call", { name: "other", arguments: {} })].each do |body|
+            ["echo", "other"].each do |name_header|
+              response = @transport.handle_request(modern_rack_request(
+                body,
+                headers: { "HTTP_MCP_SESSION_ID" => session_id },
+                name_header: name_header,
+              ))
+
+              assert_equal 400, response[0]
+              assert_equal(-32600, JSON.parse(response[2][0]).dig("error", "code"))
+            end
+          end
+          assert_empty(called)
+        end
+
+        test "a session goes on being served under its own version after a request with the modern header" do
+          session_id = initialize_test_session
+          list = { jsonrpc: "2.0", method: "tools/list", id: "list" }.to_json
+          headers = { "CONTENT_TYPE" => "application/json", "HTTP_MCP_SESSION_ID" => session_id }
+
+          refused = @transport.handle_request(create_rack_request("POST", "/", headers.merge("HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28"), list))
+          served = @transport.handle_request(create_rack_request("POST", "/", headers.merge("HTTP_MCP_PROTOCOL_VERSION" => "2025-11-25"), list))
+
+          assert_equal 400, refused[0]
+          assert_equal 200, served[0]
+        end
+
+        test "session-bound GET with the dual-era header opens the stream of the legacy session" do
           session_id = initialize_test_session
 
           response = @transport.handle_request(create_rack_request(
-            "POST",
+            "GET",
             "/",
             {
-              "CONTENT_TYPE" => "application/json",
               "HTTP_MCP_SESSION_ID" => session_id,
               "HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28",
             },
-            { jsonrpc: "2.0", method: "tools/list", id: "list" }.to_json,
           ))
 
           assert_equal 200, response[0]
-
-          io = StringIO.new
-          response[2].call(io)
-          body = sse_events(io).first
-
-          # No `resultType`: the header claim does not move the session onto the modern wire.
-          refute(body["result"].key?("resultType"))
+          assert_equal "text/event-stream", response[1]["content-type"]
         end
 
         test "session-bound DELETE with the dual-era header terminates the legacy session" do
@@ -8418,28 +8408,6 @@ module MCP
           ))
 
           assert_equal 200, response[0]
-        end
-
-        test "session-bound POST with the dual-era header carrying the modern envelope is rejected as -32600" do
-          # The session already negotiated the legacy lifecycle, and a connection can never change eras
-          # (mirroring the stdio era lock).
-          session_id = initialize_test_session
-
-          response = @transport.handle_request(create_rack_request(
-            "POST",
-            "/",
-            {
-              "CONTENT_TYPE" => "application/json",
-              "HTTP_MCP_SESSION_ID" => session_id,
-              "HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28",
-            },
-            modern_body("ping", {}),
-          ))
-
-          assert_equal 400, response[0]
-          body = JSON.parse(response[2][0])
-          assert_equal(-32600, body.dig("error", "code"))
-          assert_includes body.dig("error", "message"), "legacy lifecycle"
         end
 
         test "a stateless transport serves a modern request that carries an Mcp-Session-Id, ignoring the header" do
@@ -8489,28 +8457,58 @@ module MCP
           transport.close
         end
 
-        test "a stateless transport keeps other bodies with an Mcp-Session-Id on the legacy path" do
+        test "a stateless transport compares the mirrored headers of a legacy body that carries an Mcp-Session-Id" do
+          called = []
+          @server.define_tool(name: "echo") { |**| called << "echo" }
+          @server.define_tool(name: "other") { |**| called << "other" }
           transport = StreamableHTTPTransport.new(@server, stateless: true)
-          headers = { "CONTENT_TYPE" => "application/json", "HTTP_MCP_SESSION_ID" => "stale-session", "HTTP_MCP_PROTOCOL_VERSION" => "2026-07-28" }
-          initialize_body = {
-            jsonrpc: "2.0",
-            method: "initialize",
-            id: "init",
-            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0" } },
-          }.to_json
+          stale = { "HTTP_MCP_SESSION_ID" => "stale-session" }
+          legacy_call = { jsonrpc: "2.0", method: "tools/call", id: "call", params: { name: "other", arguments: {} } }.to_json
+          initialize_body = { jsonrpc: "2.0", method: "initialize", id: "init", params: initialize_params(protocolVersion: "2025-11-25") }.to_json
 
-          listed = transport.handle_request(create_rack_request("POST", "/", headers, { jsonrpc: "2.0", method: "tools/list", id: "list" }.to_json))
-          initialized = transport.handle_request(create_rack_request("POST", "/", headers, initialize_body))
-          unparsable = transport.handle_request(create_rack_request("POST", "/", headers, "{"))
+          misnamed = transport.handle_request(modern_rack_request(legacy_call, headers: stale, name_header: "echo"))
+          mislabeled = transport.handle_request(modern_rack_request(legacy_call, headers: stale, method_header: "notifications/cancelled"))
+          unenveloped = transport.handle_request(modern_rack_request(legacy_call, headers: stale))
+          initialized = transport.handle_request(modern_rack_request(initialize_body, headers: stale))
+          unparsable = transport.handle_request(modern_rack_request("{", headers: stale))
 
-          assert_equal 200, listed[0]
-          refute(JSON.parse(listed[2][0])["result"].key?("resultType"))
-          assert_equal 200, initialized[0]
-          assert_equal "2025-11-25", JSON.parse(initialized[2][0]).dig("result", "protocolVersion")
-          assert_equal 400, unparsable[0]
-          assert_equal(-32700, JSON.parse(unparsable[2][0]).dig("error", "code"))
+          assert_equal(
+            [[400, -32020], [400, -32020], [400, -32602], [404, -32601], [400, -32700]],
+            [misnamed, mislabeled, unenveloped, initialized, unparsable].map { |response| [response[0], JSON.parse(response[2][0]).dig("error", "code")] },
+          )
+          assert_empty(called)
         ensure
           transport.close
+        end
+
+        test "a stateless transport compares the Mcp-Param headers of a call that carries an Mcp-Session-Id, streamed or not" do
+          called = []
+          @server.define_tool(
+            name: "regional",
+            input_schema: { properties: { region: { type: "string", "x-mcp-header": "Region" } } },
+          ) do |region:|
+            called << region
+          end
+
+          enveloped = modern_body("tools/call", { name: "regional", arguments: { region: "us-west1" } })
+          streamed = JSON.parse(enveloped).tap { |body| body["params"]["_meta"]["progressToken"] = "token" }.to_json
+
+          [false, true].each do |stream_request_notifications|
+            transport = StreamableHTTPTransport.new(@server, stateless: true, stream_request_notifications: stream_request_notifications)
+
+            [enveloped, streamed].each do |body|
+              response = transport.handle_request(modern_rack_request(
+                body,
+                headers: { "HTTP_MCP_SESSION_ID" => "stale-session", "HTTP_MCP_PARAM_REGION" => "us-east1" },
+              ))
+
+              assert_equal 400, response[0]
+              assert_equal(-32020, JSON.parse(response[2][0]).dig("error", "code"))
+            end
+          ensure
+            transport.close
+          end
+          assert_empty(called)
         end
 
         test "a stateless transport bounds the body of a modern request that carries an Mcp-Session-Id" do

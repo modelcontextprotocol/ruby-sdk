@@ -47,9 +47,13 @@ The server answers with the full discovery result:
 Beyond answering `server/discover`, the server serves the full stateless modern lifecycle: requests carrying the SEP-2575 `_meta` envelope
 (`io.modelcontextprotocol/protocolVersion`, `clientInfo`, and `clientCapabilities`) are validated per request,
 and the Streamable HTTP transport serves them on a sessionless single-exchange path.
-Calling `server/discover` first is not required: the envelope alone selects the modern lifecycle for a request,
+Calling `server/discover` first is not required: each request of the modern lifecycle carries the envelope,
 while a client performing the classic `initialize` handshake is served on the handshake lifecycle -
 the lifecycle is a per-request property, not a server-wide mode.
+Over Streamable HTTP, the `MCP-Protocol-Version: 2026-07-28` header selects the modern lifecycle for a POST, and the envelope
+has to agree with it. The `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` headers that apply to the POST are compared
+with its body, and an `initialize` or a message of a handshake session is refused under that header.
+A POST that carries the envelope without that header is refused as well.
 
 The bundled transports serve `server/discover` and the per-request `_meta` envelope alongside the `initialize` handshake
 with no configuration needed. The `protocol_version` pin scopes the handshake only

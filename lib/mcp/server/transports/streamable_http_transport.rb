@@ -617,47 +617,16 @@ module MCP
           # An empty header value is malformed rather than a version claim, so it stays on the legacy path
           # and fails legacy header validation as before.
           #
-          # A modern header value (2026-07-28) alone cannot decide the era: sessionless modern traffic carries it,
-          # and requests of an established legacy session may stamp it as well (the handshake itself never negotiates it):
-          # an `Mcp-Session-Id` binds the request to an established legacy session (POST requests, the GET SSE stream,
-          # and DELETE termination keep working), and a session-less POST whose body is `initialize` is
-          # the legacy-distinctive handshake. Everything else under a dual-era header is sessionless modern traffic
-          # (`server/discover`, envelope-carrying requests, and envelope-missing requests that get the modern path's error shape).
+          # A modern header value (2026-07-28) decides the era of every POST, whatever session the request names and
+          # whatever its body is. The header tells intermediaries that the mirrored headers (`Mcp-Method`, `Mcp-Name`,
+          # `Mcp-Param-*`) were compared with the body, and only the modern path compares them.
+          # GET and DELETE have no body to compare, so one that names a legacy session still reaches it.
           header_version = request.env["HTTP_MCP_PROTOCOL_VERSION"]
           if header_version && !header_version.empty? && !stable_only_version?(header_version)
-            unless MCP::Configuration.modern_protocol_version?(header_version)
-              return handle_modern(request, header_version)
-            end
+            session_stream_or_termination = MCP::Configuration.modern_protocol_version?(header_version) &&
+              request.env["REQUEST_METHOD"] != "POST" && extract_session_id(request)
 
-            if extract_session_id(request).nil?
-              return handle_modern(request, header_version) unless request.env["REQUEST_METHOD"] == "POST"
-
-              # The body is readable only once (Rack 3 inputs need not be rewindable), so the era sniff reads it here,
-              # bounded, and hands the string to whichever path serves the request.
-              body_string = read_bounded_body(request)
-              return payload_too_large_response if body_string.nil?
-
-              unless legacy_handshake_body?(body_string)
-                return handle_modern(request, header_version, body_string: body_string)
-              end
-
-              return handle_post(request, body_string: body_string)
-            end
-
-            # A stateless transport holds no session for the header to name, so it cannot bind the request to
-            # the legacy lifecycle: a body carrying the modern `_meta` envelope is served on the modern path,
-            # the header ignored as the 2026-07-28 revision asks of a server without sessions.
-            # Any other body keeps the legacy path it had, which never looks a session up in this mode.
-            if @stateless && request.env["REQUEST_METHOD"] == "POST"
-              body_string = read_bounded_body(request)
-              return payload_too_large_response if body_string.nil?
-
-              if modern_envelope_body?(body_string)
-                return handle_modern(request, header_version, body_string: body_string)
-              end
-
-              return handle_post(request, body_string: body_string)
-            end
+            return handle_modern(request, header_version) unless session_stream_or_termination
           end
 
           case request.env["REQUEST_METHOD"]
@@ -1212,7 +1181,7 @@ module MCP
         # one that a stateless transport receives is ignored, since it names no session there.
         # GET (the legacy listening stream, replaced by `subscriptions/listen`)
         # and DELETE (session termination) have no modern meaning.
-        def handle_modern(request, header_version, body_string: nil)
+        def handle_modern(request, header_version)
           return method_not_allowed_response unless request.env["REQUEST_METHOD"] == "POST"
 
           accept_error = validate_accept_header(request, REQUIRED_POST_ACCEPT_TYPES_SSE)
@@ -1221,10 +1190,8 @@ module MCP
           content_type_error = validate_content_type(request)
           return content_type_error if content_type_error
 
-          if body_string.nil?
-            body_string = read_bounded_body(request)
-            return payload_too_large_response if body_string.nil?
-          end
+          body_string = read_bounded_body(request)
+          return payload_too_large_response if body_string.nil?
 
           begin
             body = parse_request_body(body_string)
@@ -2347,7 +2314,7 @@ module MCP
           end
         end
 
-        def handle_post(request, body_string: nil)
+        def handle_post(request)
           required_types = @enable_json_response ? REQUIRED_POST_ACCEPT_TYPES_JSON : REQUIRED_POST_ACCEPT_TYPES_SSE
           accept_error = validate_accept_header(request, required_types)
           return accept_error if accept_error
@@ -2355,10 +2322,8 @@ module MCP
           content_type_error = validate_content_type(request)
           return content_type_error if content_type_error
 
-          if body_string.nil?
-            body_string = read_bounded_body(request)
-            return payload_too_large_response if body_string.nil?
-          end
+          body_string = read_bounded_body(request)
+          return payload_too_large_response if body_string.nil?
 
           session_id = extract_session_id(request)
 
@@ -2377,22 +2342,11 @@ module MCP
 
           return oversized_id_response if JsonRpcHandler.oversized_integer_id?(body[:id])
 
-          # Header-primary routing sends sessionless modern traffic to `handle_modern` before this method runs,
-          # so a body carrying the modern `_meta` triple (SEP-2575) arrives here in two shapes only.
-          # Bound to a session under a dual-era header (2026-07-28), it is a lifecycle violation: the session
-          # already negotiated the legacy lifecycle via `initialize`, and a connection can never change eras
-          # (mirroring the stdio era lock). Otherwise the header is missing or names a stable-only version,
-          # which violates the header/body match requirement and would fall through the legacy path via
-          # the header default; reject that as a header mismatch.
+          # Header-primary routing sends every POST under a modern header to `handle_modern` before this method runs,
+          # so a body carrying the modern `_meta` triple (SEP-2575) arrives here only when the header is missing, empty,
+          # or names a stable-only version. That violates the header/body match requirement and would fall through
+          # the legacy path via the header default; reject it as a header mismatch.
           if RequestEnvelope.modern?(body[:params])
-            header_version = request.env["HTTP_MCP_PROTOCOL_VERSION"]
-            if header_version && MCP::Configuration.modern_protocol_version?(header_version)
-              return invalid_request_response(
-                "Invalid Request: the session already negotiated the legacy lifecycle via `initialize`",
-                request_id: echoable_id(body[:id]),
-              )
-            end
-
             return header_mismatch_response(
               "MCP-Protocol-Version header is missing or legacy while the body carries the modern _meta envelope",
               body[:id],
@@ -2400,8 +2354,8 @@ module MCP
           end
 
           # The `MCP-Protocol-Version` header is only meaningful after negotiation, so on `initialize`
-          # the JSON-RPC body `params.protocolVersion` is authoritative and the header (if any) is ignored.
-          # This matches the TypeScript and Python SDKs.
+          # the JSON-RPC body `params.protocolVersion` is authoritative and the header, if any, is ignored
+          # (one that names a modern version never gets here).
           # `server/discover` (SEP-2575) is likewise exempt: it is sessionless capability discovery that
           # happens before (or instead of) negotiation.
           unless initialize_request?(body) || discover_request?(body)
@@ -2892,35 +2846,9 @@ module MCP
         end
 
         # A version with no modern meaning, whose header can only accompany legacy traffic.
-        # A modern version's header (2026-07-28) can accompany either era's traffic - the handshake never negotiates it,
-        # but requests of an established legacy session may stamp it - so that value needs further disambiguation.
         def stable_only_version?(version)
           MCP::Configuration::SUPPORTED_STABLE_PROTOCOL_VERSIONS.include?(version) &&
             !MCP::Configuration.modern_protocol_version?(version)
-        end
-
-        # Era sniff for a sessionless POST under a dual-era header version: only an `initialize` body
-        # WITHOUT the modern `_meta` envelope is legacy-distinctive. An `initialize` carrying
-        # the envelope comes from a modern client naming a method its lifecycle removed, so it stays
-        # on the modern path and answers with -32601/404 (SEP-2575).
-        # Unparsable or non-object bodies go to the modern path, whose error responses cover them.
-        def legacy_handshake_body?(body_string)
-          body = parse_request_body(body_string)
-          return false unless initialize_request?(body)
-
-          !RequestEnvelope.modern?(body[:params])
-        rescue InvalidJsonError
-          false
-        end
-
-        # Whether a POST body carries the modern `_meta` envelope, which is what makes a request one of
-        # the modern lifecycle. Unparsable or non-object bodies do not, and keep the path they had.
-        def modern_envelope_body?(body_string)
-          body = parse_request_body(body_string)
-
-          body.is_a?(Hash) && RequestEnvelope.modern?(body[:params])
-        rescue InvalidJsonError
-          false
         end
 
         def validate_protocol_version_header(request)
