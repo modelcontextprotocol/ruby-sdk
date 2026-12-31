@@ -7705,6 +7705,36 @@ module MCP
           assert_equal(-32020, JSON.parse(response[2][0]).dig("error", "code"))
         end
 
+        test "modern POST answers a mismatching body value that is not a string without repeating it" do
+          [5, [1], { a: 1 }, 10**20_000].each do |value|
+            by_version = @transport.handle_request(modern_rack_request(modern_body("ping", {}, version: value)))
+            by_method = @transport.handle_request(modern_rack_request(
+              modern_body(value, {}),
+              headers: { "HTTP_MCP_METHOD" => "ping" },
+            ))
+            by_name = @transport.handle_request(modern_rack_request(
+              modern_body("tools/call", { name: value }),
+              headers: { "HTTP_MCP_NAME" => "echo_tool" },
+            ))
+
+            {
+              "MCP-Protocol-Version header value '2026-07-28'" => by_version,
+              "Mcp-Method header value 'ping'" => by_method,
+              "Mcp-Name header value 'echo_tool'" => by_name,
+            }.each do |header, response|
+              assert_equal 400, response[0]
+              body = JSON.parse(response[2][0])
+              assert_equal(-32020, body.dig("error", "code"))
+              assert_equal(
+                "Header mismatch: #{header} does not match the body value, which is not a string",
+                body.dig("error", "message"),
+              )
+              refute body["error"].key?("data")
+              refute_match(/\d{20}/, response[2][0])
+            end
+          end
+        end
+
         test "modern POST refusals carry no id when the request id is not valid UTF-8" do
           # The refusal is built before the id is validated; one whose bytes could not be encoded made `to_json`
           # raise and the rescue answer 500 with an exception report.
