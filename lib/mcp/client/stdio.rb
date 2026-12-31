@@ -226,6 +226,14 @@ module MCP
         )
       end
 
+      # Whether the server process was started and has ended. It does not come back: only `close` and then `connect`
+      # starts another.
+      #
+      # @api private
+      def server_exited?
+        @started && !@wait_thread.alive?
+      end
+
       def close
         return unless @started
 
