@@ -13,8 +13,8 @@ module MCP
       #
       # Implementations MUST raise `InvalidTokenError` when the token is invalid, and that includes an expired token: expiry enforcement
       # is part of this contract, not something the caller re-checks (the built-in verifiers honor their configured clock leeway when doing so).
-      # Returning nil is also treated as a rejection by `Authenticator`, with a generic message. Any other exception is treated as
-      # an internal error (HTTP 500), not as a client failure.
+      # Returning nil or false is also treated as a rejection by `Authenticator`, with a generic message. Any other exception,
+      # and a returned true, which names no token, is treated as an internal error (HTTP 500), not as a client failure.
       #
       # Error messages are echoed into the `WWW-Authenticate` response header, so they must never contain token material or other secrets.
       class TokenVerifier

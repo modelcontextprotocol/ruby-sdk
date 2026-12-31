@@ -48,7 +48,8 @@ module MCP
           token = extract_bearer_token(env)
 
           access_token = @verifier.verify(token)
-          raise InvalidTokenError if access_token.nil?
+          raise InvalidTokenError if access_token.nil? || false.equal?(access_token)
+          raise TypeError, "The token verifier must return an access token or nil (got true)." if true.equal?(access_token)
 
           access_token = attach_scope_matcher(access_token)
           check_scopes!(access_token)

@@ -166,6 +166,29 @@ module MCP
           end
         end
 
+        def test_a_verifier_that_returns_false_rejects_the_token_like_one_that_returns_nil
+          assert_raises(InvalidTokenError) do
+            authenticator(token_verifier: StubVerifier.new(false)).authenticate({ "HTTP_AUTHORIZATION" => "Bearer abc" })
+          end
+        end
+
+        def test_a_verifier_that_returns_true_is_an_error_of_the_verifier
+          error = assert_raises(TypeError) do
+            authenticator(token_verifier: StubVerifier.new(true)).authenticate({ "HTTP_AUTHORIZATION" => "Bearer abc" })
+          end
+
+          assert_equal("The token verifier must return an access token or nil (got true).", error.message)
+        end
+
+        def test_a_duck_typed_token_is_not_asked_whether_it_equals_a_boolean
+          token = Object.new
+          def token.==(other)
+            other.token == "abc"
+          end
+
+          assert_same(token, authenticator(token_verifier: StubVerifier.new(token)).authenticate({ "HTTP_AUTHORIZATION" => "Bearer abc" }))
+        end
+
         def test_challenge_response_rejects_unexpected_error_classes
           assert_raises(ArgumentError) do
             authenticator(token_verifier: StubVerifier.new(nil)).challenge_response(RuntimeError.new)
