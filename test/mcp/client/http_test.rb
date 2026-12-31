@@ -764,6 +764,46 @@ module MCP
         refute_includes(error.original_error.inspect, "secret-token")
       end
 
+      def test_send_request_redacts_the_headers_the_application_gave_from_the_original_error
+        client = HTTP.new(url: url, headers: { "X-Api-Key" => "secret-key" }) do |faraday|
+          faraday.headers["X-Tenant-Token"] = "secret-tenant"
+        end
+        stub_request(:post, url).to_return(status: 500)
+
+        2.times do
+          error = assert_raises(RequestHandlerError) do
+            client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+          end
+
+          headers = error.original_error.response[:request][:headers]
+          assert_equal(["[redacted]", "[redacted]"], headers.values_at("X-Api-Key", "X-Tenant-Token"))
+          assert_equal("application/json", headers["Content-Type"])
+          refute_match(/secret-key|secret-tenant/, error.original_error.inspect)
+        end
+        assert_requested(:post, url, headers: { "X-Api-Key" => "secret-key", "X-Tenant-Token" => "secret-tenant" }, times: 2)
+      end
+
+      def test_redaction_does_not_reach_the_next_request_of_a_middleware_that_reuses_its_headers
+        shared = { "X-Api-Key" => "secret-key", "Content-Type" => "application/json" }
+        reusing = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            env.request_headers = shared
+            @app.call(env)
+          end
+        end
+        client = HTTP.new(url: url, headers: { "X-Api-Key" => "secret-key" }) { |faraday| faraday.use(reusing) }
+        stub_request(:post, url).to_return(status: 500)
+
+        2.times do
+          error = assert_raises(RequestHandlerError) do
+            client.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+          end
+          refute_includes(error.original_error.inspect, "secret-key")
+        end
+
+        assert_requested(:post, url, headers: { "X-Api-Key" => "secret-key" }, times: 2)
+      end
+
       def test_send_notification_redacts_the_authorization_header_from_the_original_error
         client = HTTP.new(url: url, headers: { "Authorization" => "Bearer secret-token" })
         stub_request(:post, url).to_return(status: 500)
