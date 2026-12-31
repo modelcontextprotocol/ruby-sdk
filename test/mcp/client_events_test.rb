@@ -543,9 +543,14 @@ module MCP
 
         assert_raises(Client::EventsResultError, result.inspect) { @client.poll_events(name: "deploy.finished") }
       end
-      @client.stubs(:request).returns({ "result" => { "events" => {} } })
+      [{ "events" => {} }, { "events" => [], "nextCursor" => 5 }, { "events" => [], "nextCursor" => false }].each do |result|
+        @client.stubs(:request).returns({ "result" => result })
 
-      assert_raises(Client::EventsResultError) { @client.list_events }
+        assert_raises(Client::EventsResultError, result.inspect) { @client.list_events }
+      end
+      @client.stubs(:request).returns({ "result" => { "events" => [], "nextCursor" => "page-2" } })
+
+      assert_equal "page-2", @client.list_events.next_cursor
     end
 
     test "watch_events needs a block and sane intervals" do
