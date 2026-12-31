@@ -263,8 +263,10 @@ module MCP
         # as the frames of a connection do. A message that is not an object goes as a batch of its own,
         # for the error that a batch answers it with.
         def dispatch_batch_with_era(batch)
-          responses = batch.filter_map do |message|
-            message.is_a?(Hash) ? dispatch_with_era(message) : @session.handle([message], auth_info: nil)
+          responses = batch.each_with_object([]) do |message, served|
+            response = message.is_a?(Hash) ? dispatch_with_era(message) : @session.handle([message], auth_info: nil)
+            served << response if response
+            break served unless @open
           end
           return if responses.empty?
 
