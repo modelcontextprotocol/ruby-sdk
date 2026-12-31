@@ -2460,19 +2460,21 @@ module MCP
       limit = event_type.max_events_value || Events::DEFAULT_MAX_EVENTS
       limit = requested if requested && requested < limit
 
-      server_context = build_server_context(
-        request: request,
-        session: session,
-        related_request_id: related_request_id,
-        cancellation: cancellation,
-        envelope: envelope,
-        auth_info: auth_info,
-      )
+      server_context = lambda do
+        build_server_context(
+          request: request,
+          session: session,
+          related_request_id: related_request_id,
+          cancellation: cancellation,
+          envelope: envelope,
+          auth_info: auth_info,
+        )
+      end
 
       batch = begin
         # Poll has no subscribe step, so every poll is where the caller's permission for this event and these arguments
         # is checked.
-        unless call_with_declared_keywords(event_type.method(:authorize), [arguments], server_context: server_context)
+        unless call_with_declared_keywords(event_type.method(:authorize), [arguments], server_context: server_context.call)
           raise Events::Error.forbidden("Not permitted to subscribe to #{name}")
         end
 
@@ -2481,7 +2483,7 @@ module MCP
           [arguments, cursor],
           max_age_ms: max_age_ms,
           max_events: limit,
-          server_context: server_context,
+          server_context: server_context.call,
         )
       rescue Events::Error => e
         raise events_error(request, e.message, e.code, data: e.data)
@@ -3077,17 +3079,17 @@ module MCP
 
     def server_context_with_meta(request, auth_info: nil)
       meta = request[:_meta]
-      return server_context if meta.nil? && auth_info.nil?
+      configured = server_context
 
-      if server_context.is_a?(Hash) || server_context.nil?
-        context = (server_context || {}).dup
+      if configured.is_a?(Hash) || configured.nil?
+        context = configured.nil? ? {} : configured.dup
         context[:_meta] = meta if meta
         context[:auth_info] = auth_info if auth_info
         context
       else
         # A custom (non-Hash) user context is passed through untouched; handlers on that path read
         # the token via `server_context.auth_info` instead.
-        server_context
+        configured
       end
     end
 

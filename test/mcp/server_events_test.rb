@@ -316,6 +316,29 @@ module MCP
       assert_equal [nil], ages
     end
 
+    test "authorize and check of a poll each get a server_context of their own" do
+      seen = []
+      configured = { tenant: "a" }
+      server = Server.new(name: "contexts", server_context: configured)
+      server.define_event(
+        name: "contexts",
+        description: "contexts",
+        authorize: ->(_arguments, server_context:) {
+          seen << server_context.to_h.dup
+          server_context[:written_by_authorize] = true
+        },
+      ) do |_arguments, _cursor, max_events:, server_context:|
+        seen << server_context.to_h.dup
+        server_context[:written_by_check] = true
+        Events::Batch.new(cursor: "c")
+      end
+
+      2.times { modern(server, "events/poll", name: "contexts") }
+
+      assert_equal [[:tenant]] * 4, seen.map { |context| context.keys - [:_meta] }
+      assert_equal({ tenant: "a" }, configured)
+    end
+
     test "arguments with more elements than tool arguments may have are invalid params, before authorize" do
       asked = 0
       server = Server.new(name: "limited", configuration: Configuration.new(max_tool_call_argument_elements: 10))
