@@ -985,6 +985,51 @@ module MCP
           end
         end
 
+        test "open runs no message of a batch after a message before it closed the transport" do
+          calls = []
+          transport = @transport
+          @server.define_tool(name: "count") do |**|
+            calls << "count"
+            Tool::Response.new([])
+          end
+          @server.define_tool(name: "stop") do |**|
+            calls << "stop"
+            transport.close
+            Tool::Response.new([])
+          end
+          call = ->(id, name) { { jsonrpc: "2.0", id: id, method: "tools/call", params: { name: name, arguments: {} } } }
+
+          responses = run_transport_session([
+            [call.call(1, "count"), call.call(2, "stop"), call.call(3, "count"), { jsonrpc: "2.0", method: "notifications/initialized" }],
+            call.call(4, "count"),
+          ])
+
+          assert_equal(["count", "stop"], calls)
+          assert_equal(1, responses.size)
+          assert_equal([1, 2], responses[0].map { |response| response[:id] })
+          assert_equal([false, false], responses[0].map { |response| response.key?(:error) })
+        end
+
+        test "open answers the frame whose handler closed the transport and runs no frame after it" do
+          calls = []
+          transport = @transport
+          @server.define_tool(name: "count") do |**|
+            calls << "count"
+            Tool::Response.new([])
+          end
+          @server.define_tool(name: "stop") do |**|
+            calls << "stop"
+            transport.close
+            Tool::Response.new([])
+          end
+          call = ->(id, name) { { jsonrpc: "2.0", id: id, method: "tools/call", params: { name: name, arguments: {} } } }
+
+          responses = run_transport_session([call.call(1, "stop"), call.call(2, "count")])
+
+          assert_equal(["stop"], calls)
+          assert_equal([1], responses.map { |response| response[:id] })
+        end
+
         test "send_request raises when transport is closed while waiting" do
           reader, writer = IO.pipe
           output = StringIO.new
