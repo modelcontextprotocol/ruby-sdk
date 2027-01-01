@@ -444,6 +444,38 @@ module MCP
       assert_equal [JSON::GeneratorError], reported
     end
 
+    test "an event that the JSON generator refuses is left out of a poll even when to_json accepts it" do
+      server = Server.new(name: "lenient")
+      reported = []
+      server.configuration.exception_reporter = ->(error, _context) { reported << error.class }
+      server.define_event(name: "lenient", description: "lenient", authorize: proc { true }) do |_arguments, _cursor, **|
+        events = [{ value: Float::NAN }, { value: 1.5 }].each_with_index.map { |data, index| Events::Occurrence.new(event_id: "e#{index}", data: data) }
+        Events::Batch.new(events: events, cursor: "2")
+      end
+      Array.any_instance.stubs(:to_json).returns("[]")
+
+      result = modern(server, "events/poll", name: "lenient", cursor: "0").fetch(:result)
+
+      assert_equal ["e1"], result[:events].map { |event| event[:eventId] }
+      assert_equal ["2", true], [result[:cursor], result[:truncated]]
+      assert_equal [JSON::GeneratorError], reported
+    end
+
+    test "an event that to_json refuses is left out of a poll even when the JSON generator accepts it" do
+      server = Server.new(name: "strict")
+      reported = []
+      server.configuration.exception_reporter = ->(error, _context) { reported << error.class }
+      server.define_event(name: "strict", description: "strict", authorize: proc { true }) do |_arguments, _cursor, **|
+        Events::Batch.new(events: [Events::Occurrence.new(event_id: "e0", data: { value: 1.5 })], cursor: "1")
+      end
+      Array.any_instance.stubs(:to_json).raises(ArgumentError)
+
+      result = modern(server, "events/poll", name: "strict", cursor: "0").fetch(:result)
+
+      assert_equal [[], "1", true], [result[:events], result[:cursor], result[:truncated]]
+      assert_equal [ArgumentError], reported
+    end
+
     test "event data nested as deep as an answer can hold is delivered, and deeper data is left out" do
       server = Server.new(name: "nested")
       server.configuration.exception_reporter = ->(_error, _context) {}
