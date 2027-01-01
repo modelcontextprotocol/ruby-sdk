@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0] - 2027-01-01
+
+This release adds the poll mode of the Events extension (SEP-3415), which is Beta: a server describes its event types with `MCP::EventType`
+and serves them with `events/list` and `events/poll`, and `MCP::Client#watch_events` follows a subscription from a cursor; the push and webhook modes are not part of it.
+The OAuth client now exchanges an authorization code only when the authorization response carries a matching `iss`: a `callback_handler` has to return
+`[code, state, iss]`, and an authorization server that sends no `iss` has to be named with the new `issuer:` keyword of `MCP::Client::OAuth::Provider`.
+The Changed entries alter what earlier releases accepted or sent under the exceptions described in [VERSIONING.md](VERSIONING.md).
+
+### Added
+
+- Add the poll mode of the Events extension (#939)
+
+### Changed
+
+- Validate annotations given as a Hash to content classes (#913)
+- Instrument requests that are refused before their dispatch (#918)
+- Pass the locale on to a stdio server process (#922)
+- Raise `AbstractMethodError` from the methods a subclass is to implement (#925)
+- Refuse IPv6 ranges that carry an IPv4 address in OAuth discovery (#929)
+- Treat names under `localhost` as loopback when refusing private destinations (#932)
+- Match no resource template with a URI that holds a dot-dot segment or a NUL (#940)
+- Keep the flags of the global configuration that a server's configuration does not set (#941)
+- Read the whole `Host` header and require a scheme in the `Origin` (#942)
+- Serve every POST under a modern protocol version header on the modern path (#947)
+- Give each handler call its own copy of the `server_context` (#948)
+- Require a token verifier to return an access token or nil (#957)
+- Require the `iss` of an authorization response unless the provider names its issuer (#969)
+
+### Fixed
+
+- Redact the request from the errors the OAuth flow retains (#910)
+- Run no frame that the stdio transport reads after it was closed (#911)
+- Restart a stdio server that ends on the `server/discover` probe (#915)
+- Keep the requested scope when a token response has none (#916)
+- Resume an SSE stream after a network error (#917)
+- Repeat only the refused message when a token expires during a request (#919)
+- Keep `Rack::Deflater` from compressing the SSE responses (#920)
+- End the keepalive thread of a GET stream with the stream (#921)
+- Check whether an integer is a multiple without writing it out (#923)
+- Recheck the token deadline of a `subscriptions/listen` stream right before a delivery writes to it (#924)
+- Keep the token request parameters out of the `inspect` of the OAuth providers (#926)
+- Keep response text out of two more OAuth errors (#927)
+- Keep the JSON parser's message out of the errors for OAuth responses (#928)
+- Say that the SSE stream ended when a failure ended it (#931)
+- Use `uri.hostname` when connecting to JWKS and introspection endpoints (#933)
+- Accept icons in `define_tool` and `define_prompt` (#934)
+- Lock the era of a stdio connection from the messages of a batch (#938)
+- Keep custom headers out of the errors of the HTTP client (#944)
+- Name the missing `faraday` gem when the HTTP client is used (#945)
+- Answer a name that is not a string without repeating it (#956)
+- Keep the query of the server URL out of status and connection errors (#958)
+- Send a refused request again with the tokens another request renewed (#959)
+- Skip resumption when a modern HTTP stream closes before the response (#961)
+
 ## [1.15.0] - 2026-12-25
 
 This release adds Server Cards (SEP-2127), which is Beta: `MCP::ServerCard` builds the public document that tells a client what a server is
