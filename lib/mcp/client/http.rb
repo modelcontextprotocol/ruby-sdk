@@ -2,6 +2,7 @@
 
 require "securerandom"
 require_relative "../../json_rpc_handler"
+require_relative "../cancelled_error"
 require_relative "../configuration"
 require_relative "../duration"
 require_relative "../methods"
@@ -137,6 +138,117 @@ module MCP
         end
       end
       private_constant :RequestInterrupted
+
+      # `abort` interrupts the thread that makes a request only while that thread is in the HTTP adapter for it (`reading`),
+      # and not while an `on_data` callback runs a handler of the application there (`answering`).
+      class Exchange
+        CONTEXT_KEY = :mcp_exchange
+
+        class Aborted < Exception; end
+
+        def initialize
+          @mutex = Mutex.new
+          @reading = false
+          @aborted = false
+          @finished = false
+        end
+
+        def request
+          Thread.handle_interrupt(Aborted => :never) do
+            yield
+          ensure
+            finish
+          end
+        rescue Aborted
+          raise MCP::CancelledError
+        end
+
+        def reading
+          begin
+            enter
+
+            Thread.handle_interrupt(Aborted => :immediate) { yield }
+          ensure
+            leave
+          end
+        rescue Aborted
+          raise MCP::CancelledError
+        end
+
+        def answering
+          was_reading = @reading
+          leave
+
+          yield
+
+          enter if was_reading
+        end
+
+        def abort(thread)
+          @mutex.synchronize do
+            next if @aborted
+
+            @aborted = true
+            thread.raise(Aborted) if @reading && !@finished
+          end
+        end
+
+        def check
+          @mutex.synchronize do
+            raise Aborted if @aborted
+          end
+        end
+
+        private
+
+        def enter
+          @mutex.synchronize do
+            raise Aborted if @aborted
+
+            @reading = true
+          end
+        end
+
+        def leave
+          aborted = @mutex.synchronize do
+            @reading = false
+            @aborted
+          end
+
+          raise_pending if aborted
+        end
+
+        def finish
+          aborted = @mutex.synchronize do
+            @finished = true
+            @aborted
+          end
+
+          raise_pending if aborted
+        end
+
+        def raise_pending
+          Thread.handle_interrupt(Aborted => :immediate) { Thread.pass }
+
+          raise Aborted
+        end
+      end
+      private_constant :Exchange
+
+      class ExchangeWindow
+        def initialize(app)
+          @app = app
+        end
+
+        def call(env)
+          context = env.request.context
+          exchange = context[Exchange::CONTEXT_KEY] if context.is_a?(Hash)
+          return @app.call(env) unless exchange
+
+          exchange.reading { @app.call(env) }
+        end
+      end
+      private_constant :ExchangeWindow
 
       # Per-exchange SSE state shared between the initial POST stream and any SEP-1699 reconnection GET streams:
       # the incrementally parsed JSON-RPC response, the last received SSE event id (for `Last-Event-ID`),
@@ -391,6 +503,8 @@ module MCP
         @session_mark = Object.new
         @listener = nil
         @listener_mutex = Mutex.new
+        @exchanges = {}
+        @exchanges_mutex = Mutex.new
         @modern_client_info = nil
         @modern_capabilities = nil
         @mcp_param_declarations = {}
@@ -478,12 +592,19 @@ module MCP
       # Faraday's synchronous `post` does not expose a post-write / pre-response hook,
       # so this is the latest send-boundary signal the adapter exposes; the actual TCP write happens
       # inside `post`. `MCP::Client#dispatch_with_cancellation` uses this yield to release
-      # the cancel-dispatch thread, which then issues a separate `notifications/cancelled` POST
+      # the cancel-dispatch thread, which then calls `abort_cancelled_request` and, on the legacy lifecycle,
+      # issues a separate `notifications/cancelled` POST
       # that may overlap with the original request on the network. The spec covers this:
       # the sender has issued the request and still believes it in-progress, and receivers MAY ignore
       # a cancellation referring to an unknown request id when the cancel POST happens to arrive first.
       # https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
-      def send_request(request:)
+      def send_request(request:, &on_sent)
+        exchange = Exchange.new
+
+        exchange.request { exchange_request(request, exchange, &on_sent) }
+      end
+
+      private def exchange_request(request, exchange)
         # Modern requests (never notifications, whose `_meta` has no envelope) carry
         # the SEP-2575 triple; the `MCP-Protocol-Version` header from `session_headers`
         # matches it by construction.
@@ -504,6 +625,8 @@ module MCP
 
         require_faraday!
 
+        abortable = modern? && !request_id.nil? && @exchanges_mutex.synchronize { (@exchanges[request_id] ||= exchange).equal?(exchange) }
+
         begin
           resume_listening
 
@@ -517,8 +640,11 @@ module MCP
             abortable: true,
             max_message_bytes: @max_message_bytes,
             on_request: lambda do |message|
-              answer = response_to_server_request(message)
-              repeating_when_refused(method, params, renewals) { |_repeated, headers| send_client_response(answer, headers) }
+              exchange.answering do
+                answer = response_to_server_request(message)
+
+                repeating_when_refused(method, params, renewals) { |_repeated, headers| send_client_response(answer, headers) }
+              end
             end,
             request_id: request_id,
           )
@@ -529,8 +655,10 @@ module MCP
             redacting_request_headers do
               connection = client
               request_headers = session_headers
+              exchange.check
               connection.post("", request, request_headers.merge(request_metadata_headers(method, params))) do |req|
                 req.options.on_data = stream.on_data
+                req.options.context = (req.options.context || {}).merge(Exchange::CONTEXT_KEY => exchange) if abortable
               end
             end
           rescue StreamAbort
@@ -624,7 +752,21 @@ module MCP
             error_type: :internal_error,
             original_error: e,
           )
+        ensure
+          @exchanges_mutex.synchronize { @exchanges.delete(request_id) if @exchanges[request_id].equal?(exchange) }
         end
+      end
+
+      # A modern request belongs to no session in which a `notifications/cancelled` could find it: closing its response
+      # stream is the cancellation, so the caller sends no notification when this returns true.
+      #
+      # @api private
+      def abort_cancelled_request(request_id:, thread:)
+        exchange = @exchanges_mutex.synchronize { @exchanges[request_id] }
+        return modern? unless exchange
+
+        exchange.abort(thread)
+        true
       end
 
       # Sends a JSON-RPC notification (no response expected). Used by `Client#cancel` to deliver
@@ -883,6 +1025,7 @@ module MCP
           # a chance to rewrite it, closing the `env.url = URI("https://...")`
           # bypass that a `Faraday::Connection#url_prefix` check cannot detect.
           faraday.use(OAuthURLGuard, expected_url: @oauth_server_url) if @oauth_server_url
+          faraday.use(ExchangeWindow)
         end
       end
 

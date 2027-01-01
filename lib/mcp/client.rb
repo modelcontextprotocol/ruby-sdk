@@ -349,8 +349,9 @@ module MCP
     # @param cursor [String, nil] Cursor from a previous page response.
     # @param meta [Hash, nil] Additional `_meta` entries to send with the request,
     #   e.g. SEP-414 trace context (see {MCP::TraceContext}).
-    # @param cancellation [MCP::Cancellation, nil] Optional token; cancelling it sends
-    #   `notifications/cancelled` to the server and raises `MCP::CancelledError` from this call.
+    # @param cancellation [MCP::Cancellation, nil] Optional token; cancelling it raises `MCP::CancelledError`
+    #   from this call and sends `notifications/cancelled` to the server, or, on the modern lifecycle over HTTP,
+    #   closes the connection of the request instead.
     # @return [MCP::Client::ListToolsResult] Result with `tools` (Array<MCP::Client::Tool>)
     #   and `next_cursor` (String or nil).
     # @raise [ValidationError] If `tools` in the response is neither absent, `null` nor an Array,
@@ -541,7 +542,8 @@ module MCP
     #   (`MCP::TraceContext::TRACEPARENT_META_KEY`, `tracestate`, `baggage`).
     #   `progress_token` takes precedence over a `progressToken` entry in `meta`.
     # @param cancellation [MCP::Cancellation, nil] Optional cancellation token. Cancelling it from another thread
-    #   sends `notifications/cancelled` to the server and raises `MCP::CancelledError` from this call.
+    #   raises `MCP::CancelledError` from this call and sends `notifications/cancelled` to the server, or,
+    #   on the modern lifecycle over HTTP, closes the connection of the request instead.
     # @return [Hash] The full JSON-RPC response from the transport.
     #
     # @example Call by name
@@ -1215,12 +1217,13 @@ module MCP
     # a worker thread; the calling thread waits on a Queue that is woken either by the response or by a cancel signal
     # (whichever arrives first - matching the server-side `StreamableHTTPTransport#cancel_pending_request` race contract).
     #
-    # When a cancel wins the race, the calling thread raises `MCP::CancelledError` immediately and the `notifications/cancelled`
-    # dispatch runs fire-and-forget on its own thread. We deliberately do not wait for that dispatch here: the calling thread
+    # When a cancel wins the race, the calling thread raises `MCP::CancelledError` immediately and the cancel
+    # dispatch (the transport's `abort_cancelled_request`, else `notifications/cancelled`) runs fire-and-forget on its own thread.
+    # We deliberately do not wait for that dispatch here: the calling thread
     # must not be blocked by a slow or stalled transport write on the cancel path.
-    # The worker thread is also not force-killed; it stays blocked on the underlying I/O until the server actually responds
-    # (or the transport closes). This is the same trade-off the server-side `StreamableHTTPTransport#send_request` accepts and
-    # is noted in the README's Cancellation section.
+    # The worker thread is also not force-killed here; unless the transport ends its request, it stays blocked on the underlying I/O
+    # until the server actually responds (or the transport closes). This is the same trade-off the server-side
+    # `StreamableHTTPTransport#send_request` accepts and is noted on the Cancellation page of the client documentation.
     def dispatch_with_cancellation(request_body, cancellation)
       unless transport.respond_to?(:send_notification)
         raise NoMethodError, "Cancellation support requires a transport that responds to `send_notification(notification:)` " \
@@ -1250,7 +1253,7 @@ module MCP
         end
       end
 
-      Thread.new do
+      worker = Thread.new do
         Thread.current.report_on_exception = false
         begin
           result = transport.send_request(request: request_body, &signal_sent)
@@ -1292,7 +1295,7 @@ module MCP
 
         Thread.new do
           Thread.current.report_on_exception = false
-          # Wait for the worker's send-boundary signal before issuing `notifications/cancelled`. Bundled transports raise
+          # Wait for the worker's send-boundary signal before the cancel is issued. Bundled transports raise
           # the signal via `&on_sent` from inside `send_request`; custom transports that ignore the block still raise it
           # via the worker's `ensure -> signal_sent.call`, so the loop is bounded by worker termination rather than by wall-clock time.
           # The previous fixed-duration fallback could release this thread before the worker reached its send-boundary at all,
@@ -1301,6 +1304,8 @@ module MCP
           sent_mutex.synchronize do
             sent_cond.wait(sent_mutex) until request_sent
           end
+          next if transport.respond_to?(:abort_cancelled_request) && transport.abort_cancelled_request(request_id: request_id, thread: worker)
+
           cancel(request_id: request_id, reason: reason)
         rescue StandardError
           # Swallow notification-send failures: the calling thread has already been woken with `:cancelled` above and
