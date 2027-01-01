@@ -7,7 +7,7 @@ nav_order: 21
 # Server Context
 
 The `server_context` is a user-defined hash that is passed into the server instance and made available to [tool](/server/tools/) and [prompt](/server/prompts/) calls.
-It can be used to provide contextual information such as authentication state, user IDs, or request-specific data.
+It can be used to provide what the handlers need to do their work, such as a database connection or the tenant the server serves.
 
 **Type:**
 
@@ -24,7 +24,19 @@ server = MCP::Server.new(
 )
 ```
 
+{: .note }
+> The hash belongs to the server, not to a request: every caller of a server is served with the same values.
+> Data of one caller, such as the user ID above, is safe in it only when the server is built for each request,
+> as in the [Rails controller pattern](/server/transports/#rails-controller).
+> On a server that several callers share, take the caller from `server_context.auth_info` (see below), and refuse a call without one.
+> `_meta` does not identify a caller, since the client chooses it.
+
 This hash is then passed as the `server_context` keyword argument to tool and prompt calls.
+Each call of a handler receives a shallow copy, so a key that a handler sets is not seen by any other call,
+not even by another handler of the same request.
+The values themselves are shared: a handler that changes a nested hash or an object changes it for every caller.
+A `server_context` that is not a `Hash` is passed as it is and is shared as a whole.
+
 Note that the exception reporter does not receive this user-defined hash, and instrumentation
 callbacks omit it unless you opt in with `instrument_server_context`.
 See the [Configuration](/server/configuration/) page for the arguments they receive.
@@ -35,14 +47,16 @@ When the Streamable HTTP transport verifies bearer tokens (see [Authorization](/
 `MCP::Server::OAuth::AccessToken` is available to handlers as `server_context.auth_info` (`server_context[:auth_info]` when the context
 is a plain Hash), and `server_context.require_scopes!("some:scope")` rejects the current operation with a JSON-RPC error when the token
 lacks a scope. Without bearer authentication `auth_info` is `nil` and `require_scopes!` fails closed;
-see [Accessing the Token in Handlers](/server/authorization/#accessing-the-token-in-handlers).
+see [Accessing the Token in Handlers](/server/authorization/#accessing-the-token-in-handlers),
+also for passing in the identity when something in front of the transport authenticates the caller.
 
 ## Request-specific `_meta` Parameter
 
 The MCP protocol supports a special [`_meta` parameter](https://modelcontextprotocol.io/specification/latest/basic#general-fields) in requests that allows clients to pass request-specific metadata. The server automatically extracts this parameter and makes it available to tools and prompts as a nested field within the `server_context`.
 
 {: .note }
-> `_meta` is only merged when `server_context` is a `Hash` (or `nil`, in which case a new `{ _meta: ... }` hash is synthesized).
+> `_meta` is only merged when `server_context` is a `Hash`. When none is configured, handlers receive an empty `Hash`,
+> with `_meta` merged in when the request carries one.
 > If you assign a non-`Hash` value to `server_context`, `_meta` is not merged and tools will not see it
 > under `server_context[:_meta]`. Keep `server_context` as a `Hash` if your tools need access to `_meta`.
 

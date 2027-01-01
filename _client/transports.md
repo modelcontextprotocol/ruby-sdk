@@ -32,7 +32,8 @@ Use the `MCP::Client::Stdio` transport to interact with MCP servers running as s
 
 By default, the server inherits only these variables that are present in the parent environment:
 
-- Unix: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `GEM_HOME`, `GEM_PATH`.
+- Unix: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `GEM_HOME`, `GEM_PATH`,
+  and `LANG`, `LC_ALL`, `LC_CTYPE` unless `env:` sets one of these three.
 - Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PATHEXT`,
   `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`,
   `GEM_HOME`, `GEM_PATH`.
@@ -150,11 +151,14 @@ to a server-to-client request, and the answer to the session DELETE. These bodie
 `event_stream_parser`. An over-limit DELETE reply raises a transport error before its status is handled, including 404 or 405; replies with those statuses
 within the limit are still tolerated. It defaults to `4 * 1024 * 1024` (4 MiB); raise it if your server returns larger responses.
 
-`MCP::Client::HTTP.new` also accepts `max_reconnection_wait:`, a positive, finite budget in seconds for resuming a closed SSE stream. It gates every wait between reconnection attempts,
-and what is left of it becomes the read timeout of each resumed stream. The server chooses that wait through the SSE `retry:` field, and resuming happens on the calling thread,
+`MCP::Client::HTTP.new` also accepts `max_reconnection_wait:`, a positive, finite budget in seconds for resuming an SSE stream
+that ended before the response because the server closed it or the connection dropped. Streams are resumed on the `initialize` lifecycle only:
+the modern lifecycle has no stream resumption.
+The budget gates every wait between reconnection attempts,
+and what is left of it becomes the read timeout of each resumed stream and limits the time to connect. The server chooses that wait through the SSE `retry:` field, and resuming happens on the calling thread,
 so without a budget a server answering with a large `retry:` parks a thread of your application for as long as it likes. It defaults to `300` (5 minutes).
 The server's `retry:` is never shortened: when honoring it would run past the budget, the client stops trying to resume and raises instead,
-the same thing it already does once the reconnection attempts are used up. A floor of 100ms applies to each wait, so a `retry: 0` cannot spin
+the same thing it already does once the reconnection attempts are used up; one that fails with a connection error, a timeout, or a `5xx` uses up an attempt. A floor of 100ms applies to each wait, so a `retry: 0` cannot spin
 the listening stream's reconnect loop; waiting longer than the server asked for is explicitly allowed by the SSE reconnection algorithm the spec points at.
 
 ### Sessions

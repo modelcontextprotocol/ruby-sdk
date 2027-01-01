@@ -123,8 +123,8 @@ server.define_prompt(
 end
 ```
 
-The [`server_context`](/server/server-context/) parameter is the `server_context` passed into the server and can be used to pass per request information,
-e.g. around authentication state or user preferences.
+The [`server_context`](/server/server-context/) parameter gives access to the `server_context` passed into the server.
+Its values are the same for every caller, so take the caller from `server_context.auth_info` unless the server is built for each request.
 
 Icons for prompts are documented on the [Icons](/server/icons/) page.
 
@@ -137,7 +137,7 @@ Icons for prompts are documented on the [Icons](/server/icons/) page.
 
 ## Registering Prompts
 
-Register prompts with the MCP server:
+Register prompts with the MCP server, here one that is built for each request:
 
 ```ruby
 server = MCP::Server.new(

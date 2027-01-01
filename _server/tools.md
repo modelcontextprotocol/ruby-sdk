@@ -86,8 +86,8 @@ server.define_tool(
 end
 ```
 
-The [`server_context`](/server/server-context/) parameter is the `server_context` passed into the server and can be used to pass per request information,
-e.g. around authentication state.
+The [`server_context`](/server/server-context/) parameter gives access to the `server_context` passed into the server.
+Its values are the same for every caller, so take the caller from `server_context.auth_info` unless the server is built for each request.
 
 To replace the tools after the server is built, assign an Array to `MCP::Server#tools=`. It indexes them by name and runs the same
 checks as the constructor, duplicate names included, leaving the previous tools in place when one fails.
@@ -101,7 +101,7 @@ A block that declares `server_context:` receives it:
 
 ```ruby
 server.tools_list_handler do |params, server_context:|
-  server_context[:admin] ? all_tools : member_tools
+  server_context.auth_info&.scope?("admin") ? all_tools : public_tools
 end
 ```
 

@@ -54,6 +54,12 @@ server = MCP::Server.new(
 )
 ```
 
+A server's configuration is merged with the global one when the server is built. What it sets is used, and what
+it does not set is taken from `MCP.configure`: the exception reporter, `around_request`, the protocol version,
+the tool argument limit, and the flags `validate_tool_call_arguments`, `validate_tool_call_results` and
+`instrument_server_context`. A flag counts as set when it is passed to `MCP::Configuration.new` or assigned,
+also with the value that is its default.
+
 ## Exception Reporter
 
 The exception reporter receives two arguments:
@@ -108,6 +114,8 @@ The helper retains shared-record behavior and is not safe for concurrent calls.
 
 The hook receives a `data` hash and a `request_handler` block. The hook's return value becomes the request result.
 Call `request_handler.call` to execute the request and return its value after logging.
+A request for a method the server does not serve, or with the id of a request that is still in progress,
+is answered with its error whatever the hook returns.
 
 **Signature:**
 
@@ -144,7 +152,7 @@ end
 
 `data` omits the user-defined `server_context` by default, because that hash is
 application-supplied and may hold values a tracing backend should not receive.
-Enable it when you need to tag spans with the request's subject:
+Enable it when you need to tag spans with the request's subject and the server is built for each request:
 
 ```ruby
 MCP.configure do |config|

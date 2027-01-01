@@ -100,6 +100,10 @@ security = MCP::Server::RequestStateSecurity.new(
 server = MCP::Server.new(name: "my_server", server_context: { user_id: current_user.id }, request_state_security: security)
 ```
 
+The server above is built for each request. On a server that several callers share, `server_context` is the same for all of them
+and tells none of them apart.
+`bind_principal` receives the Hash the server was built with, not a copy: read it, do not write to it.
+
 The principal is stored as a salted digest, never as the String itself. A callable that raises, or returns anything other than a String or
 `nil`, fails the request closed and is passed to the exception reporter. `bind_principal: nil` turns the binding off.
 

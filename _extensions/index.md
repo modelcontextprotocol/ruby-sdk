@@ -18,3 +18,4 @@ The extensions this SDK ships support for:
 - [Server Cards](/extensions/server-cards/) (SEP-2127) - a public document that tells a client where to connect, served before any connection
 - [Skills](/extensions/skills/) (SEP-2640) - Agent Skills served over MCP resources, with digest-verified reads on the client
 - [Tasks](/extensions/tasks/) (SEP-2663) - long-running tool calls answered with a task that the client polls
+- [Events](/extensions/events/) (SEP-3415) - subscriptions to upstream events, served by polling (experimental)

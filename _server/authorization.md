@@ -207,11 +207,11 @@ the built-in verifiers serve one authorization server, so the list holds one ent
 The verifier decides how a presented token is checked, and the choice follows what the authorization server issues:
 JWTs can be validated locally, opaque tokens only by asking the authorization server, and anything else fits behind the custom contract.
 
-| Verifier                                    | Token type    | Dependencies              | Notes                                                                                                                                                                                                                              |
-|---------------------------------------------|---------------|---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `MCP::Server::OAuth::JWTVerifier`           | JWT           | `jwt` gem (lazy-required) | Local validation of signature (JWKS endpoint, static JWKS, or single key), `iss`, `aud`, `exp`, and `nbf`. The default algorithm allowlist is asymmetric-only; HMAC requires explicit opt-in.                                      |
-| `MCP::Server::OAuth::IntrospectionVerifier` | Opaque or JWT | None (stdlib `Net::HTTP`) | Asks the authorization server via RFC 7662 Token Introspection on every request, so revocation takes effect immediately.                                                                                                           |
-| Custom object                               | Any           | None                      | Anything responding to `verify(token)` that returns an `MCP::Server::OAuth::AccessToken` or raises `MCP::Server::OAuth::InvalidTokenError`. Another `MCP::Server::OAuth::Error` or a returned `nil` is treated as a rejection too. |
+| Verifier                                    | Token type    | Dependencies              | Notes                                                                                                                                                                                                                                         |
+|---------------------------------------------|---------------|---------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `MCP::Server::OAuth::JWTVerifier`           | JWT           | `jwt` gem (lazy-required) | Local validation of signature (JWKS endpoint, static JWKS, or single key), `iss`, `aud`, `exp`, and `nbf`. The default algorithm allowlist is asymmetric-only; HMAC requires explicit opt-in.                                                 |
+| `MCP::Server::OAuth::IntrospectionVerifier` | Opaque or JWT | None (stdlib `Net::HTTP`) | Asks the authorization server via RFC 7662 Token Introspection on every request, so revocation takes effect immediately.                                                                                                                      |
+| Custom object                               | Any           | None                      | Anything responding to `verify(token)` that returns an `MCP::Server::OAuth::AccessToken` or raises `MCP::Server::OAuth::InvalidTokenError`. Another `MCP::Server::OAuth::Error` or a returned `nil` or `false` is treated as a rejection too. |
 
 Both verifiers take the document as `resource_metadata:` and check `aud` against its `resource`, the canonical resource URL;
 `JWTVerifier` checks `iss` against its authorization server as well. This is the RFC 8707 audience check that keeps a token issued
@@ -328,15 +328,15 @@ Each failure is answered with the status and challenge the specification assigns
 A challenge carries `resource_metadata` when `resource_metadata:` or `resource_metadata_url:` is configured,
 and `scope` when `required_scopes:` is set or the metadata document advertises `scopes_supported`:
 
-| Situation                                                                                                          | Response                                                                                      |
-|--------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|
-| No `Authorization` header, or one naming a scheme other than Bearer                                                | 401 with a bare `WWW-Authenticate: Bearer` challenge and no error code (RFC 6750 Section 3.1) |
-| Token rejected by the verifier (expired, wrong audience, bad signature, `nil` returned, or another `OAuth::Error`) | 401 `error="invalid_token"`, the verifier's message, or a default one, as `error_description` |
-| Valid token lacking a scope from `required_scopes:`                                                                | 403 `error="insufficient_scope"` with the required `scope` list and `resource_metadata`       |
-| `Bearer` header not carrying exactly one token                                                                     | 400 `error="invalid_request"`                                                                 |
-| Valid token used against a session initialized by another principal                                                | 404 as for an unknown session                                                                 |
-| Verifier raised anything outside the `OAuth::Error` hierarchy (JWKS or introspection endpoint down)                | 500 without a challenge, reported through the exception reporter                              |
-| `require_scopes!` failure inside a handler                                                                         | JSON-RPC `-32600`, no HTTP challenge; 200 on the legacy path, 400 on a modern JSON response   |
+| Situation                                                                                                                     | Response                                                                                      |
+|-------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|
+| No `Authorization` header, or one naming a scheme other than Bearer                                                           | 401 with a bare `WWW-Authenticate: Bearer` challenge and no error code (RFC 6750 Section 3.1) |
+| Token rejected by the verifier (expired, wrong audience, bad signature, `nil` or `false` returned, or another `OAuth::Error`) | 401 `error="invalid_token"`, the verifier's message, or a default one, as `error_description` |
+| Valid token lacking a scope from `required_scopes:`                                                                           | 403 `error="insufficient_scope"` with the required `scope` list and `resource_metadata`       |
+| `Bearer` header not carrying exactly one token                                                                                | 400 `error="invalid_request"`                                                                 |
+| Valid token used against a session initialized by another principal                                                           | 404 as for an unknown session                                                                 |
+| Verifier returned `true`, or raised anything outside the `OAuth::Error` hierarchy (JWKS or introspection endpoint down)       | 500 without a challenge, reported through the exception reporter                              |
+| `require_scopes!` failure inside a handler                                                                                    | JSON-RPC `-32600`, no HTTP challenge; 200 on the legacy path, 400 on a modern JSON response   |
 
 ## Client Side
 
