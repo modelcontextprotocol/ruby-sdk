@@ -165,6 +165,70 @@ module MCP
       assert_equal "2025-06-18", merged.protocol_version
     end
 
+    test "merge takes a flag from the reader that a subclass of Configuration overrides" do
+      subclass = Class.new(Configuration) do
+        def validate_tool_call_arguments
+          false
+        end
+
+        def validate_tool_call_results
+          true
+        end
+
+        def instrument_server_context?
+          true
+        end
+      end
+
+      merged = Configuration.new.merge(subclass.new)
+
+      refute merged.validate_tool_call_arguments
+      assert merged.validate_tool_call_results
+      assert_predicate merged, :instrument_server_context?
+    end
+
+    test "merge keeps the flags of self whose readers a subclass of Configuration does not override" do
+      subclass = Class.new(Configuration) do
+        def validate_tool_call_results
+          true
+        end
+      end
+      base = Configuration.new(validate_tool_call_arguments: false, instrument_server_context: true)
+
+      merged = base.merge(subclass.new)
+
+      refute merged.validate_tool_call_arguments
+      assert merged.validate_tool_call_results
+      assert_predicate merged, :instrument_server_context?
+      assert base.merge(subclass.new(validate_tool_call_arguments: true)).validate_tool_call_arguments
+    end
+
+    test "merge takes an overridden reader over the value its configuration stores and over the flags of self" do
+      subclass = Class.new(Configuration) do
+        def validate_tool_call_arguments
+          true
+        end
+
+        def validate_tool_call_results
+          false
+        end
+
+        def instrument_server_context?
+          false
+        end
+      end
+      flags = { validate_tool_call_arguments: false, validate_tool_call_results: true, instrument_server_context: true }
+      base = Configuration.new(**flags)
+
+      [subclass.new, subclass.new(**flags)].each do |configuration|
+        merged = base.merge(configuration)
+
+        assert merged.validate_tool_call_arguments
+        refute merged.validate_tool_call_results
+        refute_predicate merged, :instrument_server_context?
+      end
+    end
+
     test "merge takes max_tool_call_argument_elements from the other configuration only when it was set there" do
       five = Configuration.new(max_tool_call_argument_elements: 5)
       unlimited = Configuration.new(max_tool_call_argument_elements: nil)

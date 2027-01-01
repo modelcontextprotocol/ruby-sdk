@@ -222,9 +222,9 @@ module MCP
         around_request: around_request,
         instrumentation_callback: instrumentation_callback,
         protocol_version: protocol_version,
-        validate_tool_call_arguments: merged_flag(other, :validate_tool_call_arguments) { other.validate_tool_call_arguments },
-        validate_tool_call_results: merged_flag(other, :validate_tool_call_results) { other.validate_tool_call_results },
-        instrument_server_context: merged_flag(other, :instrument_server_context) { other.instrument_server_context? },
+        validate_tool_call_arguments: merged_flag(other, :validate_tool_call_arguments, :validate_tool_call_arguments) { other.validate_tool_call_arguments },
+        validate_tool_call_results: merged_flag(other, :validate_tool_call_results, :validate_tool_call_results) { other.validate_tool_call_results },
+        instrument_server_context: merged_flag(other, :instrument_server_context, :instrument_server_context?) { other.instrument_server_context? },
       )
       limited = [other, self].find(&:max_tool_call_argument_elements?)
       merged.max_tool_call_argument_elements = limited.max_tool_call_argument_elements if limited
@@ -241,10 +241,12 @@ module MCP
 
     private
 
-    def merged_flag(other, name)
-      return yield unless other.is_a?(Configuration)
-
-      other.flag(name, instance_variable_get("@#{name}"))
+    def merged_flag(other, name, reader)
+      if other.is_a?(Configuration) && other.method(reader).owner.equal?(Configuration)
+        other.flag(name, instance_variable_get("@#{name}"))
+      else
+        yield
+      end
     end
 
     # A pin scopes the `initialize` handshake, so only handshake versions are accepted:
