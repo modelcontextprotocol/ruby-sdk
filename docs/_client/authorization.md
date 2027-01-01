@@ -80,7 +80,8 @@ provider = MCP::Client::OAuth::Provider.new(
   },
   callback_handler: -> {
     # Capture the redirect (for example, by running a small HTTP listener on
-    # `redirect_uri`) and return [code, state] from the query string.
+    # `redirect_uri`) and return [code, state, iss] from the query string,
+    # with nil for `iss` when the redirect carries none.
   },
 )
 
@@ -104,12 +105,21 @@ Required keyword arguments to `Provider.new`:
 
 Optional keyword arguments:
 
-- `callback_handler`: Callable that returns `[code, state]` or `[code, state, iss]` after the user is redirected back to `redirect_uri`. Returning the 3-element form
-  (with `iss` set to the RFC 9207 `iss` parameter from the redirect, or `nil` when absent) opts into SEP-2468 issuer validation: a present `iss` must match
-  the authorization server's issuer, and a missing one is rejected when the server advertises `authorization_response_iss_parameter_supported`.
+- `callback_handler`: Callable that returns `[code, state, iss]` after the user is redirected back to `redirect_uri`,
+  with `iss` set to the RFC 9207 `iss` parameter from the redirect, or `nil` when the redirect carries none. A present `iss` must match
+  the authorization server's issuer (SEP-2468), and a missing one is accepted only as described in
+  [Authorization responses without `iss`](#authorization-responses-without-iss). A result of two elements, `[code, state]`, is refused with `Flow::AuthorizationError`.
   Omit it when the redirect arrives in a later request, as it does in a web application; see [Authorization in Web Applications](#authorization-in-web-applications).
 - `pending_authorization_max_age`: Integer seconds a pending authorization stays redeemable, counted from the moment `run!` saves it, when `callback_handler`
   is omitted. Defaults to 600.
+- `issuer`: The issuer identifier of the one authorization server this provider is for, spelled as its metadata states it:
+  an `https` URL (`http` only on a loopback address) without query or fragment; any other value raises `ArgumentError`.
+  A different authorization server raises `Flow::AuthorizationError` on a new authorization, on a refresh, and in `finish!`:
+  before registration, the redirect and any token request, and, when the protected resource metadata lists the authorization servers,
+  before the metadata of any of them is fetched. A single trailing slash difference is accepted.
+  When the protected resource metadata lists several authorization servers, the one naming `issuer:` is used.
+  Omitting it is a normal choice here, although it is deprecated on the two other providers: an application that connects to MCP servers it does not know
+  has no authorization server to name, and there is no warning. See [Authorization responses without `iss`](#authorization-responses-without-iss).
 - `scope`: Space-separated fallback scopes when neither a challenge nor PRM advertises scopes.
 - `scope_selector`: Optional callable for narrowing Protected Resource Metadata (PRM) defaults in the authorization-code flow.
   It is invoked only when no nonempty challenged scope was supplied and PRM supplies the default `scopes_supported` list,
@@ -217,7 +227,8 @@ by a different process, and relaying the code to a request held open for that lo
    keyed by the `state` it generated, hands the authorization URL to `redirect_handler`, and raises `MCP::Client::OAuth::Flow::AuthorizationPendingError`
    instead of retrying. The error's `authorization_url` reader returns the same URL, so the application can send the user there from wherever is convenient.
 2. The request that receives the redirect calls `MCP::Client::OAuth::Flow#finish!` with the redirect's whole query. Pass the query as it arrived: an `iss`
-   the caller drops reads as absent, and the flow cannot tell the difference. Requests made afterwards use the stored tokens.
+   the caller drops reads as absent, and a callback without `iss` is refused unless the provider names its authorization server with `issuer:`.
+   Requests made afterwards use the stored tokens.
 
 ```ruby
 def mcp_oauth_provider(user)
@@ -270,8 +281,11 @@ so the storage should expire entries older than `pending_authorization_max_age`,
 - `server_url` must name the MCP server the authorization began with.
 - The RFC 9207 `iss` parameter is validated against the recorded issuer before the pending authorization is consumed, so a callback from another authorization
   server, as in a mix-up attack, is refused without consuming the entry the legitimate callback needs. The check establishes only that a present `iss`
-  matches the recorded issuer, not who sent the callback; a callback without `iss` passes it unless the authorization server advertises
-  `authorization_response_iss_parameter_supported`, in which case a missing `iss` is refused. Whoever holds the `state`, passes that check, and reaches
+  matches the recorded issuer, not who sent the callback. A callback without `iss` is held to the same rule as in `run!`: it is refused when
+  the authorization server advertises `authorization_response_iss_parameter_supported`, and otherwise passes only when the provider's `issuer:`
+  names the recorded authorization server; see [Authorization responses without `iss`](#authorization-responses-without-iss).
+  A key `iss` that is missing or `nil` is an absent `iss`; an empty or repeated one is refused as malformed. Each of these refusals leaves
+  the pending authorization in place. Whoever holds the `state`, passes that check, and reaches
   the consume first takes the entry, with an `error` or an unusable code as well as with the code itself, and the legitimate callback then finds nothing.
 - The pending authorization is then consumed through `delete_pending_authorization`, and only a callback that gets the entry back proceeds, so of two callbacks
   racing on the same `state`, such as a retried redirect, at most one redeems the code. An `error` response is raised with its `error` and `error_description`,
@@ -556,6 +570,32 @@ The `resource` is bound the same way: `refresh!` refuses any `resource` other th
 The transport answers either refusal by running a full authorization, which brings the new authorization server or `resource` back here for you to accept or refuse.
 Tokens stored before these bindings shipped carry no such record and keep refreshing, for whatever the server names at that refresh; the bindings apply from then on.
 While processes with an earlier version of the SDK share the storage, a refresh by one of them removes the `resource` record again.
+
+### Authorization responses without `iss`
+
+The MCP server names the authorization server, and the `iss` parameter of the authorization response (RFC 9207) is what tells
+which authorization server issued a code. The specification (revision 2026-07-28, Authorization Response Validation) says to proceed
+without `iss` when the authorization server metadata does not announce `authorization_response_iss_parameter_supported`.
+This SDK does not: an authorization response without `iss` is refused with `Flow::AuthorizationError` before the code is exchanged,
+unless the application has named the authorization server with `issuer:` on the provider, in which case it proceeds as the specification says.
+
+- For an authorization server you know, pass its issuer as `issuer:`. The provider is then for that authorization server only,
+  and an authorization response without `iss` is accepted from it
+  when its metadata does not announce `authorization_response_iss_parameter_supported`.
+- For authorization servers you do not know in advance, omit `issuer:`. They have to send `iss`, and the application has to pass it on:
+  as third element of the `callback_handler` result, or by giving `finish!` the whole query of the redirect.
+
+```ruby
+provider = MCP::Client::OAuth::Provider.new(
+  # client_metadata:, redirect_uri:, redirect_handler:, and callback_handler: as in the first example.
+  issuer: "https://login.example.com",
+)
+```
+
+The rule is the same for every `client_id`. With or without `issuer:`, a present `iss` must equal the issuer in the metadata exactly,
+a missing one is refused when the metadata announces `authorization_response_iss_parameter_supported`,
+and an `iss` that is empty or repeated is refused instead of being read as absent.
+`authorization_request_validator` is an independent check: a request it accepts is still held to all of this.
 
 ## Server Side
 
