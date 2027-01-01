@@ -108,11 +108,35 @@ def build_cross_app_access_provider(context)
   )
 end
 
+# The issuer to pass as `issuer:` in the two scenarios whose authorization server sends no `iss` and announces none,
+# and in which the referee expects the code to be exchanged; nil in every other scenario. The SDK exchanges such a code
+# only for an authorization server the provider names, and the referee names none in its context, so the issuer is
+# read from where the scenario puts its authorization server: the Protected Resource Metadata, or the origin of
+# the MCP server on the 2025-03-26 path without metadata.
+#
+# An application must NOT do this. `issuer:` is the application's own knowledge of its authorization server;
+# taking it from what the MCP server publishes names whatever that server names, which is no knowledge at all.
+def conformance_issuer(scenario, server_url)
+  case scenario
+  when "auth/iss-not-advertised"
+    urls = MCP::Client::OAuth::Discovery.protected_resource_metadata_urls(server_url: server_url)
+    response = urls.lazy.map { |url| Faraday.new.get(url) }.find { |candidate| candidate.status == 200 }
+    abort("No Protected Resource Metadata found for #{scenario}.") unless response
+
+    JSON.parse(response.body).fetch("authorization_servers").first
+  when "auth/2025-03-26-oauth-endpoint-fallback"
+    uri = URI.parse(server_url)
+    port = uri.port == uri.default_port ? "" : ":#{uri.port}"
+
+    "#{uri.scheme}://#{uri.host}#{port}"
+  end
+end
+
 # Builds an OAuth provider that drives the authorization code + PKCE + DCR flow
 # non-interactively against the conformance test's auth server. The conformance
 # `/authorize` endpoint redirects synchronously to `redirect_uri` with
 # `code=test-auth-code`, so we follow it manually instead of opening a browser.
-def build_oauth_provider(context, scenario:)
+def build_oauth_provider(context, scenario:, issuer:)
   callback_holder = {}
   redirect_uri = "http://localhost:0/callback"
 
@@ -128,7 +152,6 @@ def build_oauth_provider(context, scenario:)
 
   callback_handler = -> do
     query = URI.decode_www_form(callback_holder.fetch(:url).query).to_h
-    # The 3-element form opts into SEP-2468 / RFC 9207 `iss` validation;
     # `query["iss"]` is nil when the authorization response carried no `iss`.
     [query["code"], query["state"], query["iss"]]
   end
@@ -146,20 +169,21 @@ def build_oauth_provider(context, scenario:)
     callback_handler: callback_handler,
     storage: storage_for(context),
     client_id_metadata_document_url: (scenario == "auth/basic-cimd" ? CONFORMANCE_CIMD_URL : nil),
+    issuer: issuer,
   )
 end
 
-def build_provider_for(scenario, context)
+def build_provider_for(scenario, context, server_url)
   if context["idp_id_token"]
     build_cross_app_access_provider(context)
   elsif scenario.start_with?("auth/client-credentials")
     build_client_credentials_provider(context)
   else
-    build_oauth_provider(context, scenario: scenario)
+    build_oauth_provider(context, scenario: scenario, issuer: conformance_issuer(scenario, server_url))
   end
 end
 
-oauth = scenario.start_with?("auth/") ? build_provider_for(scenario, conformance_context) : nil
+oauth = scenario.start_with?("auth/") ? build_provider_for(scenario, conformance_context, server_url) : nil
 transport = MCP::Client::HTTP.new(url: server_url, oauth: oauth)
 client = MCP::Client.new(transport: transport)
 

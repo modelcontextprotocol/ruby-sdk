@@ -265,6 +265,7 @@ module MCP
             return run_jwt_bearer!(as_metadata: as_metadata, prm: prm, resource: resource, scope: scope, server_url: server_url)
           end
 
+          ensure_provider_issuer!(as_metadata["issuer"])
           ensure_pkce_supported!(as_metadata)
 
           effective_scope = resolve_scope(scope: scope, prm: prm, select_prm_scope: true)
@@ -315,11 +316,12 @@ module MCP
             raise AuthorizationError, "OAuth state mismatch (CSRF protection)."
           end
 
-          validate_authorization_response_issuer!(
-            as_metadata: as_metadata,
-            iss: returned_iss,
-            iss_provided: callback_result.length >= 3,
-          )
+          if callback_result.length < 3
+            raise AuthorizationError, "The `callback_handler` returned no third element: return `[code, state, iss]` with the `iss` of the redirect " \
+                "(nil when it has none); refusing to exchange the authorization code."
+          end
+
+          validate_authorization_response_issuer!(as_metadata: as_metadata, iss: returned_iss)
 
           tokens = exchange_authorization_code(
             as_metadata: as_metadata,
@@ -477,6 +479,7 @@ module MCP
             server_url: server_url,
           )
 
+          ensure_provider_issuer!(as_metadata["issuer"])
           ensure_token_issuer!(stored_tokens, as_metadata: as_metadata)
 
           client_info = if have_stored_client_info
@@ -521,8 +524,9 @@ module MCP
         # authorization is consumed, so a callback from another authorization server, as in a mix-up, is refused without
         # consuming the entry the legitimate callback needs, and before the callback's `error` is read, since in a mix-up
         # those parameters are the other server's. The check establishes only that a present `iss` matches the recorded issuer,
-        # not who sent the callback, and a callback without `iss` passes it unless the metadata advertises
-        # `authorization_response_iss_parameter_supported`: whoever holds the `state`, passes that check, and reaches
+        # not who sent the callback. A callback without `iss` passes it only when the provider's `issuer:` names the recorded
+        # authorization server and the metadata does not advertise `authorization_response_iss_parameter_supported`; an `iss`
+        # that is empty or repeated is refused, not read as absent. Whoever holds the `state`, passes that check, and reaches
         # the consume first takes the entry, and the legitimate callback then finds nothing.
         #
         # Past that check the pending authorization is consumed with `delete_pending_authorization`, which returns the entry
@@ -559,12 +563,8 @@ module MCP
           # Checked when the authorization began, and checked again because the metadata has since made a round trip
           # through the application's storage.
           ensure_secure_endpoints!(as_metadata, server_url: pending["server_url"])
-
-          validate_authorization_response_issuer!(
-            as_metadata: as_metadata,
-            iss: callback_param(callback_params, "iss"),
-            iss_provided: true,
-          )
+          ensure_provider_issuer!(as_metadata["issuer"])
+          validate_authorization_response_issuer!(as_metadata: as_metadata, iss: callback_iss(callback_params))
 
           # The read above and this delete are separate calls, so the storage's atomic delete is what decides
           # which of two concurrent callbacks carrying this `state` proceeds.
@@ -753,6 +753,10 @@ module MCP
         # or the authorization server that issued a registration), the entry naming that issuer is preferred over the first one,
         # as the Python SDK does: a protected resource may list several authorization servers, and the client's credentials are
         # usable at only one of them. Without a match the first entry is used as before, and the issuer checks that follow decide.
+        #
+        # The `issuer:` of an authorization code provider comes before both: only an entry naming it is used, the one spelled
+        # exactly as it before one differing by a trailing slash, since the metadata issuer has to equal the entry. Without
+        # one the flow is refused here, before anything is requested from an authorization server the application did not name.
         def advertised_authorization_server(prm)
           authorization_servers = prm["authorization_servers"]
           unless authorization_servers.is_a?(Array)
@@ -761,6 +765,17 @@ module MCP
 
           if authorization_servers.empty?
             raise AuthorizationError, "Protected resource metadata has no authorization_servers."
+          end
+
+          bound_issuer = provider_issuer
+
+          if bound_issuer
+            named = authorization_servers.find { |entry| entry == bound_issuer }
+            named ||= authorization_servers.find { |entry| entry.is_a?(String) && issuers_match?(entry, bound_issuer) }
+            return named if named
+
+            raise AuthorizationError, "Protected resource metadata `authorization_servers` does not name the authorization server the provider is for " \
+                "(`issuer:` #{bound_issuer.inspect}); refusing to use another one."
           end
 
           stored_issuer = stored_client_information_issuer
@@ -781,6 +796,20 @@ module MCP
           return unless info.is_a?(Hash)
 
           client_info_required_value(info, "issuer")
+        end
+
+        def provider_issuer
+          return unless provider_authorization_flow == :authorization_code && @provider.respond_to?(:issuer)
+
+          @provider.issuer
+        end
+
+        def ensure_provider_issuer!(current_issuer)
+          bound_issuer = provider_issuer
+          return if bound_issuer.nil? || (bound_issuer.is_a?(String) && issuers_match?(bound_issuer, current_issuer))
+
+          raise AuthorizationError, "The provider is for another authorization server (`issuer:` #{bound_issuer.inspect}, " \
+              "current #{current_issuer.inspect}); refusing to use the current authorization server."
         end
 
         # Whether two issuer identifiers name the same authorization server: identical, or differing by one trailing slash,
@@ -1275,24 +1304,33 @@ module MCP
         # Validates the RFC 9207 `iss` authorization response parameter against the issuer of the authorization server
         # the flow is talking to, per SEP-2468 (mix-up attack mitigation in multi-IdP setups):
         #
+        # - An `iss` that was supplied but is not a non-empty String (an empty value, a repeated parameter delivered as an Array)
+        #   is refused as malformed; it is not read as absent.
         # - When the callback supplied a non-empty `iss`, it MUST equal the AS metadata `issuer` exactly (simple string comparison,
         #   no normalization, per RFC 9207 Section 2.4); on mismatch the flow aborts before the authorization code is ever sent to
         #   a token endpoint.
-        # - When the callback returned a 3-element `[code, state, iss]` whose `iss` is nil (asserting it inspected the authorization response
-        #   and found no `iss`) and the AS metadata advertises `authorization_response_iss_parameter_supported: true`, the missing parameter
-        #   is treated as an attack per RFC 9207 Section 2.4 and the flow aborts.
-        # - A legacy 2-element `[code, state]` callback skips the check: the caller never looked for `iss`, so its absence carries no signal.
+        # - When `iss` is nil (the authorization response carried none) and the AS metadata advertises
+        #   `authorization_response_iss_parameter_supported: true`, the missing parameter is treated as an attack per
+        #   RFC 9207 Section 2.4 and the flow aborts.
+        # - Otherwise a nil `iss` is accepted only when the provider's `issuer:` names this authorization server, which
+        #   `ensure_provider_issuer!` has checked by then. SEP-2468 lets a client proceed here; refusing is this SDK's rule,
+        #   because without `iss` nothing ties the code to the authorization server the MCP server named.
         #
         # `as_metadata["issuer"]` has already been byte-compared against the discovery URL by `ensure_issuer_matches!`,
         #  so it is the RFC 9207 anchor value. `iss` is not a secret; a plain `==` suffices.
         #
         # - https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2468
         # - https://www.rfc-editor.org/rfc/rfc9207
-        def validate_authorization_response_issuer!(as_metadata:, iss:, iss_provided:)
+        def validate_authorization_response_issuer!(as_metadata:, iss:)
           expected = as_metadata["issuer"]
 
-          if iss && !iss.to_s.empty?
-            return if iss.to_s == expected.to_s
+          unless iss.nil?
+            unless non_empty_string?(iss)
+              raise AuthorizationError, "Authorization response `iss` is malformed: it must be one non-empty string " \
+                  "(got #{iss.is_a?(String) ? "an empty string" : iss.class}); refusing to exchange the authorization code."
+            end
+
+            return if iss == expected.to_s
 
             raise AuthorizationError,
               "Authorization response `iss` does not match the authorization server issuer " \
@@ -1300,12 +1338,18 @@ module MCP
                 "refusing to exchange the authorization code."
           end
 
-          return unless iss_provided
-          return unless as_metadata["authorization_response_iss_parameter_supported"] == true
+          if as_metadata["authorization_response_iss_parameter_supported"] == true
+            raise AuthorizationError,
+              "Authorization server advertises `authorization_response_iss_parameter_supported` but " \
+                "the authorization response carried no `iss` parameter (RFC 9207 Section 2.4); " \
+                "refusing to exchange the authorization code."
+          end
 
-          raise AuthorizationError,
-            "Authorization server advertises `authorization_response_iss_parameter_supported` but " \
-              "the authorization response carried no `iss` parameter (RFC 9207 Section 2.4); " \
+          return if provider_issuer && issuers_match?(provider_issuer, expected)
+
+          raise AuthorizationError, "The authorization response carried no `iss` parameter, and this SDK exchanges an authorization code without one " \
+              "only for an authorization server the application has named. Pass on the `iss` of the redirect, or, for " \
+              "an authorization server that sends none, construct the provider with `issuer:` naming that authorization server; " \
               "refusing to exchange the authorization code."
         end
 
@@ -1389,6 +1433,12 @@ module MCP
 
           value = params[key] || params[key.to_sym]
           non_empty_string?(value) ? value : nil
+        end
+
+        def callback_iss(params)
+          iss = params["iss"]
+
+          iss.nil? ? params[:iss] : iss
         end
 
         def non_empty_string?(value)

@@ -273,7 +273,7 @@ module MCP
               captured_scope = query["scope"]
               state_holder[:state] = query.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             scope: provider_scope,
             scope_selector: scope_selector,
           )
@@ -962,7 +962,7 @@ module MCP
             },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
           assert_equal(@auth_base, provider.client_information["issuer"])
@@ -1204,7 +1204,7 @@ module MCP
           provider = provider_with_token_request_params(
             { "audience" => "https://api.example.com" },
             redirect_handler: ->(url) { state_value = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_value] },
+            callback_handler: -> { ["test-auth-code", state_value, @auth_base] },
           )
 
           result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
@@ -1299,7 +1299,7 @@ module MCP
           provider = provider_returning_token_request_params(
             { "code" => "other" },
             redirect_handler: ->(url) { state_value = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_value] },
+            callback_handler: -> { ["test-auth-code", state_value, @auth_base] },
           )
 
           error = assert_raises(Flow::InvalidTokenRequestParamsError) do
@@ -1513,7 +1513,7 @@ module MCP
             },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state_value = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_value] },
+            callback_handler: -> { ["test-auth-code", state_value, @auth_base] },
           )
 
           result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
@@ -1537,7 +1537,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
 
           Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
@@ -1562,7 +1562,7 @@ module MCP
             }.merge(client_metadata_extra),
             redirect_uri: redirect_uri,
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             http_client_customizer: http_client_customizer,
           )
 
@@ -1585,7 +1585,7 @@ module MCP
               recorder << :redirected
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             authorization_request_validator: ->(request) {
               recorder << request
               approve
@@ -1783,7 +1783,7 @@ module MCP
               captured_authorization_url = url
               state_value = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_value] },
+            callback_handler: -> { ["test-auth-code", state_value, @auth_base] },
           )
 
           flow = Flow.new(provider: provider)
@@ -2415,7 +2415,8 @@ module MCP
           challenge_url = "https://srv.example.com/prm.json"
           stub_request(:get, challenge_url).to_return(status: 200, headers: { "Content-Type" => "application/json" }, body: "[]")
 
-          result = Flow.new(provider: build_legacy_discovery_provider({})).run!(server_url: @server_url, resource_metadata_url: challenge_url)
+          provider = build_legacy_discovery_provider({}, @auth_base)
+          result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: challenge_url)
 
           assert_equal(:authorized, result)
           assert_requested(:get, @prm_url)
@@ -2502,8 +2503,8 @@ module MCP
         end
 
         # Builds a provider for the legacy-discovery tests, capturing the authorization URL so tests can assert
-        # which endpoint was used.
-        def build_legacy_discovery_provider(holder)
+        # which endpoint was used. Its callback returns `iss`, by default the origin that is the issuer on the legacy path.
+        def build_legacy_discovery_provider(holder, iss = "https://srv.example.com")
           Provider.new(
             client_metadata: {
               redirect_uris: ["http://localhost:0/callback"],
@@ -2516,7 +2517,7 @@ module MCP
               holder[:authorization_url] = url
               holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", holder[:state]] },
+            callback_handler: -> { ["test-auth-code", holder[:state], iss] },
           )
         end
 
@@ -3021,7 +3022,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
 
           error = assert_raises(Flow::AuthorizationError) do
@@ -3042,7 +3043,7 @@ module MCP
             },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           }
 
           # A line break would be sent as part of the `Authorization` header, and JSON keeps bytes that are not valid UTF-8.
@@ -3090,7 +3091,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information("client_id" => "   ")
 
@@ -3179,7 +3180,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information("client_id" => "")
 
@@ -3216,9 +3217,9 @@ module MCP
         end
 
         # Builds a provider whose callback returns the given `iss` shape:
-        # `:omitted` keeps the legacy 2-element `[code, state]` form, any other value (including nil) returns
-        # the 3-element `[code, state, iss]` form that opts into SEP-2468 / RFC 9207 issuer validation.
-        def build_iss_validation_provider(callback_iss: :omitted)
+        # `:omitted` returns the 2-element `[code, state]` form, which the flow refuses; any other value (including nil)
+        # returns the 3-element `[code, state, iss]` form. `issuer:` names the authorization server on the provider.
+        def build_iss_validation_provider(callback_iss: :omitted, issuer: nil)
           state_holder = {}
           callback_handler = if callback_iss == :omitted
             -> { ["test-auth-code", state_holder[:state]] }
@@ -3238,6 +3239,7 @@ module MCP
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
             callback_handler: callback_handler,
+            **(issuer ? { issuer: issuer } : {}),
           )
         end
 
@@ -3293,21 +3295,106 @@ module MCP
           assert_not_requested(:post, "#{@auth_base}/token")
         end
 
-        def test_run_completes_with_legacy_two_element_callback_even_when_as_advertises_iss_support
+        def test_run_refuses_a_two_element_callback_result
+          [nil, @auth_base].each do |issuer|
+            provider = build_iss_validation_provider(issuer: issuer)
+
+            error = assert_raises(Flow::AuthorizationError) do
+              Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_match(/returned no third element: return `\[code, state, iss\]` with the `iss` of the redirect \(nil when it has none\)/, error.message)
+            assert_nil(provider.tokens)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_run_refuses_a_two_element_callback_result_when_as_advertises_iss_support
           stub_as_metadata_with_iss_support
           provider = build_iss_validation_provider
 
-          result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
 
-          assert_equal(:authorized, result)
+          assert_match(/returned no third element/, error.message)
+          assert_not_requested(:post, "#{@auth_base}/token")
         end
 
-        def test_run_completes_when_iss_is_missing_and_as_does_not_advertise_iss_support
+        def test_run_refuses_a_supplied_iss_that_is_not_a_non_empty_string
+          ["", [@auth_base], [@auth_base, @auth_base], [], @auth_base.to_sym, 1, false].each do |malformed|
+            [nil, @auth_base].each do |issuer|
+              provider = build_iss_validation_provider(callback_iss: malformed, issuer: issuer)
+
+              error = assert_raises(Flow::AuthorizationError, "iss #{malformed.inspect}, issuer #{issuer.inspect}") do
+                Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+              end
+
+              assert_match(/`iss` is malformed/, error.message)
+            end
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_run_refuses_a_missing_iss_when_as_does_not_advertise_iss_support_and_the_provider_names_no_issuer
           provider = build_iss_validation_provider(callback_iss: nil)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/carried no `iss` parameter, and this SDK/, error.message)
+          assert_match(/Pass on the `iss` of the redirect/, error.message)
+          assert_match(/construct the provider with `issuer:` naming that authorization server/, error.message)
+          refute_match(/RFC|specification/, error.message)
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_nil(provider.tokens)
+        end
+
+        def test_run_completes_without_iss_when_the_provider_names_the_issuer_and_as_does_not_advertise_iss_support
+          provider = build_iss_validation_provider(callback_iss: nil, issuer: @auth_base)
 
           result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
 
           assert_equal(:authorized, result)
+          assert_equal("test-token-from-flow", provider.access_token)
+        end
+
+        def test_run_aborts_when_iss_is_missing_and_as_advertises_iss_support_although_the_provider_names_the_issuer
+          stub_as_metadata_with_iss_support
+          provider = build_iss_validation_provider(callback_iss: nil, issuer: @auth_base)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/advertises `authorization_response_iss_parameter_supported`/, error.message)
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_run_aborts_when_iss_mismatches_although_the_provider_names_the_issuer
+          ["https://evil.example.com", "#{@auth_base}/"].each do |iss|
+            provider = build_iss_validation_provider(callback_iss: iss, issuer: @auth_base)
+
+            error = assert_raises(Flow::AuthorizationError) do
+              Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_match(/`iss` does not match/, error.message)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_run_completes_when_iss_matches_and_the_provider_names_the_issuer
+          provider = build_iss_validation_provider(callback_iss: @auth_base, issuer: "#{@auth_base}/")
+
+          result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+          assert_equal(:authorized, result)
+          assert_equal(@auth_base, provider.tokens["issuer"])
         end
 
         def test_run_validates_present_iss_even_when_as_does_not_advertise_iss_support
@@ -3335,7 +3422,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information("client_id" => "preregistered-client")
 
@@ -3360,7 +3447,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information(client_id: "preregistered-symbol")
 
@@ -3386,7 +3473,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
         end
 
@@ -3489,6 +3576,345 @@ module MCP
           assert_equal(@auth_base, info["issuer"])
         end
 
+        def build_provider_naming_issuer(issuer, holder: {}, provider_class: Provider)
+          provider_class.new(
+            client_metadata: {
+              redirect_uris: ["http://localhost:0/callback"],
+              grant_types: ["authorization_code"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            },
+            redirect_uri: "http://localhost:0/callback",
+            redirect_handler: ->(url) {
+              holder[:authorization_url] = url
+              holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
+            },
+            callback_handler: -> { ["test-auth-code", holder[:state], holder.fetch(:iss, @auth_base)] },
+            authorization_request_validator: ->(request) {
+              holder[:validator_asked] = request.authorization_server
+              true
+            },
+            issuer: issuer,
+          )
+        end
+
+        def test_run_refuses_an_authorization_server_the_provider_does_not_name_before_anything_is_sent_to_it
+          holder = {}
+          provider = build_provider_naming_issuer("https://login.example.com", holder: holder)
+          client_information = { "client_id" => "old-client", "client_secret" => "old-secret", "issuer" => "https://other-as.example.com" }
+          tokens = { "access_token" => "old-at", "refresh_token" => "old-rt", "issuer" => "https://other-as.example.com" }
+          provider.save_client_information(client_information)
+          provider.save_tokens(tokens)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_equal(
+            "Protected resource metadata `authorization_servers` does not name the authorization server the provider is for " \
+              '(`issuer:` "https://login.example.com"); refusing to use another one.',
+            error.message,
+          )
+          assert_not_requested(:get, @as_metadata_url)
+          assert_not_requested(:post, "#{@auth_base}/register")
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_empty(holder)
+          assert_equal(client_information, provider.client_information)
+          assert_equal(tokens, provider.tokens)
+        end
+
+        def test_run_refuses_a_legacy_authorization_server_the_provider_does_not_name_before_the_validator_and_registration
+          stub_legacy_metadata_with_prefixed_endpoints(issuer: "https://srv.example.com")
+          holder = {}
+          provider = build_provider_naming_issuer("https://login.example.com", holder: holder)
+          client_information = { "client_id" => "old-client", "issuer" => "https://other-as.example.com" }
+          tokens = { "access_token" => "old-at", "refresh_token" => "old-rt" }
+          provider.save_client_information(client_information)
+          provider.save_tokens(tokens)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url)
+          end
+
+          assert_equal(
+            'The provider is for another authorization server (`issuer:` "https://login.example.com", ' \
+              'current "https://srv.example.com"); refusing to use the current authorization server.',
+            error.message,
+          )
+          assert_not_requested(:post, "https://srv.example.com/oauth/register")
+          assert_not_requested(:post, "https://srv.example.com/oauth/token")
+          assert_empty(holder)
+          assert_equal(client_information, provider.client_information)
+          assert_equal(tokens, provider.tokens)
+        end
+
+        def test_run_completes_at_a_legacy_authorization_server_the_provider_names
+          stub_legacy_metadata_with_prefixed_endpoints(issuer: "https://srv.example.com")
+          holder = { iss: nil }
+          provider = build_provider_naming_issuer("https://srv.example.com/", holder: holder)
+
+          result = Flow.new(provider: provider).run!(server_url: @server_url)
+
+          assert_equal(:authorized, result)
+          assert_equal("https://srv.example.com", holder[:validator_asked])
+        end
+
+        def test_run_prefers_the_advertised_authorization_server_the_provider_names
+          other_auth_base = "https://other-auth.example.com"
+          stub_authorization_servers([other_auth_base, @auth_base])
+          stub_other_authorization_server(other_auth_base)
+
+          [@auth_base, "#{@auth_base}/"].each do |issuer|
+            provider = build_provider_naming_issuer(issuer)
+            provider.save_client_information("client_id" => "https://app.example.com/client-metadata.json", "issuer" => other_auth_base)
+
+            result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            assert_equal(:authorized, result)
+            assert_equal(@auth_base, provider.tokens["issuer"])
+          end
+
+          assert_not_requested(:get, "#{other_auth_base}/.well-known/oauth-authorization-server")
+          assert_not_requested(:post, "#{other_auth_base}/token")
+        end
+
+        def test_run_prefers_the_advertised_entry_spelled_as_the_provider_names_it_over_one_differing_by_a_trailing_slash
+          [["#{@auth_base}/", @auth_base], [@auth_base, "#{@auth_base}/"]].each do |authorization_servers|
+            stub_authorization_servers(authorization_servers)
+            provider = build_provider_naming_issuer(@auth_base)
+
+            result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+            assert_equal(:authorized, result, authorization_servers.inspect)
+            assert_equal(@auth_base, provider.tokens["issuer"])
+          end
+        end
+
+        def test_a_symbol_from_the_issuer_reader_does_not_match_an_issuer_that_differs_by_a_trailing_slash
+          provider_class = Class.new(Provider) { define_method(:issuer) { :"https://auth.example.com" } }
+          provider = build_provider_naming_issuer(nil, provider_class: provider_class)
+
+          assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).send(:ensure_provider_issuer!, "https://auth.example.com/")
+          end
+        end
+
+        def test_run_refuses_a_provider_whose_issuer_reader_returns_something_other_than_a_string_or_nil
+          [false, @auth_base.to_sym, 1].each do |value|
+            provider_class = Class.new(Provider) { define_method(:issuer) { value } }
+            holder = {}
+            provider = build_provider_naming_issuer(nil, holder: holder, provider_class: provider_class)
+            tokens = { "access_token" => "stale-at", "refresh_token" => "saved-rt" }
+            provider.save_client_information("client_id" => "test-client")
+            provider.save_tokens(tokens)
+
+            error = assert_raises(Flow::AuthorizationError, value.inspect) do
+              Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_match(/provider is for another authorization server|does not name the authorization server the provider is for/, error.message)
+            assert_empty(holder)
+
+            assert_raises(Flow::AuthorizationError, value.inspect) do
+              Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+            end
+
+            assert_equal({ "client_id" => "test-client" }, provider.client_information)
+            assert_equal(tokens, provider.tokens)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/register")
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_run_accepts_a_callback_result_of_more_than_three_elements_as_its_first_three
+          state_holder = {}
+          provider = Provider.new(
+            **authorization_code_provider_arguments(
+              ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
+              -> { ["test-auth-code", state_holder[:state], @auth_base, "session-state"] },
+            ),
+          )
+
+          result = Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+          assert_equal(:authorized, result)
+          assert_equal("test-token-from-flow", provider.access_token)
+        end
+
+        def test_run_does_not_read_a_truthy_non_boolean_as_announcing_the_iss_parameter
+          stub_request(:get, @as_metadata_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              issuer: @auth_base,
+              authorization_endpoint: "#{@auth_base}/authorize",
+              token_endpoint: "#{@auth_base}/token",
+              registration_endpoint: "#{@auth_base}/register",
+              code_challenge_methods_supported: ["S256"],
+              token_endpoint_auth_methods_supported: ["none"],
+              authorization_response_iss_parameter_supported: "true",
+            ),
+          )
+
+          bound = build_iss_validation_provider(callback_iss: nil, issuer: @auth_base)
+
+          assert_equal(:authorized, Flow.new(provider: bound).run!(server_url: @server_url, resource_metadata_url: @prm_url))
+          assert_requested(:post, "#{@auth_base}/token", times: 1)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: build_iss_validation_provider(callback_iss: nil)).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/construct the provider with `issuer:`/, error.message)
+          refute_match(/advertises/, error.message)
+          assert_requested(:post, "#{@auth_base}/token", times: 1)
+        end
+
+        def test_run_refuses_a_missing_iss_for_pre_registered_client_information_and_leaves_it_bound_to_the_issuer
+          provider = build_iss_validation_provider(callback_iss: nil)
+          provider.save_client_information("client_id" => "preregistered-client", "client_secret" => "preregistered-secret")
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/carried no `iss` parameter, and this SDK/, error.message)
+          assert_not_requested(:post, "#{@auth_base}/register")
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_equal(
+            { "client_id" => "preregistered-client", "client_secret" => "preregistered-secret", "issuer" => @auth_base },
+            provider.client_information,
+          )
+          assert_nil(provider.tokens)
+        end
+
+        def test_run_refuses_a_missing_iss_for_a_client_id_metadata_document_client
+          stub_request(:get, @as_metadata_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              issuer: @auth_base,
+              authorization_endpoint: "#{@auth_base}/authorize",
+              token_endpoint: "#{@auth_base}/token",
+              registration_endpoint: "#{@auth_base}/register",
+              code_challenge_methods_supported: ["S256"],
+              token_endpoint_auth_methods_supported: ["none"],
+              client_id_metadata_document_supported: true,
+            ),
+          )
+          authorization_url = nil
+          provider = Provider.new(
+            **authorization_code_provider_arguments(
+              ->(url) { authorization_url = url },
+              -> { ["test-auth-code", URI.decode_www_form(authorization_url.query).to_h.fetch("state"), nil] },
+            ),
+            client_id_metadata_document_url: "https://app.example.com/oauth/client-metadata.json",
+          )
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/carried no `iss` parameter, and this SDK/, error.message)
+          assert_equal("https://app.example.com/oauth/client-metadata.json", URI.decode_www_form(authorization_url.query).to_h["client_id"])
+          assert_not_requested(:post, "#{@auth_base}/register")
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_nil(provider.client_information)
+          assert_nil(provider.tokens)
+        end
+
+        def test_run_refuses_when_none_of_several_advertised_authorization_servers_is_the_one_the_provider_names
+          other_auth_base = "https://other-auth.example.com"
+          stub_authorization_servers([other_auth_base, 7, "#{@auth_base}/tenant"])
+          stub_other_authorization_server(other_auth_base)
+          holder = {}
+          provider = build_provider_naming_issuer(@auth_base, holder: holder)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/does not name the authorization server the provider is for/, error.message)
+          assert_not_requested(:get, "#{other_auth_base}/.well-known/oauth-authorization-server")
+          assert_not_requested(:post, "#{other_auth_base}/register")
+          assert_empty(holder)
+        end
+
+        def test_refresh_refuses_an_authorization_server_the_provider_does_not_name_before_the_refresh_token_is_sent
+          provider = build_provider_naming_issuer("https://login.example.com")
+          tokens = { "access_token" => "stale-at", "refresh_token" => "saved-rt", "issuer" => @auth_base }
+          provider.save_client_information("client_id" => "test-client", "issuer" => @auth_base)
+          provider.save_tokens(tokens)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/does not name the authorization server the provider is for/, error.message)
+          assert_not_requested(:get, @as_metadata_url)
+          assert_not_requested(:post, "#{@auth_base}/token")
+          assert_equal(tokens, provider.tokens)
+        end
+
+        def test_refresh_refuses_a_legacy_authorization_server_the_provider_does_not_name_before_the_refresh_token_is_sent
+          stub_legacy_metadata_with_prefixed_endpoints(issuer: "https://srv.example.com")
+          provider = build_provider_naming_issuer("https://login.example.com")
+          tokens = { "access_token" => "stale-at", "refresh_token" => "saved-rt" }
+          provider.save_client_information("client_id" => "test-client")
+          provider.save_tokens(tokens)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).refresh!(server_url: @server_url)
+          end
+
+          assert_match(/provider is for another authorization server/, error.message)
+          assert_not_requested(:post, "https://srv.example.com/oauth/token")
+          assert_equal(tokens, provider.tokens)
+        end
+
+        def test_refresh_proceeds_at_the_authorization_server_the_provider_names
+          provider = build_provider_naming_issuer("#{@auth_base}/")
+          provider.save_client_information("client_id" => "test-client", "issuer" => @auth_base)
+          provider.save_tokens("access_token" => "stale-at", "refresh_token" => "saved-rt", "issuer" => @auth_base)
+
+          result = Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url)
+
+          assert_equal(:refreshed, result)
+          assert_requested(:post, "#{@auth_base}/token") { |req| URI.decode_www_form(req.body).to_h["refresh_token"] == "saved-rt" }
+        end
+
+        def test_run_treats_a_provider_without_an_issuer_reader_as_naming_no_authorization_server
+          provider_class = Class.new(Provider) { undef_method(:issuer) }
+          holder = {}
+          provider = build_provider_naming_issuer("https://login.example.com", holder: holder, provider_class: provider_class)
+
+          assert_equal(:authorized, Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url))
+          assert_equal(@auth_base, holder[:validator_asked])
+
+          holder[:iss] = nil
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
+          end
+
+          assert_match(/construct the provider with `issuer:`/, error.message)
+          assert_requested(:post, "#{@auth_base}/token", times: 1)
+        end
+
+        def test_an_issuer_reader_on_a_provider_of_another_grant_changes_nothing
+          provider_class = Class.new(ClientCredentialsProvider) do
+            define_method(:issuer) { "https://login.example.com" }
+          end
+          provider = provider_class.new(client_id: "cc-client", client_secret: "cc-secret")
+
+          assert_equal(:authorized, Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url))
+
+          provider.save_tokens(provider.tokens.merge("refresh_token" => "saved-rt"))
+
+          assert_equal(:refreshed, Flow.new(provider: provider).refresh!(server_url: @server_url, resource_metadata_url: @prm_url))
+          assert_requested(:post, "#{@auth_base}/token", times: 2)
+        end
+
         def test_run_skips_dcr_when_as_supports_cimd_and_provider_has_cimd_url
           # When the AS advertises Client ID Metadata Document support and the provider was configured with a CIMD URL,
           # the SDK uses the URL as the OAuth `client_id` and does not call /register.
@@ -3522,7 +3948,7 @@ module MCP
               captured_authorization_url = url
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             client_id_metadata_document_url: "https://app.example.com/client-metadata.json",
           )
 
@@ -3554,7 +3980,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             client_id_metadata_document_url: "https://app.example.com/client-metadata.json",
           )
 
@@ -3596,7 +4022,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             client_id_metadata_document_url: "https://app.example.com/client-metadata.json",
           )
 
@@ -3637,7 +4063,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             client_id_metadata_document_url: "https://app.example.com/client-metadata.json",
           )
 
@@ -3663,7 +4089,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             storage: shared_storage,
             client_id_metadata_document_url: "https://app.example.com/client-metadata.json",
           )
@@ -3748,7 +4174,7 @@ module MCP
               captured_authorization_url = url
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             client_id_metadata_document_url: "https://app.example.com/client-metadata.json",
           )
           provider.save_client_information("client_id" => "preregistered-client")
@@ -3772,7 +4198,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information(
             "client_id" => "pre-registered-client",
@@ -3804,7 +4230,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           # Per RFC 6749 Section 2.3.1, credentials must be `application/x-www-form-urlencoded`
           # before being joined with ":" and base64-encoded. A `:` in the secret would
@@ -4127,7 +4553,7 @@ module MCP
             },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], auth_base] },
           )
 
           result = Flow.new(provider: provider).run!(server_url: server_url, resource_metadata_url: prm_url)
@@ -4415,7 +4841,7 @@ module MCP
             },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
 
           Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
@@ -4440,7 +4866,7 @@ module MCP
           authorization_code = provider_with_token_request_params(
             nil,
             redirect_handler: redirect_handler,
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           cross_app = CrossAppAccessProvider.new(
             client_id: "xaa-client",
@@ -4460,7 +4886,7 @@ module MCP
           authorization_code = provider_with_token_request_params(
             nil,
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           cross_app = CrossAppAccessProvider.new(
             client_id: "xaa-client",
@@ -5212,6 +5638,7 @@ module MCP
               [
                 "code-1",
                 URI.decode_www_form(captured.query).to_h["state"],
+                @auth_base,
               ]
             },
           )
@@ -5468,6 +5895,7 @@ module MCP
               [
                 "code-1",
                 URI.decode_www_form(captured.query).to_h["state"],
+                @auth_base,
               ]
             },
           )
@@ -5781,7 +6209,7 @@ module MCP
               },
               redirect_uri: "http://localhost:0/callback",
               redirect_handler: ->(url) { captured_url = url },
-              callback_handler: -> { ["test-auth-code", URI.decode_www_form(captured_url.query).to_h.fetch("state")] },
+              callback_handler: -> { ["test-auth-code", URI.decode_www_form(captured_url.query).to_h.fetch("state"), @auth_base] },
             )
 
             Flow.new(provider: provider).run!(server_url: @server_url, resource_metadata_url: @prm_url)
@@ -5877,7 +6305,7 @@ module MCP
           provider = Provider.new(
             **authorization_code_provider_arguments(
               ->(url) { holder[:authorization_url] = url },
-              -> { ["test-auth-code", URI.decode_www_form(holder[:authorization_url].query).to_h.fetch("state")] },
+              -> { ["test-auth-code", URI.decode_www_form(holder[:authorization_url].query).to_h.fetch("state"), @auth_base] },
             ),
             scope_selector: scope_selector,
             authorization_request_validator: validator,

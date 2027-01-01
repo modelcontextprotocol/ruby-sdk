@@ -174,7 +174,7 @@ module MCP
           provider = provider_without_callback_handler(storage: storage)
           result = Flow.new(provider: provider).finish!(
             server_url: @server_url,
-            callback_params: { "code" => "auth-code", "state" => state },
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
           )
 
           assert_equal(:authorized, result)
@@ -206,7 +206,7 @@ module MCP
           provider = provider_without_callback_handler(storage: storage)
           Flow.new(provider: provider).finish!(
             server_url: @server_url,
-            callback_params: { "code" => "auth-code", "state" => state },
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
           )
 
           assert_equal("mcp:read mcp:write", provider.tokens["scope"])
@@ -221,7 +221,7 @@ module MCP
           provider = provider_without_callback_handler(storage: storage)
           result = Flow.new(provider: provider).finish!(
             server_url: @server_url,
-            callback_params: { "code" => "auth-code", "state" => state },
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
           )
 
           assert_equal(:authorized, result)
@@ -234,7 +234,7 @@ module MCP
 
           result = Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
             server_url: @server_url,
-            callback_params: { code: "auth-code", state: state },
+            callback_params: { code: "auth-code", state: state, iss: @auth_base },
           )
 
           assert_equal(:authorized, result)
@@ -248,7 +248,7 @@ module MCP
             Thread.new do
               Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
                 server_url: @server_url,
-                callback_params: { "code" => "auth-code", "state" => state },
+                callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
               )
             rescue Flow::AuthorizationError => e
               e
@@ -269,7 +269,7 @@ module MCP
           error = assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
               server_url: @server_url,
-              callback_params: { "code" => "auth-code", "state" => state },
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -281,10 +281,10 @@ module MCP
           storage = JSONStorage.new
           state = begin_authorization(storage)
           flow = Flow.new(provider: provider_without_callback_handler(storage: storage))
-          flow.finish!(server_url: @server_url, callback_params: { "code" => "auth-code", "state" => state })
+          flow.finish!(server_url: @server_url, callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base })
 
           error = assert_raises(Flow::AuthorizationError) do
-            flow.finish!(server_url: @server_url, callback_params: { "code" => "auth-code", "state" => state })
+            flow.finish!(server_url: @server_url, callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base })
           end
 
           assert_match(/matches no pending authorization/, error.message)
@@ -346,7 +346,7 @@ module MCP
           error = assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage, pending_authorization_max_age: 60)).finish!(
               server_url: @server_url,
-              callback_params: { "code" => "auth-code", "state" => state },
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -394,6 +394,261 @@ module MCP
           assert_match(/carried no `iss`/, error.message)
           refute_nil(storage.pending_authorization(state))
           assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_finish_refuses_a_missing_iss_when_the_authorization_server_advertises_it_although_the_provider_names_the_issuer
+          stub_as_metadata(authorization_response_iss_parameter_supported: true)
+          storage = JSONStorage.new
+          state = begin_authorization(storage, issuer: @auth_base)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider_without_callback_handler(storage: storage, issuer: @auth_base)).finish!(
+              server_url: @server_url,
+              callback_params: { "code" => "auth-code", "state" => state },
+            )
+          end
+
+          assert_match(/advertises `authorization_response_iss_parameter_supported`/, error.message)
+          refute_nil(storage.pending_authorization(state))
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_finish_refuses_a_missing_iss_when_the_provider_names_no_issuer_and_keeps_the_pending_authorization
+          storage = JSONStorage.new
+          state = begin_authorization(storage)
+          flow = Flow.new(provider: provider_without_callback_handler(storage: storage))
+
+          callback_params_without_iss(state).each do |callback_params|
+            error = assert_raises(Flow::AuthorizationError, callback_params.inspect) do
+              flow.finish!(server_url: @server_url, callback_params: callback_params)
+            end
+
+            assert_match(/carried no `iss` parameter, and this SDK/, error.message)
+            assert_match(/Pass on the `iss` of the redirect/, error.message)
+            assert_match(/construct the provider with `issuer:` naming that authorization server/, error.message)
+            refute_match(/RFC|specification/, error.message)
+            refute_nil(storage.pending_authorization(state))
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+
+          result = flow.finish!(
+            server_url: @server_url,
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
+          )
+
+          assert_equal(:authorized, result)
+        end
+
+        def test_finish_redeems_the_code_without_iss_when_the_provider_names_the_issuer
+          callback_params_without_iss("state").each_index do |index|
+            storage = JSONStorage.new
+            state = begin_authorization(storage, issuer: @auth_base)
+            provider = provider_without_callback_handler(storage: storage, issuer: "#{@auth_base}/")
+
+            result = Flow.new(provider: provider).finish!(
+              server_url: @server_url,
+              callback_params: callback_params_without_iss(state).fetch(index),
+            )
+
+            assert_equal(:authorized, result)
+            assert_equal(@auth_base, provider.tokens["issuer"])
+            assert_nil(storage.pending_authorization(state))
+          end
+        end
+
+        def test_finish_refuses_an_empty_or_repeated_iss_and_keeps_the_pending_authorization
+          [{}, { issuer: @auth_base }].each do |options|
+            issuer = options[:issuer]
+            storage = JSONStorage.new
+            state = begin_authorization(storage, **options)
+            flow = Flow.new(provider: provider_without_callback_handler(storage: storage, **options))
+
+            ["", [@auth_base], [@auth_base, "https://evil.example.com"], [], false].each do |malformed|
+              [
+                { "code" => "auth-code", "state" => state, "iss" => malformed },
+                { code: "auth-code", state: state, iss: malformed },
+                { "code" => "auth-code", "state" => state, "iss" => nil, iss: malformed },
+              ].each do |callback_params|
+                error = assert_raises(Flow::AuthorizationError, "#{callback_params.inspect}, issuer #{issuer.inspect}") do
+                  flow.finish!(server_url: @server_url, callback_params: callback_params)
+                end
+
+                assert_match(/`iss` is malformed/, error.message)
+                refute_nil(storage.pending_authorization(state))
+              end
+            end
+
+            assert_not_requested(:post, "#{@auth_base}/token")
+
+            result = flow.finish!(
+              server_url: @server_url,
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
+            )
+
+            assert_equal(:authorized, result)
+            WebMock::RequestRegistry.instance.reset!
+          end
+        end
+
+        def test_finish_reads_iss_under_a_symbol_key_when_the_string_key_holds_nil
+          storage = JSONStorage.new
+          state = begin_authorization(storage)
+          flow = Flow.new(provider: provider_without_callback_handler(storage: storage))
+
+          assert_raises(Flow::AuthorizationError) do
+            flow.finish!(
+              server_url: @server_url,
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => nil, iss: "https://evil.example.com" },
+            )
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+
+          result = flow.finish!(
+            server_url: @server_url,
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => nil, iss: @auth_base },
+          )
+
+          assert_equal(:authorized, result)
+        end
+
+        def test_finish_keeps_the_pending_authorization_when_iss_does_not_match_although_the_provider_names_the_issuer
+          storage = JSONStorage.new
+          state = begin_authorization(storage, issuer: @auth_base)
+          flow = Flow.new(provider: provider_without_callback_handler(storage: storage, issuer: @auth_base))
+
+          ["https://evil.example.com", "#{@auth_base}/"].each do |iss|
+            error = assert_raises(Flow::AuthorizationError) do
+              flow.finish!(server_url: @server_url, callback_params: { "code" => "forged-code", "state" => state, "iss" => iss })
+            end
+
+            assert_match(/`iss` does not match/, error.message)
+            refute_nil(storage.pending_authorization(state))
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+
+          result = flow.finish!(
+            server_url: @server_url,
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
+          )
+
+          assert_equal(:authorized, result)
+        end
+
+        def test_finish_refuses_a_pending_authorization_of_another_authorization_server_than_the_provider_names
+          storage = JSONStorage.new
+          state = begin_authorization(storage)
+          stored_client_information = storage.client_information
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider_without_callback_handler(storage: storage, issuer: "https://login.example.com")).finish!(
+              server_url: @server_url,
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
+            )
+          end
+
+          assert_match(%r{provider is for another authorization server \(`issuer:` "https://login.example.com", current "https://auth.example.com"\)}, error.message)
+          refute_nil(storage.pending_authorization(state))
+          assert_equal(stored_client_information, storage.client_information)
+          assert_nil(storage.tokens)
+          assert_not_requested(:post, "#{@auth_base}/token")
+
+          result = Flow.new(provider: provider_without_callback_handler(storage: storage, issuer: @auth_base)).finish!(
+            server_url: @server_url,
+            callback_params: { "code" => "auth-code", "state" => state },
+          )
+
+          assert_equal(:authorized, result)
+        end
+
+        def test_finish_refuses_a_provider_whose_issuer_reader_returns_something_other_than_a_string_or_nil
+          [false, @auth_base.to_sym].each do |value|
+            storage = JSONStorage.new
+            state = begin_authorization(storage)
+            provider_class = Class.new(Provider) { define_method(:issuer) { value } }
+            provider = provider_class.new(
+              client_metadata: client_metadata,
+              redirect_uri: REDIRECT_URI,
+              redirect_handler: ->(_url) {},
+              storage: storage,
+            )
+
+            error = assert_raises(Flow::AuthorizationError, value.inspect) do
+              Flow.new(provider: provider).finish!(
+                server_url: @server_url,
+                callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
+              )
+            end
+
+            assert_match(/provider is for another authorization server/, error.message)
+            refute_nil(storage.pending_authorization(state))
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_finish_refuses_a_missing_iss_for_a_client_id_metadata_document_client_and_for_pre_registered_client_information
+          stub_as_metadata(client_id_metadata_document_supported: true)
+          cimd_url = "https://app.example.com/oauth/client-metadata.json"
+          pre_registered = { "client_id" => "preregistered-client", "client_secret" => "preregistered-secret" }
+
+          [
+            [{ client_id_metadata_document_url: cimd_url }, nil, nil],
+            [{}, pre_registered, pre_registered.merge("issuer" => @auth_base)],
+          ].each do |options, stored, stored_afterwards|
+            storage = JSONStorage.new
+            storage.save_client_information(stored) if stored
+            state = begin_authorization(storage, **options)
+
+            error = assert_raises(Flow::AuthorizationError, options.inspect) do
+              Flow.new(provider: provider_without_callback_handler(storage: storage, **options)).finish!(
+                server_url: @server_url,
+                callback_params: { "code" => "auth-code", "state" => state },
+              )
+            end
+
+            assert_match(/carried no `iss` parameter, and this SDK/, error.message)
+            refute_nil(storage.pending_authorization(state))
+            stored_afterwards ? assert_equal(stored_afterwards, storage.client_information) : assert_nil(storage.client_information)
+            assert_nil(storage.tokens)
+          end
+
+          assert_not_requested(:post, "#{@auth_base}/register")
+          assert_not_requested(:post, "#{@auth_base}/token")
+        end
+
+        def test_finish_answers_an_error_response_without_iss_with_the_missing_iss_when_the_provider_names_no_issuer
+          storage = JSONStorage.new
+          state = begin_authorization(storage)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
+              server_url: @server_url,
+              callback_params: { "error" => "access_denied", "error_description" => "The user declined", "state" => state },
+            )
+          end
+
+          assert_match(/carried no `iss` parameter/, error.message)
+          refute_includes(error.message, "access_denied")
+          assert_nil(error.error)
+          refute_nil(storage.pending_authorization(state))
+        end
+
+        def test_finish_reports_an_error_response_without_iss_when_the_provider_names_the_issuer
+          storage = JSONStorage.new
+          state = begin_authorization(storage, issuer: @auth_base)
+
+          error = assert_raises(Flow::AuthorizationError) do
+            Flow.new(provider: provider_without_callback_handler(storage: storage, issuer: @auth_base)).finish!(
+              server_url: @server_url,
+              callback_params: { "error" => "access_denied", "state" => state },
+            )
+          end
+
+          assert_equal("access_denied", error.error)
+          assert_nil(storage.pending_authorization(state))
         end
 
         def test_finish_reports_an_authorization_error_response_after_the_iss_check
@@ -450,7 +705,7 @@ module MCP
           error = assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
               server_url: "https://other.example.com/mcp",
-              callback_params: { "code" => "auth-code", "state" => state },
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -467,7 +722,7 @@ module MCP
           error = assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
               server_url: @server_url,
-              callback_params: { "code" => "auth-code", "state" => state },
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -484,7 +739,7 @@ module MCP
           provider = provider_without_callback_handler(storage: storage, client_id_metadata_document_url: cimd_url)
           result = Flow.new(provider: provider).finish!(
             server_url: @server_url,
-            callback_params: { "code" => "auth-code", "state" => state },
+            callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
           )
 
           assert_equal(:authorized, result)
@@ -506,7 +761,7 @@ module MCP
           assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
               server_url: @server_url,
-              callback_params: { "code" => "auth-code", "state" => state },
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -521,7 +776,7 @@ module MCP
           error = assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
               server_url: @server_url,
-              callback_params: { "code" => "auth-code", "state" => state },
+              callback_params: { "code" => "auth-code", "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -536,7 +791,7 @@ module MCP
           error = assert_raises(Flow::AuthorizationError) do
             Flow.new(provider: provider_without_callback_handler(storage: storage)).finish!(
               server_url: @server_url,
-              callback_params: { "state" => state },
+              callback_params: { "state" => state, "iss" => @auth_base },
             )
           end
 
@@ -578,6 +833,15 @@ module MCP
             storage: storage,
             **options,
           )
+        end
+
+        def callback_params_without_iss(state)
+          [
+            { "code" => "auth-code", "state" => state },
+            { "code" => "auth-code", "state" => state, "iss" => nil },
+            { code: "auth-code", state: state },
+            { code: "auth-code", state: state, iss: nil },
+          ]
         end
 
         # Runs `run!` and returns the `state` the authorization server would echo back on the redirect.

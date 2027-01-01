@@ -138,7 +138,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
 
           transport = HTTP.new(url: @mcp_url, oauth: provider)
@@ -223,7 +223,7 @@ module MCP
 
           Flow.new(provider: provider).finish!(
             server_url: @mcp_url,
-            callback_params: { "code" => "test-auth-code", "state" => state },
+            callback_params: { "code" => "test-auth-code", "state" => state, "iss" => @auth_base },
           )
           response = transport.send_request(request: request)
 
@@ -296,7 +296,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             http_client_customizer: ->(faraday) { faraday.use(RecordingMiddleware, log) },
           )
 
@@ -1237,7 +1237,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information("client_id" => "test-client")
           provider.save_tokens("access_token" => "stale", "refresh_token" => "live-rt")
@@ -1316,7 +1316,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
           provider.save_client_information("client_id" => "test-client")
           provider.save_tokens("access_token" => "stale", "refresh_token" => "revoked-rt")
@@ -1326,6 +1326,70 @@ module MCP
 
           assert_equal({ "ok" => true }, response["result"])
           assert_equal("brand-new-token", provider.access_token)
+        end
+
+        def test_send_request_refuses_an_authorization_server_the_authorization_code_provider_does_not_name
+          stub_request(:post, @mcp_url).to_return(
+            status: 401,
+            headers: { "WWW-Authenticate" => %(Bearer error="invalid_token", resource_metadata="#{@prm_url}") },
+            body: "",
+          )
+          stub_request(:get, @prm_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(resource: "https://srv.example.com/mcp", authorization_servers: [@auth_base]),
+          )
+          as_metadata_url = "#{@auth_base}/.well-known/oauth-authorization-server"
+          stub_request(:get, as_metadata_url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(
+              issuer: @auth_base,
+              authorization_endpoint: "#{@auth_base}/authorize",
+              token_endpoint: "#{@auth_base}/token",
+              registration_endpoint: "#{@auth_base}/register",
+              code_challenge_methods_supported: ["S256"],
+              token_endpoint_auth_methods_supported: ["none"],
+            ),
+          )
+          stub_request(:post, "#{@auth_base}/register").to_return(status: 201, body: JSON.generate(client_id: "new-client"))
+          stub_request(:post, "#{@auth_base}/token").to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json" },
+            body: JSON.generate(access_token: "brand-new-token", token_type: "Bearer", refresh_token: "new-rt"),
+          )
+
+          client_information = { "client_id" => "old-client", "issuer" => "https://other-as.example.com" }
+          [
+            [nil, 1],
+            [{ "access_token" => "stale" }, 1],
+            [{ "access_token" => "stale", "refresh_token" => "saved-rt" }, 2],
+          ].each do |tokens, discoveries|
+            WebMock::RequestRegistry.instance.reset!
+            redirected = false
+            provider = Provider.new(
+              client_metadata: { redirect_uris: ["http://localhost:0/callback"] },
+              redirect_uri: "http://localhost:0/callback",
+              redirect_handler: ->(_url) { redirected = true },
+              callback_handler: -> { ["test-auth-code", "state", @auth_base] },
+              issuer: "https://login.example.com",
+            )
+            provider.save_client_information(client_information)
+            provider.save_tokens(tokens) if tokens
+
+            error = assert_raises(Flow::AuthorizationError, tokens.inspect) do
+              HTTP.new(url: @mcp_url, oauth: provider).send_request(request: { jsonrpc: "2.0", id: "1", method: "tools/list" })
+            end
+
+            assert_match(/does not name the authorization server the provider is for/, error.message)
+            assert_requested(:get, @prm_url, times: discoveries)
+            assert_not_requested(:get, as_metadata_url)
+            assert_not_requested(:post, "#{@auth_base}/register")
+            assert_not_requested(:post, "#{@auth_base}/token")
+            refute(redirected)
+            assert_equal(client_information, provider.client_information)
+            tokens ? assert_equal(tokens, provider.tokens) : assert_nil(provider.tokens)
+          end
         end
 
         def test_send_request_does_not_send_client_credentials_to_a_new_authorization_server
@@ -1510,7 +1574,7 @@ module MCP
             redirect_handler: ->(url) { captured_authorization_url = url },
             callback_handler: -> {
               query = URI.decode_www_form(captured_authorization_url.query).to_h
-              ["test-auth-code", query.fetch("state")]
+              ["test-auth-code", query.fetch("state"), "https://srv.example.com"]
             },
           )
 
@@ -1599,7 +1663,7 @@ module MCP
             redirect_handler: ->(url) { captured_authorization_url = url },
             callback_handler: -> {
               query = URI.decode_www_form(captured_authorization_url.query).to_h
-              ["test-auth-code", query.fetch("state")]
+              ["test-auth-code", query.fetch("state"), @auth_base]
             },
           )
 
@@ -2032,7 +2096,7 @@ module MCP
             client_metadata: { redirect_uris: ["http://localhost:0/callback"], token_endpoint_auth_method: "none" },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["code", state] },
+            callback_handler: -> { ["code", state, @auth_base] },
           )
           provider.save_client_information("client_id" => "client", "token_endpoint_auth_method" => "none")
           transport = HTTP.new(url: mcp_url, oauth: provider)
@@ -2114,7 +2178,7 @@ module MCP
             redirect_handler: ->(url) {
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
           )
 
           transport = HTTP.new(url: @mcp_url, oauth: provider)
@@ -2188,7 +2252,7 @@ module MCP
             },
             redirect_uri: "http://localhost:0/callback",
             redirect_handler: ->(url) { state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state") },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             authorization_request_validator: ->(request) {
               seen << request.authorization_server
               true
@@ -3356,7 +3420,7 @@ module MCP
               captured_authorization_url = url
               state_holder[:state] = URI.decode_www_form(url.query).to_h.fetch("state")
             },
-            callback_handler: -> { ["test-auth-code", state_holder[:state]] },
+            callback_handler: -> { ["test-auth-code", state_holder[:state], @auth_base] },
             client_id_metadata_document_url: client_id_metadata_document_url,
             scope_selector: scope_selector,
           )

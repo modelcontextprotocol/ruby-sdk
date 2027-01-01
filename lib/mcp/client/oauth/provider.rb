@@ -23,18 +23,25 @@ module MCP
       #
       # Optional keyword arguments:
       # - `callback_handler` - Callable invoked after `redirect_handler`. Returns
-      #   `[code, state]` or `[code, state, iss]`, where `code` is the authorization code,
+      #   `[code, state, iss]`, where `code` is the authorization code,
       #   `state` is the `state` parameter received on the redirect URI, and `iss` is
       #   the RFC 9207 `iss` parameter (or nil when the authorization response carried none).
-      #   Returning the 3-element form opts into SEP-2468 issuer validation: a present `iss`
-      #   must match the authorization server's issuer, and a nil `iss` is
-      #   rejected when the AS advertises `authorization_response_iss_parameter_supported`.
-      #   The 2-element form skips the check for backward compatibility.
+      #   A present `iss` must match the authorization server's issuer (SEP-2468). A nil `iss` is
+      #   rejected when the AS advertises `authorization_response_iss_parameter_supported`, and otherwise
+      #   accepted only when `issuer:` names the authorization server. A 2-element `[code, state]` is rejected.
       #   Omit it when the redirect arrives in a later request, as it does in a web application:
       #   the flow then stops after `redirect_handler` with a pending authorization saved in `storage`,
       #   and the request that receives the redirect finishes it with `Flow#finish!`.
       # - `pending_authorization_max_age` - Seconds a pending authorization stays redeemable, counted from the moment
       #   `run!` saves it, when `callback_handler` is omitted. Defaults to `DEFAULT_PENDING_AUTHORIZATION_MAX_AGE`.
+      # - `issuer`  - String issuer identifier of the one authorization server this provider is for,
+      #   as its metadata states it: an `https` URL, or `http` on a loopback address, without query or fragment.
+      #   A different authorization server raises `Flow::AuthorizationError` before registration, the redirect and
+      #   any token request, and, when Protected Resource Metadata lists the authorization servers, before the metadata
+      #   of any of them is fetched. An authorization response without `iss` is accepted from the named one when its
+      #   metadata does not announce `authorization_response_iss_parameter_supported`. Omitting it is a supported choice
+      #   for an application that does not know the authorization server in advance; an authorization response
+      #   then has to carry `iss`. The value is copied and frozen, and never written to `storage`.
       # - `scope`   - String of space-separated scopes to request when the server's
       #   `WWW-Authenticate` does not specify one.
       # - `scope_selector` - Callable receiving a read-only Array of PRM `scopes_supported` tokens when
@@ -117,7 +124,8 @@ module MCP
           :redirect_handler,
           :callback_handler,
           :client_id_metadata_document_url,
-          :pending_authorization_max_age
+          :pending_authorization_max_age,
+          :issuer
 
         def initialize(
           client_metadata:,
@@ -131,7 +139,8 @@ module MCP
           authorization_request_validator: nil,
           token_request_params: nil,
           http_client_customizer: nil,
-          pending_authorization_max_age: DEFAULT_PENDING_AUTHORIZATION_MAX_AGE
+          pending_authorization_max_age: DEFAULT_PENDING_AUTHORIZATION_MAX_AGE,
+          issuer: nil
         )
           unless Discovery.secure_url?(redirect_uri)
             raise InsecureRedirectURIError,
@@ -163,6 +172,11 @@ module MCP
             raise ArgumentError, "pending_authorization_max_age must be a positive Integer number of seconds (got #{pending_authorization_max_age.inspect})."
           end
 
+          unless issuer.nil? || Discovery.issuer_identifier?(issuer)
+            raise ArgumentError, "issuer must be the authorization server's issuer URL as its metadata states it, over HTTPS " \
+                                 "(HTTP only on a loopback address) and without query or fragment, got #{issuer.inspect}."
+          end
+
           # The default storage drops abandoned pending authorizations at the same age the flow stops redeeming them.
           storage ||= InMemoryStorage.new(pending_authorization_max_age: pending_authorization_max_age)
 
@@ -187,6 +201,7 @@ module MCP
           @token_request_params = frozen_token_request_params(token_request_params)
           @http_client_customizer = http_client_customizer
           @pending_authorization_max_age = pending_authorization_max_age
+          @issuer = issuer&.dup&.freeze
         end
 
         # Identifies the OAuth flow this provider drives.

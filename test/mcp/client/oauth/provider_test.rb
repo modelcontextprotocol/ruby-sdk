@@ -260,6 +260,59 @@ module MCP
           assert_includes(error.message, '"code"')
         end
 
+        def test_initialize_defaults_issuer_to_nil_without_a_warning
+          [{}, { issuer: nil }].each do |args|
+            provider = nil
+
+            assert_output("", "") { provider = Provider.new(**args_for("https://app.example.com/callback"), **args) }
+
+            assert_nil(provider.issuer)
+          end
+        end
+
+        def test_initialize_keeps_a_frozen_copy_of_the_issuer_and_stores_none_of_it
+          issuer = +"https://auth.example.com"
+          provider = Provider.new(**args_for("https://app.example.com/callback"), issuer: issuer)
+
+          issuer << "/changed"
+
+          assert_equal("https://auth.example.com", provider.issuer)
+          assert_predicate(provider.issuer, :frozen?)
+          assert_nil(provider.client_information)
+          assert_nil(provider.tokens)
+        end
+
+        def test_initialize_accepts_an_https_issuer_and_a_loopback_http_issuer
+          [
+            "https://auth.example.com", "https://auth.example.com/", "https://auth.example.com/tenant", "HTTPS://auth.example.com",
+            "http://127.0.0.1:9292", "http://localhost:8080/auth", "http://[::1]:9292"
+          ].each do |issuer|
+            provider = Provider.new(**args_for("https://app.example.com/callback"), issuer: issuer)
+
+            assert_equal(issuer, provider.issuer)
+          end
+        end
+
+        def test_initialize_rejects_an_issuer_that_is_not_an_issuer_url
+          [
+            "", " ", :issuer, false, 123, :"https://auth.example.com", URI("https://auth.example.com"),
+            "auth.example.com", "ftp://auth.example.com", "https://", "https://auth.example.com/ metadata",
+            "https://auth.example.com/?tenant=1", "https://auth.example.com/#section",
+            "http://auth.example.com", "http://10.0.0.5", "http://localhost.example.com", "http://127.attacker.example"
+          ].each do |issuer|
+            error = assert_raises(ArgumentError, issuer.inspect) do
+              Provider.new(**args_for("https://app.example.com/callback"), issuer: issuer)
+            end
+
+            assert_instance_of(ArgumentError, error)
+            assert_equal(
+              "issuer must be the authorization server's issuer URL as its metadata states it, over HTTPS " \
+                "(HTTP only on a loopback address) and without query or fragment, got #{issuer.inspect}.",
+              error.message,
+            )
+          end
+        end
+
         def test_initialize_accepts_a_missing_callback_handler
           arguments = args_for("https://app.example.com/callback")
           arguments.delete(:callback_handler)
