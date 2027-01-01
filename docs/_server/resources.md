@@ -249,6 +249,11 @@ URI template matching supports simple [RFC 6570](https://www.rfc-editor.org/rfc/
 
 - Operator expressions such as `{+path}`, `{#fragment}`, or `{?query}` are treated as literal text and never match an expanded URI.
 - A variable matches one or more characters excluding `/`.
+- Literal text with characters a URI cannot hold, such as a space or an accented letter, matches as written and percent-encoded:
+  `file:///Team Notes/{page}` matches `file:///Team Notes/a` and `file:///Team%20Notes/a`.
+  The encoded form is the one with uppercase digits, for the whole text; a `%` of the template stays as it is.
+  An access check that refuses a URI by its text has to refuse both.
+  The URI of a resource that is not a template and the URI of a subscription are compared as they are written.
 - Extracted values are not percent-decoded.
 - A URI does not match when it holds a `..` segment or a NUL, plain or percent-encoded
   (`..`, `%2e%2e`, `..%2Fetc`, `..?page=2`, `docs:../a.txt`), so such a URI does not reach `contents`.
