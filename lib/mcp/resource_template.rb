@@ -15,6 +15,12 @@ module MCP
       # stay literal and never match.
       VARIABLE_PATTERN = /\{([A-Za-z_]\w*)\}/.freeze
 
+      # What RFC 6570 Section 3.1 percent-encodes in the literal text of a template: every character that is neither reserved
+      # nor unreserved in a URI. `%` stays, since it may start text that is already encoded, and so do the braces of
+      # an expression this class does not support.
+      ENCODED_IN_LITERALS = %r{[^A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%\{\}]}.freeze
+      private_constant :ENCODED_IN_LITERALS
+
       attr_reader :uri_template_value
       attr_reader :title_value
       attr_reader :description_value
@@ -126,6 +132,7 @@ module MCP
       # Returns a symbol-keyed Hash of variable values, or `nil` if the URI does not match.
       # Variables match one or more characters excluding `/`, and values are not percent-decoded.
       # A URI that holds a `..` segment or a NUL, plain or percent-encoded, matches nothing.
+      # The literal text of the template is matched as it is written, then in its percent-encoded form.
       #
       # Any other match is the one the pattern `\A` + literals with `(?<var>[^/]+)` for each variable + `\z` finds, each variable
       # taking as much as it can from left to right, but it is computed without a backtracking search. Two variables in
@@ -139,7 +146,31 @@ module MCP
         # A URI that is not a String, or not valid in its encoding, names no resource; the pattern raised on those.
         return unless parts && uri.is_a?(String) && uri.valid_encoding?
 
-        literals, names = parts
+        spellings, names = parts
+        values = nil
+        spellings.each { |literals| values ||= variable_values(uri, literals, names) }
+        return if values.nil? || path_traversal?(uri)
+
+        names.zip(values).to_h
+      end
+
+      def define(uri_template: nil, name: nil, title: nil, description: nil, icons: [], mime_type: nil, annotations: nil, meta: nil, &block)
+        Class.new(self) do
+          uri_template uri_template
+          resource_template_name name
+          title title
+          description description
+          icons icons
+          mime_type mime_type
+          self.annotations(annotations) if annotations
+          meta meta
+          define_singleton_method(:contents, &block) if block
+        end
+      end
+
+      private
+
+      def variable_values(uri, literals, names)
         return unless uri.start_with?(literals.first)
 
         values = []
@@ -168,28 +199,8 @@ module MCP
           position = position_after
         end
 
-        return unless position == uri.length
-        return if path_traversal?(uri)
-
-        # A name used twice keeps the value of its last occurrence, as a named group does.
-        names.zip(values).to_h
+        values if position == uri.length
       end
-
-      def define(uri_template: nil, name: nil, title: nil, description: nil, icons: [], mime_type: nil, annotations: nil, meta: nil, &block)
-        Class.new(self) do
-          uri_template uri_template
-          resource_template_name name
-          title title
-          description description
-          icons icons
-          mime_type mime_type
-          self.annotations(annotations) if annotations
-          meta meta
-          define_singleton_method(:contents, &block) if block
-        end
-      end
-
-      private
 
       # The whole URI is looked at, since two values, or a literal and a value, can make up a `..` segment.
       # The bytes are those of UTF-8, in which no byte of a longer character is a separator.
@@ -203,8 +214,8 @@ module MCP
         uri.b
       end
 
-      # The template as `[literals, names]`: the literal texts around the variables, one more than there are variables,
-      # and the variable names as symbols.
+      # The template as `[spellings, names]`: the literal texts around the variables, one more than there are variables,
+      # as they are written and, when that differs, percent-encoded; and the variable names as symbols.
       def uri_template_parts
         return if uri_template.nil?
 
@@ -214,8 +225,21 @@ module MCP
           pieces = [""] if pieces.empty?
           pairs = pieces.each_slice(2).to_a
 
-          [pairs.map(&:first), pairs.map { |_literal, name| name }.compact.map(&:to_sym)]
+          literals = pairs.map(&:first)
+          spellings = [literals, percent_encoded(literals)].compact.uniq
+
+          [spellings, pairs.map { |_literal, name| name }.compact.map(&:to_sym)]
         end
+      end
+
+      def percent_encoded(literals)
+        literals.map do |literal|
+          literal.encode(Encoding::UTF_8).gsub(ENCODED_IN_LITERALS) do |character|
+            character.bytes.map { |byte| Kernel.format("%%%02X", byte) }.join
+          end
+        end
+      rescue EncodingError
+        nil
       end
 
       # Where a run of variables that starts at `position` ends, and where the literal closing it ends,

@@ -348,6 +348,82 @@ module MCP
       assert_equal({}, template_class.match_uri("search://items{?query}"))
     end
 
+    test ".match_uri matches the literal text of a template as written and percent-encoded" do
+      {
+        "wiki://caf\u00E9/{page}" => ["wiki://caf\u00E9/home", "wiki://caf%C3%A9/home"],
+        "file:///Team Notes/{page}" => ["file:///Team Notes/home", "file:///Team%20Notes/home"],
+        "docs://{page}/\u{1F600}" => ["docs://home/\u{1F600}", "docs://home/%F0%9F%98%80"],
+      }.each do |uri_template, uris|
+        template = ResourceTemplate.define(uri_template: uri_template, name: "t")
+
+        uris.each { |uri| assert_equal({ page: "home" }, template.match_uri(uri), uri) }
+      end
+    end
+
+    test ".match_uri matches neither lowercase escapes nor literal text in two spellings" do
+      template = ResourceTemplate.define(uri_template: "x://caf\u00E9/{page}/a b", name: "t")
+
+      assert_equal({ page: "home" }, template.match_uri("x://caf%C3%A9/home/a%20b"))
+      assert_nil(template.match_uri("x://caf%c3%a9/home/a%20b"))
+      assert_nil(template.match_uri("x://caf%C3%A9/home/a b"))
+    end
+
+    test "resources/read serves a percent-encoded URI from the first registered template that matches it" do
+      notes = ResourceTemplate.define(uri_template: "file:///Team Notes/{page}", name: "notes") do |page:|
+        [{ uri: "file:///Team%20Notes/#{page}", text: "notes" }]
+      end
+      any = ResourceTemplate.define(uri_template: "file:///{dir}/{page}", name: "any") do |dir:, page:|
+        [{ uri: "file:///#{dir}/#{page}", text: "any" }]
+      end
+
+      texts = [[notes, any], [any, notes]].map do |resource_templates|
+        server = Server.new(name: "test_server", resource_templates: resource_templates)
+        response = server.handle({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "file:///Team%20Notes/a" } })
+        response.dig(:result, :contents, 0, :text)
+      end
+
+      assert_equal(["notes", "any"], texts)
+    end
+
+    test ".match_uri leaves a value as it is in the URI when the literal text is percent-encoded" do
+      template = ResourceTemplate.define(uri_template: "wiki://caf\u00E9/{page}", name: "t")
+
+      assert_equal({ page: "a%20b" }, template.match_uri("wiki://caf%C3%A9/a%20b"))
+    end
+
+    test ".match_uri encodes neither reserved characters nor text that is percent-encoded already" do
+      assert_nil(ResourceTemplate.define(uri_template: "x://a b/{c}", name: "t").match_uri("x://a%20b%2Fd"))
+      assert_nil(ResourceTemplate.define(uri_template: "x://a%20b/{c}", name: "t").match_uri("x://a%2520b/d"))
+      assert_nil(ResourceTemplate.define(uri_template: "x://a b{?q}", name: "t").match_uri("x://a%20b%7B?q%7D"))
+    end
+
+    test ".match_uri matches no dot-dot segment or NUL of a percent-encoded literal text" do
+      template = ResourceTemplate.define(uri_template: "file:///Team Notes/{dir}/{name}", name: "t")
+
+      ["..", "%2e%2e", "..%2Fetc", "..%5Cetc", "a%00"].each do |value|
+        assert_nil(template.match_uri("file:///Team%20Notes/#{value}/a.txt"), value)
+      end
+      assert_nil(ResourceTemplate.define(uri_template: "x:///\u0000/{name}", name: "t").match_uri("x:///%00/a"))
+    end
+
+    test ".match_uri encodes the literal text of a class that has a method named format" do
+      template = ResourceTemplate.define(uri_template: "x:/a b/{name}", name: "t")
+      template.define_singleton_method(:format) { "text" }
+
+      assert_equal({ name: "c" }, template.match_uri("x:/a%20b/c"))
+    end
+
+    test ".match_uri keeps a literal text that has no form in UTF-8 as it is written" do
+      template = ResourceTemplate.define(uri_template: "x:/\xFF/{name}".b, name: "t")
+
+      assert_equal({ name: "a" }, template.match_uri("x:/\xFF/a".b))
+
+      partly = ResourceTemplate.define(uri_template: "x:/a b/{name}\xFF".b, name: "t")
+
+      assert_nil(partly.match_uri("x:/a%20b/abc\u00E9"))
+      assert_nil(partly.match_uri("x:/a%20b/abc\xFF".b))
+    end
+
     test "re-setting uri_template invalidates the compiled pattern" do
       template_class = Class.new(ResourceTemplate) do
         uri_template "old://{id}"
