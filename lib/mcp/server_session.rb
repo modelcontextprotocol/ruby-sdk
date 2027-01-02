@@ -328,7 +328,10 @@ module MCP
     end
 
     # Sends an elicitation complete notification scoped to this session.
+    # The 2026-07-28 revision removed the notification.
     def notify_elicitation_complete(elicitation_id:)
+      return false if @era == :modern
+
       send_to_transport(Methods::NOTIFICATIONS_ELICITATION_COMPLETE, { elicitationId: elicitation_id })
     rescue => e
       @server.configuration.exception_reporter.call(e, { notification: "elicitation_complete" })

@@ -196,6 +196,7 @@ server.define_tool(name: "authorize_github", description: "Authorize GitHub") do
     elicitation_id: elicitation_id,
   )
 
+  # Not sent on a 2026-07-28 connection: that revision removed this notification.
   server_context.notify_elicitation_complete(elicitation_id: elicitation_id)
 
   MCP::Tool::Response.new([{ type: "text", text: "Authorization complete" }])
