@@ -148,7 +148,7 @@ module MCP
       # the server MUST NOT send any `notifications/message` for the request, and an insufficient level drops
       # the message the same way. Session- or server-level gating still applies downstream on delegation.
       if @envelope
-        threshold = @envelope.log_level && LoggingMessageNotification.new(level: @envelope.log_level)
+        threshold = LoggingMessageNotification.new(level: @envelope.log_level) if @envelope.log_level
         return unless threshold&.valid_level? && threshold.should_notify?(level)
       end
 
