@@ -234,7 +234,7 @@ task.dig("result", "content")
 ```
 
 `get_task`, `update_task` and `cancel_task` send the three task methods.
-`wait_task` waits between polls for the interval the server suggests, and for at least 0.1 seconds unless `timeout:` ends sooner.
+`wait_task` waits between polls for the interval the server suggests, for at least 0.1 seconds and at most a day, unless `timeout:` ends sooner.
 It raises `MCP::Client::TaskFailedError`, `MCP::Client::TaskCancelledError`,
 or `MCP::Client::TaskTimeoutError` once `timeout:` seconds have passed, which it checks between polls.
 It answers `input_required` tasks with the handlers registered through `on_elicitation`, `on_sampling` and `on_roots`,
