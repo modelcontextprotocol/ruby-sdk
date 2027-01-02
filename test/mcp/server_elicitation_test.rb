@@ -297,6 +297,13 @@ module MCP
       assert_equal "abc-123", notification[:params][:elicitationId]
     end
 
+    test "#notify_elicitation_complete sends a modern connection no notification" do
+      session = ServerSession.new(server: @server, transport: @mock_transport, era: :modern)
+
+      assert_same(false, session.notify_elicitation_complete(elicitation_id: "abc-123"))
+      assert_empty(@mock_transport.notifications)
+    end
+
     test "URLElicitationRequiredError can be raised from a tool handler" do
       @server.define_tool(name: "needs_auth", description: "Needs OAuth") do
         raise Server::URLElicitationRequiredError, [

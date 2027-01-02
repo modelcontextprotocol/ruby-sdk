@@ -305,6 +305,15 @@ module MCP
       assert_equal "accept", result[:action]
     end
 
+    test "ServerContext#notify_elicitation_complete sends nothing for a modern request" do
+      notification_target = mock
+      notification_target.expects(:notify_elicitation_complete).never
+      envelope = RequestEnvelope.new(protocol_version: "2026-07-28", client_info: nil, client_capabilities: {}, log_level: nil)
+      server_context = ServerContext.new(nil, progress: mock, notification_target: notification_target, envelope: envelope)
+
+      assert_same(false, server_context.notify_elicitation_complete(elicitation_id: "abc-123"))
+    end
+
     test "ServerContext#notify_elicitation_complete delegates to notification_target" do
       notification_target = mock
       notification_target.expects(:notify_elicitation_complete).with(elicitation_id: "abc-123")

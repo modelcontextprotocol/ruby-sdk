@@ -272,7 +272,10 @@ module MCP
     end
 
     # Delegates to the session so the notification is scoped to the originating client.
+    # A stdio session is modern only after its first modern request, so the request is what tells here.
     def notify_elicitation_complete(**kwargs)
+      return false if @envelope
+
       if @notification_target.respond_to?(:notify_elicitation_complete)
         @notification_target.notify_elicitation_complete(**kwargs)
       elsif @context.respond_to?(:notify_elicitation_complete)
