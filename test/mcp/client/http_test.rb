@@ -3871,6 +3871,24 @@ module MCP
         assert_nil(client.server_info)
       end
 
+      def test_connect_legacy_raises_on_a_result_that_is_not_an_object
+        ["x", 5, true, [1], [], 1.5].each do |result|
+          stub_request(:post, url).to_return(
+            status: 200,
+            headers: { "Content-Type" => "application/json", "Mcp-Session-Id" => "session-abc" },
+            body: { jsonrpc: "2.0", id: "x", result: result }.to_json,
+          )
+          client = HTTP.new(url: url)
+
+          error = assert_raises(RequestHandlerError) { client.connect(mode: :legacy) }
+
+          assert_includes(error.message, "missing result in response")
+          refute_predicate(client, :connected?)
+          assert_nil(client.session_id)
+          assert_nil(client.protocol_version)
+        end
+      end
+
       def test_connect_raises_on_unsupported_negotiated_protocol_version
         stub_request(:post, url)
           .with { |req| JSON.parse(req.body)["method"] == "initialize" }
