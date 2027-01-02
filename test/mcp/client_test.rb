@@ -2283,6 +2283,74 @@ module MCP
       assert_equal("user abort", notification[:params][:reason])
     end
 
+    def test_a_transport_that_aborts_a_cancelled_request_is_sent_no_cancel_notification
+      cancellation = MCP::Cancellation.new
+      requests = Queue.new
+      aborted = Queue.new
+      release = Queue.new
+      notifications = Queue.new
+
+      transport = Object.new
+      transport.define_singleton_method(:send_request) do |request:, &on_sent|
+        requests << request
+        on_sent.call
+        Timeout.timeout(5) { release.pop }
+      end
+      transport.define_singleton_method(:abort_cancelled_request) do |request_id:, thread:|
+        aborted << [request_id, thread]
+        release << :aborted
+        true
+      end
+      transport.define_singleton_method(:send_notification) { |notification:| notifications << notification }
+
+      client = Client.new(transport: transport)
+      caller = Thread.new do
+        client.call_tool(name: "slow", arguments: {}, cancellation: cancellation)
+      rescue MCP::CancelledError => e
+        e
+      end
+      request = Timeout.timeout(2) { requests.pop }
+      cancellation.cancel(reason: "user abort")
+
+      assert_equal("user abort", caller.join(2)&.value&.reason)
+
+      request_id, worker = Timeout.timeout(2) { aborted.pop }
+
+      assert_equal(request[:id], request_id)
+      assert(worker.join(2), "the thread that made the request is the one handed to the transport, and it ends")
+      assert_empty(notifications)
+    end
+
+    def test_a_transport_that_does_not_abort_a_cancelled_request_is_sent_the_cancel_notification
+      cancellation = MCP::Cancellation.new
+      requests = Queue.new
+      release = Queue.new
+      notifications = Queue.new
+
+      transport = Object.new
+      transport.define_singleton_method(:send_request) do |request:, &on_sent|
+        requests << request
+        on_sent.call
+        Timeout.timeout(5) { release.pop }
+      end
+      transport.define_singleton_method(:abort_cancelled_request) { |request_id:, thread:| false }
+      transport.define_singleton_method(:send_notification) { |notification:| notifications << notification }
+
+      client = Client.new(transport: transport)
+      caller = Thread.new do
+        client.call_tool(name: "slow", arguments: {}, cancellation: cancellation)
+      rescue MCP::CancelledError => e
+        e
+      end
+      request = Timeout.timeout(2) { requests.pop }
+      cancellation.cancel(reason: "user abort")
+
+      assert_equal("user abort", caller.join(2)&.value&.reason)
+      assert_equal({ requestId: request[:id], reason: "user abort" }, Timeout.timeout(2) { notifications.pop }[:params])
+    ensure
+      release << :done
+    end
+
     def test_loop_methods_accept_cancellation_keyword
       # Regression: `tools` / `resources` / `resource_templates` / `prompts` are the high-level pagination loops.
       # They must accept `cancellation:` so the README's "all request methods accept the cancellation: keyword"

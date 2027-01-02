@@ -4607,7 +4607,723 @@ module MCP
         assert_includes(error.message, "not a valid JSON-RPC 2.0 message")
       end
 
+      def test_cancelling_a_modern_request_closes_its_response_stream
+        with_cancellable_server do |server_url, started, cancelled, release, methods|
+          mcp_client = Client.new(transport: HTTP.new(url: server_url) { |faraday| faraday.options.timeout = 10 })
+          mcp_client.connect(mode: :modern)
+          existing = Thread.list
+          cancellation = MCP::Cancellation.new
+          slow = Thread.new do
+            mcp_client.call_tool(name: "slow", arguments: {}, progress_token: "slow", cancellation: cancellation)
+          rescue MCP::CancelledError => e
+            e
+          end
+          steady = Thread.new do
+            mcp_client.call_tool(name: "steady", arguments: {}, progress_token: "steady", cancellation: MCP::Cancellation.new)
+          end
+          wait_until { started.size == 2 }
+
+          assert_equal(2, requests_being_read(existing))
+
+          cancellation.cancel(reason: "no longer needed")
+
+          assert_instance_of(MCP::CancelledError, slow.join(2)&.value)
+          wait_until(timeout: 2) { !cancelled.empty? }
+
+          assert_equal("The response stream was closed", cancelled.pop)
+          wait_until(timeout: 2) { requests_being_read(existing) == 1 }
+          release << :go
+
+          assert_equal("steady", steady.join(5)&.value&.dig("result", "content", 0, "text"))
+          release << :go
+
+          assert_equal("steady", mcp_client.call_tool(name: "steady", arguments: {}).dig("result", "content", 0, "text"))
+          assert_equal(["server/discover", "tools/call", "tools/call", "tools/call"], Array.new(methods.size) { methods.pop }.sort)
+        end
+      end
+
+      def test_cancelling_a_modern_request_does_not_interrupt_a_middleware_of_the_application
+        sections = Queue.new
+        gate = Queue.new
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            next @app.call(env) unless env.body.to_s.include?("slow")
+
+            sections << :before
+            Timeout.timeout(5) { gate.pop }
+            sections << :prepared
+            begin
+              @app.call(env)
+            ensure
+              sleep(0.05)
+              sections << :after
+            end
+          end
+        end
+
+        with_cancellable_server do |server_url, started, cancelled|
+          transport = HTTP.new(url: server_url) { |faraday| faraday.use(middleware) }
+          aborted = Queue.new
+          transport.define_singleton_method(:abort_cancelled_request) do |**options|
+            super(**options).tap { aborted << :aborted }
+          end
+          mcp_client = Client.new(transport: transport)
+          mcp_client.connect(mode: :modern)
+          existing = Thread.list
+          call = lambda do |cancellation|
+            Thread.new do
+              mcp_client.call_tool(name: "slow", arguments: {}, progress_token: "slow", cancellation: cancellation)
+            rescue MCP::CancelledError => e
+              e
+            end
+          end
+
+          during_the_request = MCP::Cancellation.new
+          slow = call.call(during_the_request)
+          gate << :go
+          wait_until { !started.empty? }
+          during_the_request.cancel
+
+          assert_instance_of(MCP::CancelledError, slow.join(2)&.value)
+          Timeout.timeout(2) { aborted.pop }
+          wait_until(timeout: 2) { !cancelled.empty? }
+          wait_until(timeout: 2) { requests_being_read(existing).zero? }
+
+          assert_equal([:before, :prepared, :after], Array.new(sections.size) { sections.pop })
+
+          started.clear
+          before_the_request = MCP::Cancellation.new
+          slow = call.call(before_the_request)
+          wait_until { !sections.empty? }
+          before_the_request.cancel
+          Timeout.timeout(2) { aborted.pop }
+          gate << :go
+
+          assert_instance_of(MCP::CancelledError, slow.join(2)&.value)
+          wait_until(timeout: 2) { requests_being_read(existing).zero? }
+
+          assert_equal([:before, :prepared, :after], Array.new(sections.size) { sections.pop })
+          assert_empty(started)
+        end
+      end
+
+      def test_a_cancelled_modern_request_is_not_sent_again_by_a_middleware_that_retries
+        attempts = Queue.new
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            tries = 0
+            begin
+              attempts << :attempt if env.body.to_s.include?("slow")
+              @app.call(env.dup)
+            rescue StandardError
+              tries += 1
+              retry if tries < 3
+
+              raise
+            end
+          end
+        end
+
+        with_cancellable_server do |server_url, started, cancelled|
+          mcp_client = Client.new(transport: HTTP.new(url: server_url) { |faraday| faraday.use(middleware) })
+          mcp_client.connect(mode: :modern)
+          existing = Thread.list
+          cancellation = MCP::Cancellation.new
+          slow = Thread.new do
+            mcp_client.call_tool(name: "slow", arguments: {}, progress_token: "slow", cancellation: cancellation)
+          rescue MCP::CancelledError => e
+            e
+          end
+          wait_until { !started.empty? }
+          cancellation.cancel
+
+          assert_instance_of(MCP::CancelledError, slow.join(2)&.value)
+          wait_until(timeout: 2) { !cancelled.empty? }
+          wait_until(timeout: 2) { requests_being_read(existing).zero? }
+
+          assert_equal(3, attempts.size)
+          assert_equal(1, started.size)
+        end
+      end
+
+      def test_cancelling_a_modern_request_made_with_interrupts_masked_closes_its_response_stream
+        with_cancellable_server do |server_url, started, cancelled|
+          mcp_client = Client.new(transport: HTTP.new(url: server_url))
+          mcp_client.connect(mode: :modern)
+          existing = Thread.list
+          cancellation = MCP::Cancellation.new
+          slow = Thread.new do
+            Thread.handle_interrupt(Exception => :never) do
+              mcp_client.call_tool(name: "slow", arguments: {}, progress_token: "slow", cancellation: cancellation)
+            end
+          rescue MCP::CancelledError => e
+            e
+          end
+          wait_until { !started.empty? }
+          cancellation.cancel
+
+          assert_instance_of(MCP::CancelledError, slow.join(2)&.value)
+          wait_until(timeout: 2) { !cancelled.empty? }
+          wait_until(timeout: 2) { requests_being_read(existing).zero? }
+        end
+      end
+
+      def test_a_modern_request_aborted_before_it_is_sent_is_not_sent
+        stub_discover
+        client.connect(mode: :modern)
+        post = stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "echo" } }
+
+        assert_raises(MCP::CancelledError) do
+          client.send_request(request: request) do
+            assert(client.abort_cancelled_request(request_id: "test_id", thread: Thread.main))
+          end
+        end
+        assert_not_requested(post)
+      end
+
+      def test_a_modern_request_aborted_while_a_server_request_is_answered_ends_after_the_answer
+        stub_discover
+        stub_request(:get, url).to_return(status: 405)
+        client.connect(mode: :modern)
+        stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }.to_return(
+          status: 200,
+          headers: { "Content-Type" => "text/event-stream" },
+          body: %(data: {"jsonrpc":"2.0","id":"server_id","method":"elicitation/create","params":{}}\n\n),
+        )
+        answer = stub_request(:post, url).with { |req| JSON.parse(req.body)["id"] == "server_id" }.to_return(status: 202)
+        threads = Queue.new
+        handled = false
+        client.on_server_request("elicitation/create") do
+          assert(client.abort_cancelled_request(request_id: "test_id", thread: threads.pop))
+          sleep(0.05)
+          handled = true
+          { action: "decline" }
+        end
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "echo" } }
+        thread = Thread.new { client.send_request(request: request) }
+        thread.report_on_exception = false
+        threads << thread
+
+        assert_raises(MCP::CancelledError) { Timeout.timeout(5) { thread.value } }
+        assert(handled)
+        assert_requested(answer)
+      end
+
+      def test_a_modern_request_aborted_before_it_is_sent_is_not_sent_when_a_middleware_replaced_the_context
+        stub_discover
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            env.request.context = {}
+            @app.call(env)
+          end
+        end
+        transport = HTTP.new(url: url) { |faraday| faraday.use(middleware) }
+        transport.connect(mode: :modern)
+        post = stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/call" }
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/call", params: { name: "echo" } }
+
+        assert_raises(MCP::CancelledError) do
+          transport.send_request(request: request) do
+            assert(transport.abort_cancelled_request(request_id: "test_id", thread: Thread.main))
+          end
+        end
+        assert_not_requested(post)
+      end
+
+      def test_a_modern_request_keeps_the_context_the_application_set_on_the_connection
+        stub_discover
+        contexts = []
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            contexts << env.request.context
+            @app.call(env)
+          end
+        end
+        transport = HTTP.new(url: url) do |faraday|
+          faraday.options.context = { tenant: "acme" }
+          faraday.use(middleware)
+        end
+        transport.connect(mode: :modern)
+        stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/list" }.to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", id: "test_id", result: { tools: [] } }.to_json,
+        )
+
+        transport.send_request(request: { jsonrpc: "2.0", id: "test_id", method: "tools/list" })
+
+        assert_equal("acme", contexts.last[:tenant])
+        assert_equal(2, contexts.last.size)
+      end
+
+      def test_a_request_id_is_abortable_again_once_its_request_has_ended
+        stub_discover
+        client.connect(mode: :modern)
+        post = stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/list" }.to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", id: "test_id", result: { tools: [] } }.to_json,
+        )
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/list" }
+        client.send_request(request: request)
+
+        assert_raises(MCP::CancelledError) do
+          client.send_request(request: request) do
+            assert(client.abort_cancelled_request(request_id: "test_id", thread: Thread.main))
+          end
+        end
+        assert_requested(post, times: 1)
+      end
+
+      def test_a_request_that_reuses_the_id_of_one_in_flight_does_not_take_its_abort
+        stub_discover
+        client.connect(mode: :modern)
+        post = stub_request(:post, url).with { |req| JSON.parse(req.body)["method"] == "tools/list" }.to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", id: "test_id", result: { tools: [] } }.to_json,
+        )
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/list" }
+        second = nil
+
+        assert_raises(MCP::CancelledError) do
+          client.send_request(request: request) do
+            second = client.send_request(request: request)
+
+            assert(client.abort_cancelled_request(request_id: "test_id", thread: Thread.main))
+          end
+        end
+        assert_equal({ "tools" => [] }, second["result"])
+        assert_requested(post, times: 1)
+      end
+
+      def test_closing_the_transport_before_the_abort_still_closes_the_response_stream
+        with_cancellable_server do |server_url, started, cancelled, _release, methods|
+          transport = HTTP.new(url: server_url)
+          closed = Queue.new
+          transport.define_singleton_method(:abort_cancelled_request) do |**options|
+            Timeout.timeout(5) { closed.pop }
+            super(**options)
+          end
+          mcp_client = Client.new(transport: transport)
+          mcp_client.connect(mode: :modern)
+          existing = Thread.list
+          cancellation = MCP::Cancellation.new
+          slow = Thread.new do
+            mcp_client.call_tool(name: "slow", arguments: {}, progress_token: "slow", cancellation: cancellation)
+          rescue MCP::CancelledError => e
+            e
+          end
+          wait_until { !started.empty? }
+          cancellation.cancel
+
+          assert_instance_of(MCP::CancelledError, slow.join(2)&.value)
+
+          transport.close
+          closed << :closed
+          wait_until(timeout: 2) { !cancelled.empty? }
+          wait_until(timeout: 2) { requests_being_read(existing).zero? }
+
+          assert_equal(["server/discover", "tools/call"], Array.new(methods.size) { methods.pop }.sort)
+        end
+      end
+
+      def test_a_modern_request_whose_context_a_middleware_replaced_ends_when_the_server_answers
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            env.request.context = {}
+            @app.call(env)
+          end
+        end
+
+        with_cancellable_server do |server_url, started, _cancelled, release, methods|
+          transport = HTTP.new(url: server_url) { |faraday| faraday.use(middleware) }
+          aborted = Queue.new
+          transport.define_singleton_method(:abort_cancelled_request) do |**options|
+            super(**options).tap { |result| aborted << result }
+          end
+          mcp_client = Client.new(transport: transport)
+          mcp_client.connect(mode: :modern)
+          existing = Thread.list
+          cancellation = MCP::Cancellation.new
+          steady = Thread.new do
+            mcp_client.call_tool(name: "steady", arguments: {}, progress_token: "steady", cancellation: cancellation)
+          rescue MCP::CancelledError => e
+            e
+          end
+          wait_until { !started.empty? }
+          cancellation.cancel
+
+          assert_instance_of(MCP::CancelledError, steady.join(2)&.value)
+          assert(Timeout.timeout(2) { aborted.pop })
+          assert_equal(1, requests_being_read(existing))
+
+          release << :go
+          wait_until(timeout: 2) { requests_being_read(existing).zero? }
+
+          assert_equal(["server/discover", "tools/call"], Array.new(methods.size) { methods.pop }.sort)
+        end
+      end
+
+      def test_an_adapter_called_on_another_thread_is_not_interrupted_and_the_request_ends_cancelled
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            thread = Thread.new { @app.call(env) }
+            thread.report_on_exception = false
+            thread.value
+          end
+        end
+
+        with_cancellable_server do |server_url, started, _cancelled, release|
+          transport = HTTP.new(url: server_url) { |faraday| faraday.use(middleware) }
+          transport.connect(mode: :modern)
+          request = {
+            jsonrpc: "2.0",
+            id: "test_id",
+            method: "tools/call",
+            params: { name: "steady", arguments: {}, _meta: { progressToken: "steady" } },
+          }
+          caller = Thread.new do
+            transport.send_request(request: request)
+          rescue Exception => e
+            e
+          end
+          wait_until { !started.empty? }
+
+          assert(transport.abort_cancelled_request(request_id: "test_id", thread: caller))
+          assert_nil(caller.join(0.2))
+
+          release << :go
+
+          assert_instance_of(MCP::CancelledError, caller.join(2)&.value)
+        end
+      end
+
+      def test_a_handler_is_not_started_when_the_abort_is_pending_as_the_handler_is_reached
+        exchange = HTTP.const_get(:Exchange).new
+        reached = Queue.new
+        proceed = Queue.new
+        started = false
+        worker = Thread.new do
+          exchange.request do
+            exchange.reading do
+              Thread.handle_interrupt(HTTP.const_get(:Exchange)::Aborted => :never) do
+                reached << :reached
+                proceed.pop
+                exchange.answering { started = true }
+              end
+            end
+          end
+        rescue MCP::CancelledError => e
+          e
+        end
+        Timeout.timeout(2) { reached.pop }
+        exchange.abort(worker)
+        proceed << :go
+
+        assert_instance_of(MCP::CancelledError, worker.join(2)&.value)
+        refute(started)
+      end
+
+      def test_a_handler_that_unmasks_interrupts_is_not_interrupted_by_an_abort
+        exchange = HTTP.const_get(:Exchange).new
+        started = Queue.new
+        proceed = Queue.new
+        finished = false
+        worker = Thread.new do
+          exchange.request do
+            exchange.reading do
+              exchange.answering do
+                Thread.handle_interrupt(Exception => :immediate) do
+                  started << :started
+                  proceed.pop
+                  sleep(0.01)
+                  finished = true
+                end
+              end
+            end
+          end
+        rescue MCP::CancelledError => e
+          e
+        end
+        Timeout.timeout(2) { started.pop }
+        exchange.abort(worker)
+        proceed << :go
+
+        assert_instance_of(MCP::CancelledError, worker.join(2)&.value)
+        assert(finished)
+      end
+
+      def test_no_abort_is_left_pending_when_the_window_is_left
+        exchange = HTTP.const_get(:Exchange).new
+        mutex = exchange.instance_variable_get(:@mutex)
+        in_window = Queue.new
+        proceed = Queue.new
+        leaving = Queue.new
+        interrupted = nil
+        worker = Thread.new do
+          exchange.request do
+            begin
+              exchange.reading do
+                in_window << :in_window
+                proceed.pop
+                leaving << :leaving
+              end
+            rescue MCP::CancelledError
+              nil
+            end
+            begin
+              Thread.handle_interrupt(Exception => :immediate) { sleep(0.01) }
+            rescue Exception => e
+              interrupted = e
+            end
+          end
+        rescue MCP::CancelledError
+          :cancelled
+        end
+        Timeout.timeout(2) { in_window.pop }
+        mutex.synchronize do
+          proceed << :go
+          Timeout.timeout(2) { leaving.pop }
+          Timeout.timeout(2) { Thread.pass until worker.status == "sleep" }
+          exchange.instance_variable_set(:@aborted, true)
+          worker.raise(HTTP.const_get(:Exchange)::Aborted)
+        end
+
+        assert_equal(:cancelled, worker.join(2)&.value)
+        assert_nil(interrupted)
+      end
+
+      def test_an_abort_that_the_adapter_swallows_still_ends_the_request_and_is_raised_once
+        exchange = HTTP.const_get(:Exchange).new
+        entered = Queue.new
+        again = Queue.new
+        proceed = Queue.new
+        interruptions = 0
+        swallowed_as_a_standard_error = false
+        worker = Thread.new do
+          exchange.request do
+            exchange.reading do
+              begin
+                entered << :entered
+                sleep(2)
+              rescue StandardError
+                swallowed_as_a_standard_error = true
+              rescue Exception
+                interruptions += 1
+              end
+              begin
+                again << :again
+                proceed.pop
+              rescue Exception
+                interruptions += 1
+              end
+              :response
+            end
+          end
+        rescue MCP::CancelledError => e
+          e
+        end
+        Timeout.timeout(2) { entered.pop }
+        exchange.abort(worker)
+        Timeout.timeout(2) { again.pop }
+        exchange.abort(worker)
+        proceed << :go
+
+        assert_instance_of(MCP::CancelledError, worker.join(2)&.value)
+        assert_equal(1, interruptions)
+        refute(swallowed_as_a_standard_error)
+      end
+
+      def test_a_thread_that_is_not_in_the_window_is_not_interrupted
+        exchange = HTTP.const_get(:Exchange).new
+        in_window = Queue.new
+        release = Queue.new
+        in_request = Queue.new
+        work = Queue.new
+        left = Queue.new
+        after = Queue.new
+        interrupted = nil
+        reader = Thread.new do
+          exchange.reading do
+            in_window << :in_window
+            release.pop
+          end
+        rescue MCP::CancelledError => e
+          e
+        end
+        caller = Thread.new do
+          begin
+            exchange.request do
+              in_request << :in_request
+              work.pop
+            rescue Exception => e
+              interrupted = e
+            end
+          rescue MCP::CancelledError
+            left << :cancelled
+          end
+          after.pop
+          :not_interrupted
+        rescue Exception => e
+          e
+        end
+        Timeout.timeout(2) { in_window.pop }
+        Timeout.timeout(2) { in_request.pop }
+        exchange.abort(caller)
+        work << :go
+
+        assert_equal(:cancelled, Timeout.timeout(2) { left.pop })
+        assert_nil(interrupted)
+
+        after << :go
+
+        assert_equal(:not_interrupted, caller.join(2)&.value)
+
+        release << :go
+
+        assert_instance_of(MCP::CancelledError, reader.join(2)&.value)
+      end
+
+      def test_a_request_that_has_ended_is_not_interrupted_while_another_thread_still_reads
+        exchange = HTTP.const_get(:Exchange).new
+        in_window = Queue.new
+        release = Queue.new
+        left = Queue.new
+        after = Queue.new
+        reader = Thread.new do
+          exchange.reading do
+            in_window << :in_window
+            release.pop
+          end
+        rescue MCP::CancelledError => e
+          e
+        end
+        caller = Thread.new do
+          exchange.request { Timeout.timeout(2) { in_window.pop } }
+          left << :left
+          after.pop
+          :not_interrupted
+        rescue Exception => e
+          e
+        end
+        Timeout.timeout(2) { left.pop }
+        exchange.abort(caller)
+        after << :go
+
+        assert_equal(:not_interrupted, caller.join(2)&.value)
+
+        release << :go
+
+        assert_instance_of(MCP::CancelledError, reader.join(2)&.value)
+      end
+
+      def test_a_handler_run_outside_the_window_leaves_the_request_outside_it
+        exchange = HTTP.const_get(:Exchange).new
+        reached = Queue.new
+        proceed = Queue.new
+        interrupted = nil
+        worker = Thread.new do
+          exchange.request do
+            exchange.answering { nil }
+            begin
+              Thread.handle_interrupt(Exception => :immediate) do
+                reached << :reached
+                proceed.pop
+              end
+            rescue Exception => e
+              interrupted = e
+            end
+          end
+        rescue MCP::CancelledError
+          :cancelled
+        end
+        Timeout.timeout(2) { reached.pop }
+        exchange.abort(worker)
+        proceed << :go
+
+        assert_equal(:cancelled, worker.join(2)&.value)
+        assert_nil(interrupted)
+      end
+
+      def test_a_legacy_request_is_left_to_the_cancel_notification
+        post = stub_request(:post, url).to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/json" },
+          body: { jsonrpc: "2.0", id: "test_id", result: {} }.to_json,
+        )
+        request = { jsonrpc: "2.0", id: "test_id", method: "tools/list" }
+        contexts = []
+        middleware = Class.new(Faraday::Middleware) do
+          define_method(:call) do |env|
+            contexts << env.request.context
+            @app.call(env)
+          end
+        end
+        transport = HTTP.new(url: url) { |faraday| faraday.use(middleware) }
+
+        response = transport.send_request(request: request) do
+          refute(transport.abort_cancelled_request(request_id: "test_id", thread: Thread.main))
+        end
+
+        assert_equal({}, response["result"])
+        assert_requested(post)
+        assert_equal([nil], contexts)
+      end
+
       private
+
+      def with_cancellable_server
+        require "puma"
+        require "puma/server"
+
+        WebMock.disable!
+        started = Queue.new
+        cancelled = Queue.new
+        release = Queue.new
+        methods = Queue.new
+        server = MCP::Server.new(name: "test", version: "1.0")
+        server.define_tool(name: "slow", input_schema: { type: "object" }) do |server_context:, **|
+          server_context.cancellation.on_cancel { |reason| cancelled << reason }
+          started << :slow
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+          sleep(0.01) until server_context.cancelled? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          MCP::Tool::Response.new([{ type: "text", text: "slow" }])
+        end
+        server.define_tool(name: "steady", input_schema: { type: "object" }) do |**|
+          started << :steady
+          Timeout.timeout(5) { release.pop }
+
+          MCP::Tool::Response.new([{ type: "text", text: "steady" }])
+        end
+        server_transport = MCP::Server::Transports::StreamableHTTPTransport.new(
+          server,
+          stateless: true,
+          stream_request_notifications: true,
+          listen_keepalive_interval: 0.05,
+        )
+        app = lambda do |env|
+          methods << env["HTTP_MCP_METHOD"].to_s
+          server_transport.call(env)
+        end
+        puma = Puma::Server.new(app, nil, { log_writer: Puma::LogWriter.null })
+        port = puma.add_tcp_listener("127.0.0.1", 0).addr[1]
+        puma.run
+
+        yield "http://127.0.0.1:#{port}/", started, cancelled, release, methods
+      ensure
+        release << :go
+        puma&.stop(true)
+        WebMock.enable!
+      end
+
+      def requests_being_read(existing)
+        (Thread.list - existing).count do |thread|
+          thread.backtrace&.any? { |line| line.include?("client/http.rb") && line.include?("send_request") }
+        end
+      end
 
       def initialize_session
         stub_request(:post, url)
